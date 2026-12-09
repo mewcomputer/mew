@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { parseRequest, isAppUrl, hostPermissionAllowed, contextMenuTemplate, guestRequestAllowed, browserProtection, debugEndpoint, canonicalUrl } = require('./policy.cjs');
+const { parseRequest, isAppUrl, hostRequestAllowed, hostPermissionAllowed, contextMenuTemplate, guestContextMenuTemplate, guestRequestAllowed, browserProtection, debugEndpoint, canonicalUrl } = require('./policy.cjs');
 
 test('host requests reject malformed, oversized and ambiguous input', () => {
   for (const value of [null, '{}', 'null', '{', JSON.stringify({ type: 'bootstrap', extra: true }), ' '.repeat(16385)]) {
@@ -66,6 +66,62 @@ test('context menu shows copy and edit actions only when applicable', () => {
     { type: 'separator' },
     { role: 'selectAll', enabled: true },
   ]);
+});
+
+test('guest context menu offers navigation, edit/link actions, and Inspect Element', () => {
+  const inspected = [];
+  const copied = [];
+  const menu = guestContextMenuTemplate(
+    { x: 42, y: 84, linkURL: 'https://example.com/docs', selectionText: 'docs', isEditable: false },
+    {
+      canGoBack: true,
+      canGoForward: false,
+      onCopyLink: (url) => copied.push(url),
+      onInspect: (x, y) => inspected.push([x, y]),
+    },
+  );
+  assert.deepEqual(menu.map((item) => item.label || item.role || item.type), [
+    'Back', 'Forward', 'Reload', 'separator', 'copy', 'separator', 'selectAll', 'separator', 'Copy Link Address', 'separator', 'Inspect Element',
+  ]);
+  assert.equal(menu[0].enabled, true);
+  assert.equal(menu[1].enabled, false);
+  menu.find((item) => item.label === 'Copy Link Address').click();
+  menu.find((item) => item.label === 'Inspect Element').click();
+  assert.deepEqual(copied, ['https://example.com/docs']);
+  assert.deepEqual(inspected, [[42, 84]]);
+});
+
+test('shell context menu appends Inspect Element when onInspect is provided', () => {
+  const inspected = [];
+  const menu = contextMenuTemplate({ x: 10, y: 20, selectionText: '', isEditable: false }, {
+    onInspect: (x, y) => inspected.push([x, y]),
+  });
+  assert.deepEqual(menu.map((item) => item.label), ['Inspect Element']);
+  menu[0].click();
+  assert.deepEqual(inspected, [[10, 20]]);
+});
+
+test('host requests allow CDN assets inside artifact iframes while blocking them in the main shell and protecting control ports', () => {
+  const opts = {
+    appUrl: 'mew://app/',
+    daemonUrl: 'ws://127.0.0.1:41002/ws',
+    protectedPorts: new Set(['41001', '41002', '41003']),
+  };
+  assert.equal(hostRequestAllowed('https://unpkg.com/three@0.170.0/build/three.module.js', {
+    ...opts, isMainFrame: true, frameUrl: 'mew://app/',
+  }), false);
+  assert.equal(hostRequestAllowed('https://unpkg.com/three@0.170.0/build/three.module.js', {
+    ...opts, isMainFrame: false, frameUrl: 'mew://app/artifacts/sess/art_1/index.html',
+  }), true);
+  assert.equal(hostRequestAllowed('https://fonts.googleapis.com/css2?family=Instrument+Sans', {
+    ...opts, isMainFrame: false, frameUrl: 'mew://app/artifacts/sess/art_1/index.html',
+  }), true);
+  assert.equal(hostRequestAllowed('http://127.0.0.1:41002/ws', {
+    ...opts, isMainFrame: false, frameUrl: 'mew://app/artifacts/sess/art_1/index.html',
+  }), false);
+  assert.equal(hostRequestAllowed('file:///etc/passwd', {
+    ...opts, isMainFrame: false, frameUrl: 'mew://app/artifacts/sess/art_1/index.html',
+  }), false);
 });
 
 test('guest traffic cannot reach host control ports through aliases or websockets', () => {

@@ -19,7 +19,7 @@ async function fixture(t) {
   await fs.writeFile(path.join(sourceDirectory, 'package.json'), JSON.stringify({ name: '@mew/electron', main: 'main.cjs', devDependencies: { electron: '45.4.1' } }));
   await fs.writeFile(path.join(runtime, 'package.json'), JSON.stringify({ version: '45.4.1' }));
   await fs.writeFile(path.join(runtime, 'dist/version'), '45.4.1');
-  for (const name of ['main', 'preload', 'policy', 'browser', 'support']) await fs.writeFile(path.join(sourceDirectory, `${name}.cjs`), '');
+  for (const name of ['main.cjs', 'preload.cjs', 'policy.cjs', 'browser.cjs', 'support.cjs', 'menu-bar.cjs', 'mewTemplate.png', 'mewTemplate@2x.png']) await fs.writeFile(path.join(sourceDirectory, name), '');
   // These fixtures exercise input rejection, never execute or sign this header.
   for (const filename of [mewBinary, agentBrowser, path.join(runtime, 'dist/Electron.app/Contents/MacOS/Electron')]) {
     await fs.writeFile(filename, Buffer.from('cffaedfe', 'hex'), { mode: 0o755 });
@@ -60,6 +60,12 @@ test('missing source modules and daemon binaries are rejected before copying', a
   await fs.rm(path.join(options.sourceDirectory, 'support.cjs'));
   await assert.rejects(packageApp(options), /support\.cjs/);
   await fs.writeFile(path.join(options.sourceDirectory, 'support.cjs'), '');
+  for (const name of ['menu-bar.cjs', 'mewTemplate.png', 'mewTemplate@2x.png']) {
+    await fs.rm(path.join(options.sourceDirectory, name));
+    await assert.rejects(packageApp(options), (error) => error.message.includes(name));
+    await assert.rejects(fs.access(options.output));
+    await fs.writeFile(path.join(options.sourceDirectory, name), '');
+  }
   await fs.rm(options.mewBinary);
   await assert.rejects(packageApp(options), /mew/);
   await assert.rejects(fs.access(options.output));
@@ -112,6 +118,9 @@ test('a real bundle uses a packaged executable and repeated default builds repla
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const options = { repoRoot: root, sourceDirectory: __dirname, mewBinary: path.resolve(__dirname, '../../target/debug/mew'), profile: 'debug', version: '0.2.0' };
   const first = await packageApp(options);
+  for (const name of ['menu-bar.cjs', 'mewTemplate.png', 'mewTemplate@2x.png']) {
+    assert.deepEqual(await fs.readFile(path.join(first.appPath, 'Contents/Resources/app', name)), await fs.readFile(path.join(__dirname, name)));
+  }
   const plist = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(first.appPath, 'Contents/Info.plist')], { encoding: 'utf8' }));
   assert.equal(plist.CFBundleExecutable, 'mew-electron');
   assert.equal(path.basename(first.executable), plist.CFBundleExecutable);

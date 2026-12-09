@@ -58,28 +58,73 @@ function isAppUrl(value, appUrl) {
   } catch { return false; }
 }
 
+function isArtifactUrl(value, appUrl) {
+  if (!isAppUrl(value, appUrl)) return false;
+  try {
+    return new URL(value).pathname.startsWith('/artifacts/');
+  } catch { return false; }
+}
+
+function hostRequestAllowed(value, { appUrl, daemonUrl, frameUrl = '', isMainFrame = true, protectedPorts = new Set() }) {
+  try {
+    const url = new URL(value);
+    if (isAppUrl(value, appUrl) || url.href === daemonUrl || ['data:', 'blob:', 'devtools:'].includes(url.protocol)) {
+      return true;
+    }
+    if (!isMainFrame && isArtifactUrl(frameUrl, appUrl)) {
+      return guestRequestAllowed(value, protectedPorts);
+    }
+    return false;
+  } catch { return false; }
+}
+
 function hostPermissionAllowed(permission, originOrUrl, appUrl) {
   return permission === 'clipboard-sanitized-write' && isAppUrl(originOrUrl, appUrl);
 }
 
-function contextMenuTemplate(params) {
+function contextMenuTemplate(params, options = {}) {
+  const items = [];
   if (params?.isEditable) {
-    return [
+    items.push(
       { role: 'cut', enabled: Boolean(params.editFlags?.canCut) },
       { role: 'copy', enabled: Boolean(params.editFlags?.canCopy) },
       { role: 'paste', enabled: Boolean(params.editFlags?.canPaste) },
       { type: 'separator' },
       { role: 'selectAll', enabled: Boolean(params.editFlags?.canSelectAll) },
-    ];
-  }
-  if (params?.selectionText) {
-    return [
+    );
+  } else if (params?.selectionText) {
+    items.push(
       { role: 'copy', enabled: Boolean(params.editFlags?.canCopy ?? true) },
       { type: 'separator' },
       { role: 'selectAll', enabled: Boolean(params.editFlags?.canSelectAll ?? true) },
-    ];
+    );
   }
-  return [];
+  if (options.onInspect) {
+    if (items.length > 0) items.push({ type: 'separator' });
+    items.push({ label: 'Inspect Element', click: () => options.onInspect(params?.x ?? 0, params?.y ?? 0) });
+  }
+  return items;
+}
+
+function guestContextMenuTemplate(params, options = {}) {
+  const { canGoBack = false, canGoForward = false, onBack, onForward, onReload, onCopyLink, onInspect } = options;
+  const items = [
+    { label: 'Back', enabled: Boolean(canGoBack), click: onBack },
+    { label: 'Forward', enabled: Boolean(canGoForward), click: onForward },
+    { label: 'Reload', click: onReload },
+  ];
+  const editItems = contextMenuTemplate(params);
+  if (editItems.length > 0) {
+    items.push({ type: 'separator' }, ...editItems);
+  }
+  if (params?.linkURL) {
+    items.push({ type: 'separator' }, { label: 'Copy Link Address', click: () => onCopyLink?.(params.linkURL) });
+  }
+  items.push(
+    { type: 'separator' },
+    { label: 'Inspect Element', click: () => onInspect?.(params?.x ?? 0, params?.y ?? 0) },
+  );
+  return items;
 }
 
 function endpointPort(url) {
@@ -122,4 +167,4 @@ function debugEndpoint(contents) {
   return `http://127.0.0.1:${port}`;
 }
 
-module.exports = { parseRequest, isAppUrl, hostPermissionAllowed, contextMenuTemplate, guestRequestAllowed, browserProtection, navigationUrl, canonicalUrl, debugEndpoint };
+module.exports = { parseRequest, isAppUrl, isArtifactUrl, hostRequestAllowed, hostPermissionAllowed, contextMenuTemplate, guestContextMenuTemplate, guestRequestAllowed, browserProtection, navigationUrl, canonicalUrl, debugEndpoint };

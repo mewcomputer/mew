@@ -7,6 +7,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { parseRequest } = require('../policy.cjs');
+const advisoryPattern = new RegExp(require('node:fs').readFileSync(path.join(__dirname, '../../../crates/mew-tools/src/browser_chrome_advisory.regex'), 'utf8').trimEnd());
 
 const root = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'mew-electron-test-'));
 app.setPath('userData', root);
@@ -128,7 +129,10 @@ async function agentTest(pages, endpoint) {
       const base = ['--session', name, '--cdp', endpoint];
       for (const pin of ['--no-pin-tab', '--pin-tab']) {
         const reply = JSON.parse(await cli([...base, pin, 'tab', ready.targetId, '--json']));
-        assert.equal(reply.warning, undefined);
+        if (reply.warning !== undefined) {
+          assert.equal(typeof reply.warning, 'string');
+          assert.equal(advisoryPattern.exec(reply.warning)?.[0], reply.warning, `unexpected warning: ${reply.warning}`);
+        }
         assert.equal(reply.success, true);
         assert.equal(reply.data.targetId, ready.targetId);
       }

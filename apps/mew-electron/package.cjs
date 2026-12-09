@@ -3,7 +3,7 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const modules = ['main.cjs', 'preload.cjs', 'policy.cjs', 'browser.cjs', 'support.cjs'];
+const appFiles = ['main.cjs', 'preload.cjs', 'policy.cjs', 'browser.cjs', 'support.cjs', 'menu-bar.cjs', 'mewTemplate.png', 'mewTemplate@2x.png'];
 const bundleId = 'com.mew.electron';
 const executableName = 'mew-electron';
 
@@ -93,7 +93,7 @@ async function packageApp(options = {}) {
   const installed = JSON.parse(await fs.readFile(path.join(electron, 'package.json'), 'utf8'));
   const distribution = (await fs.readFile(path.join(electron, 'dist/version'), 'utf8')).trim();
   if (pinned !== '45.4.1' || installed.version !== pinned || distribution !== pinned) throw new Error('Packaging requires the pinned Electron 45.4.1 runtime; install the app dependencies again.');
-  for (const name of modules) await fs.access(path.join(source, name)).catch(() => { throw new Error(`Required app source is missing: ${name}`); });
+  for (const name of appFiles) await fs.access(path.join(source, name)).catch(() => { throw new Error(`Required app source is missing: ${name}`); });
   const runtime = path.join(electron, 'dist/Electron.app');
   const mew = path.resolve(options.mewBinary || path.join(repoRoot, 'target', profile, 'mew'));
   await executable(mew);
@@ -112,7 +112,7 @@ async function packageApp(options = {}) {
     const resources = path.join(staged, 'Contents/Resources');
     const app = path.join(resources, 'app');
     await fs.mkdir(app);
-    for (const name of modules) await fs.copyFile(path.join(source, name), path.join(app, name));
+    for (const name of appFiles) await fs.copyFile(path.join(source, name), path.join(app, name));
     await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({ name: manifest.name, version, main: manifest.main }, null, 2) + '\n');
     await fs.rm(path.join(resources, 'default_app.asar'), { force: true });
     for (const [input, name] of [[mew, 'mew'], [agentBrowser, 'agent-browser']]) {

@@ -1,9 +1,10 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { parseRequest, isAppUrl, hostPermissionAllowed, contextMenuTemplate, browserProtection, debugEndpoint } = require('./policy.cjs');
+const { parseRequest, isAppUrl, isArtifactUrl, hostRequestAllowed, hostPermissionAllowed, contextMenuTemplate, browserProtection, debugEndpoint } = require('./policy.cjs');
 const { BrowserHost } = require('./browser.cjs');
 const { startSupport } = require('./support.cjs');
+const { installMenuBar } = require('./menu-bar.cjs');
 
 async function start() {
   const { app, BrowserWindow, ipcMain, Menu, session, dialog, nativeTheme, protocol, net } = require('electron');
@@ -22,15 +23,19 @@ async function start() {
   let browsers;
   let support;
   let stopping = false;
+  let shutdownComplete = false;
   app.on('before-quit', (event) => {
-    if (stopping) return;
+    if (shutdownComplete) return;
     event.preventDefault();
+    if (stopping) return;
     stopping = true;
     browsers?.shutdown();
-    void Promise.resolve(support?.close()).finally(() => app.quit());
+    void Promise.resolve(support?.close()).finally(() => {
+      shutdownComplete = true;
+      app.quit();
+    });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('second-instance', () => { window?.show(); window?.focus(); });
 
   const bundledBinary = path.join(path.dirname(process.execPath), 'mew');
   const binary = process.env.MEW_DESKTOP_DAEMON_BINARY
@@ -68,8 +73,23 @@ async function start() {
   ));
   hostSession.on('will-download', (event) => event.preventDefault());
   hostSession.webRequest.onBeforeRequest((details, callback) => {
-    const url = new URL(details.url);
-    const allowed = isAppUrl(details.url, appUrl) || url.href === daemonUrl.href || ['data:', 'blob:', 'devtools:'].includes(url.protocol);
+    let frame = details.frame;
+    let frameUrl = frame?.url || '';
+    const isMainFrame = !frame || frame === contents.mainFrame;
+    while (frame && frame !== contents.mainFrame && !isArtifactUrl(frame.url, appUrl)) {
+      frame = frame.parent;
+      if (frame && frame !== contents.mainFrame) frameUrl = frame.url || frameUrl;
+    }
+    if (frame && frame !== contents.mainFrame && isArtifactUrl(frame.url, appUrl)) {
+      frameUrl = frame.url;
+    }
+    const allowed = hostRequestAllowed(details.url, {
+      appUrl,
+      daemonUrl: daemonUrl.href,
+      frameUrl,
+      isMainFrame,
+      protectedPorts: ports,
+    });
     callback({ cancel: !allowed });
   });
   window = new BrowserWindow({
@@ -81,9 +101,18 @@ async function start() {
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true,
     },
   });
+  installMenuBar(window, () => stopping);
   const contents = window.webContents;
+  const allowShellDevTools = !app.isPackaged || process.env.MEW_DESKTOP_DEVTOOLS === '1';
   contents.on('context-menu', (_event, params) => {
-    const template = contextMenuTemplate(params);
+    const canInspect = allowShellDevTools || params?.frameURL?.includes('/artifacts/');
+    const template = contextMenuTemplate(params, canInspect ? {
+      onInspect: (x, y) => {
+        if (contents.isDestroyed()) return;
+        if (!contents.isDevToolsOpened()) contents.openDevTools({ mode: 'detach' });
+        contents.inspectElement(x, y);
+      },
+    } : {});
     if (template.length > 0) Menu.buildFromTemplate(template).popup({ window });
   });
   browsers = new BrowserHost(contents, session.fromPartition('persist:mew-browser'), endpoint, ports, unavailable);
@@ -130,6 +159,9 @@ async function start() {
       { label: 'Toggle sidebar', accelerator: 'CmdOrCtrl+B', click: menuAction('toggle-sidebar') },
       { label: 'Toggle workbench', accelerator: 'CmdOrCtrl+Shift+B', click: menuAction('toggle-workbench') },
       { type: 'separator' },
+      { label: 'Toggle Browser Developer Tools', accelerator: 'CmdOrCtrl+Shift+I', click: () => {
+        browsers?.toggleDevTools();
+      } },
       // Debugging the shell needs the real inspector, and a packaged build has
       // no other way in. Packaged apps get it on request instead of by default.
       ...(app.isPackaged && process.env.MEW_DESKTOP_DEVTOOLS !== '1' ? [] : [
@@ -138,8 +170,8 @@ async function start() {
           if (contents.isDevToolsOpened()) contents.closeDevTools();
           else contents.openDevTools({ mode: 'detach' });
         } },
-        { type: 'separator' },
       ]),
+      { type: 'separator' },
       { role: 'togglefullscreen' },
     ] },
     { role: 'windowMenu' },

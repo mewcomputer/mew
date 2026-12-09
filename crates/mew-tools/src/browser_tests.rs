@@ -2,6 +2,44 @@ use super::*;
 #[cfg(target_os = "macos")]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+const CHROME_ADVISORY: &str = "Chrome 156.0.8078.100 is behind the current stable release 158.0.8127.88, which fixes 508 CVEs (CVE-2026-121029, CVE-2026-121030, CVE-2026-121031, +505 more). Update the browser; for agent-browser's Chrome, run `agent-browser install`.";
+
+#[test]
+fn tab_binding_accepts_only_the_known_chrome_advisory() {
+    let variant = "Chrome 100.0.1.2 is behind the current stable release 101.2.3.4, which fixes 2 CVEs (CVE-2025-1234, CVE-2025-98765). Update the browser; for agent-browser's Chrome, run `agent-browser install`.";
+    for warning in [CHROME_ADVISORY, variant] {
+        check_tab_binding(&serde_json::json!({"success": true, "data": {"targetId": "owned"}, "warning": warning}), "owned").unwrap();
+    }
+    check_tab_binding(
+        &serde_json::json!({"success": true, "data": {"targetId": "owned"}}),
+        "owned",
+    )
+    .unwrap();
+    for warning in [
+        format!("{CHROME_ADVISORY}\nOther warning"),
+        format!("Other warning: {CHROME_ADVISORY}"),
+        format!("{CHROME_ADVISORY}\n"),
+        CHROME_ADVISORY.replace("Chrome 156.0.8078.100", "Chrome 156.0.8078"),
+        CHROME_ADVISORY.replace("CVE-2026-121029", "CVE-invalid"),
+        CHROME_ADVISORY.replace("agent-browser install", "other command"),
+        "unknown warning".to_owned(),
+        String::new(),
+    ] {
+        let error = check_tab_binding(&serde_json::json!({"success": true, "data": {"targetId": "owned"}, "warning": warning}), "owned").unwrap_err();
+        assert!(error.starts_with("browser tab binding:"), "{error}");
+    }
+    for warning in [
+        serde_json::Value::Null,
+        serde_json::json!([CHROME_ADVISORY]),
+        serde_json::json!(42),
+    ] {
+        assert!(check_tab_binding(&serde_json::json!({"success": true, "data": {"targetId": "owned"}, "warning": warning}), "owned").is_err());
+    }
+    for (success, target) in [(false, "owned"), (true, "other")] {
+        assert_eq!(check_tab_binding(&serde_json::json!({"success": success, "data": {"targetId": target}, "warning": CHROME_ADVISORY}), "owned").unwrap_err(), "agent-browser did not bind the registered page");
+    }
+}
+
 #[test]
 fn advertised_browser_target_requires_exact_id_and_supported_page_type() {
     for kind in ["page", "webview"] {

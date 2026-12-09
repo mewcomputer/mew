@@ -21,17 +21,50 @@ and runs `target/debug/bundle/macos/mew-electron.app`. No Vite server is needed.
 release distribution and notarization are outside this milestone.
 
 `just desktop-electron-install` builds the release bundle and installs it as
-`/Applications/mew.app`, replacing the app at that path. Close the installed
+`/Applications/mew.app`, replacing the app at that path. quit the installed
 app before running the command so its daemon restarts with the new binary.
 
 Packaging requires the pinned Electron dependency and a standalone macOS
 `agent-browser` executable, version 0.34.0 or newer, on PATH. The default output
-can replace an inactive bundle created by this packager. Close it before
+can replace an inactive bundle created by this packager. quit it before
 rebuilding. An explicit `--output` always requires a fresh destination:
 
 ```sh
 node apps/mew-electron/package.cjs --profile debug --output /tmp/mew-review.app
 ```
+
+## close to the menu bar
+
+closing the window or pressing `⌘W` hides it without stopping the support
+process, daemon, running agents, or browser guests. the cat icon in the menu bar
+provides **open mew** and **quit mew**. the dock icon and launching the app again
+also reopen the retained window. `⌘Q` still quits and shuts down app-owned
+processes; an attached daemon is left running. quit the app before rebuilding
+or replacing its bundle.
+
+this does not install a login item or service, enable remote access, or prevent
+system sleep. remote connections require the existing remote-access setting and
+an awake, online computer.
+
+`menu-bar.svg` is the source for the template icon and its retina representation:
+
+```sh
+magick -background none -density 384 apps/mew-electron/menu-bar.svg -resize 18x18 -strip apps/mew-electron/mewTemplate.png
+magick -background none -density 384 apps/mew-electron/menu-bar.svg -resize 36x36 -strip apps/mew-electron/mewTemplate@2x.png
+```
+
+the default electron suite includes the real window/menu-bar lifecycle test.
+to also exercise the production entry point with `target/debug/mew` and real
+macos packaging, run:
+
+```sh
+MEW_ELECTRON_NATIVE_APP_TESTS=1 MEW_ELECTRON_NATIVE_PACKAGE_TESTS=1 pnpm --filter @mew/electron test
+```
+
+the production smoke test uses temporary config, data, cache, session and
+electron directories and an isolated daemon port. it verifies that closing
+keeps the daemon reachable and that repeated quit requests wait for owned
+processes to exit.
 
 ## Ownership and browser composition
 

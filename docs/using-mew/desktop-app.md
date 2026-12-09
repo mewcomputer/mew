@@ -64,6 +64,18 @@ bundles `mew` (running `mew desktop-host`) along with `agent-browser` (version
 Run `just desktop-electron-build` to build without launching. The packager
 writes the bundle to `target/release/bundle/macos/mew-electron.app`.
 
+### close to the menu bar
+
+closing the electron window, including with `⌘W`, hides it and leaves mew running
+in the menu bar. the daemon, running agents, and browser tabs stay alive. choose
+**open mew** from the cat icon, click the dock icon, or launch the app again to
+reopen the same window.
+
+choose **quit mew** from the menu-bar menu, or press `⌘Q`, to exit and stop the
+app-owned daemon. independently managed daemons are left running. this does not
+install a login item or background service, and remote access still needs to be
+enabled separately. the computer must remain awake and online.
+
 ### Remote access
 
 In **Settings → Remote & Mobile**, **Allow iOS & remote connections** starts the

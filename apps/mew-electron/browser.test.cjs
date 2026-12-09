@@ -4,9 +4,33 @@ const { spawn, execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { isAbort } = require('./browser.cjs');
+const { BrowserHost, isAbort } = require('./browser.cjs');
 
 const execute = promisify(execFile);
+
+test('toggleDevTools targets only the active visible browser page', () => {
+  const calls = [];
+  const makeContents = (name, open, destroyed = false) => ({
+    isDestroyed: () => destroyed,
+    isDevToolsOpened: () => open,
+    openDevTools: (opts) => calls.push(['open', name, opts]),
+    closeDevTools: () => calls.push(['close', name]),
+  });
+  const host = Object.create(BrowserHost.prototype);
+  host.pages = new Map([
+    ['hidden', { visible: false, contents: makeContents('hidden', false) }],
+    ['visible', { visible: true, contents: makeContents('visible', false) }],
+  ]);
+  assert.equal(host.toggleDevTools(), true);
+  assert.deepEqual(calls, [['open', 'visible', { mode: 'detach' }]]);
+
+  host.pages.set('visible', { visible: true, contents: makeContents('visible', true) });
+  assert.equal(host.toggleDevTools(), true);
+  assert.deepEqual(calls, [['open', 'visible', { mode: 'detach' }], ['close', 'visible']]);
+
+  host.pages.set('visible', { visible: true, contents: makeContents('visible', false, true) });
+  assert.equal(host.toggleDevTools(), false);
+});
 
 test('a superseded navigation is not reported as a browser error', () => {
   const aborted = Object.assign(new Error("ERR_ABORTED (-3) loading 'https://www.google.com/'"), { code: 'ERR_ABORTED', errno: -3 });

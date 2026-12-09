@@ -1,0 +1,1 @@
+^Chrome [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ is behind the current stable release [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+, which fixes [0-9]+ CVEs \(CVE-[0-9]{4}-[0-9]+(, CVE-[0-9]{4}-[0-9]+)*(, \+[0-9]+ more)?\)\. Update the browser; for agent-browser\x27s Chrome, run `agent-browser install`\.$

@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const http = require('node:http');
-const { guestRequestAllowed, canonicalUrl } = require('./policy.cjs');
+const { guestRequestAllowed, guestContextMenuTemplate, canonicalUrl } = require('./policy.cjs');
 
 // Electron rejects a loadURL superseded by the next navigation with ERR_ABORTED.
 // The new load is the one the user asked for, so this is not a browser error.
@@ -193,6 +193,27 @@ class BrowserHost {
     contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
       if (current() && mainFrame && code !== -3) this.emit(page, 'error', { message: description });
     });
+    contents.on('context-menu', (_event, params) => {
+      if (contents.isDestroyed()) return;
+      const window = this.parent.getOwnerBrowserWindow();
+      if (!window || window.isDestroyed()) return;
+      const { Menu, clipboard } = require('electron');
+      const history = contents.navigationHistory;
+      const template = guestContextMenuTemplate(params, {
+        canGoBack: history?.canGoBack?.() ?? false,
+        canGoForward: history?.canGoForward?.() ?? false,
+        onBack: () => { if (!contents.isDestroyed() && history?.canGoBack?.()) history.goBack(); },
+        onForward: () => { if (!contents.isDestroyed() && history?.canGoForward?.()) history.goForward(); },
+        onReload: () => { if (!contents.isDestroyed()) contents.reload(); },
+        onCopyLink: (url) => clipboard.writeText(url),
+        onInspect: (x, y) => {
+          if (contents.isDestroyed()) return;
+          if (!contents.isDevToolsOpened()) contents.openDevTools({ mode: 'detach' });
+          contents.inspectElement(x, y);
+        },
+      });
+      if (template.length > 0) Menu.buildFromTemplate(template).popup({ window });
+    });
     try {
       if (contents.getURL() !== desiredUrl) await contents.loadURL(desiredUrl);
       contents.debugger.attach('1.3');
@@ -218,6 +239,14 @@ class BrowserHost {
     this.emit(page, 'closed');
     if (page.attachedContents && !page.attachedContents.isDestroyed()) page.attachedContents.close();
     return {};
+  }
+
+  toggleDevTools() {
+    const page = this.pages.values().find((entry) => entry.visible && entry.contents && !entry.contents.isDestroyed());
+    if (!page) return false;
+    if (page.contents.isDevToolsOpened()) page.contents.closeDevTools();
+    else page.contents.openDevTools({ mode: 'detach' });
+    return true;
   }
 
   dispose() {

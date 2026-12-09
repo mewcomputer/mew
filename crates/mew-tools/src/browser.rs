@@ -200,12 +200,7 @@ impl BrowserAccess {
                 .await?;
             let reply: serde_json::Value = serde_json::from_str(&output)
                 .map_err(|error| format!("read browser tab binding: {error}"))?;
-            if let Some(warning) = reply["warning"].as_str() {
-                return Err(format!("browser tab binding: {warning}"));
-            }
-            if reply["success"] != true || reply["data"]["targetId"] != lease.target.target_id {
-                return Err("agent-browser did not bind the registered page".into());
-            }
+            check_tab_binding(&reply, &lease.target.target_id)?;
         }
         if lease.revoked.is_cancelled() {
             return Err("browser page registration was revoked".into());
@@ -560,6 +555,32 @@ fn invalid_command_response(output: &std::process::Output, error: &serde_json::E
     } else {
         format!("read browser command response: {error}; {}", stderr.trim())
     }
+}
+
+fn check_tab_binding(reply: &serde_json::Value, expected_id: &str) -> Result<(), String> {
+    if let Some(warning) = reply.get("warning") {
+        static ADVISORY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let advisory = ADVISORY.get_or_init(|| {
+            regex::Regex::new(include_str!("browser_chrome_advisory.regex").trim_end())
+                .expect("valid Chrome advisory pattern")
+        });
+        if !warning
+            .as_str()
+            .is_some_and(|warning| advisory.is_match(warning))
+        {
+            return Err(format!(
+                "browser tab binding: {}",
+                warning
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| warning.to_string())
+            ));
+        }
+    }
+    if reply["success"] != true || reply["data"]["targetId"] != expected_id {
+        return Err("agent-browser did not bind the registered page".into());
+    }
+    Ok(())
 }
 
 fn matches_browser_target(target: &serde_json::Value, expected_id: &str) -> bool {
