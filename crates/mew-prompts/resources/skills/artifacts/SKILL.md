@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Reference for designing, building, and publishing interactive HTML/JS/CSS artifacts with present_artifact — covers design with intent, inline vs panel mode selection, injected CSS theme variables, utility classes, Preact runtime, and allowed CDNs.
+description: Reference for designing, building, and publishing interactive HTML/JS/CSS artifacts with present_artifact — covers inline vs panel mode selection, injected CSS theme variables, utility classes, Preact runtime, and allowed CDNs. Pair with the `frontend-design` skill for visual craft, anti-template rules, and motion polish.
 ---
 
 # Interactive Artifacts

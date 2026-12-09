@@ -6314,6 +6314,82 @@ icons and a file attachment action. keyboard selection follows the visible
 order, and attachment and persona actions preserve surrounding draft text.
 verified the input-area tests (24 passed) and `pnpm --filter mew-web-ui build`.
 
+### 2026-11-26: compact mention picker
+
+reduced mention picker spacing and kept skill names visible while their
+descriptions truncate. verified the input-area tests (24 passed).
+
+### 2026-11-26: allow desktop browser binding with chrome advisory
+
+desktop browser registration accepts the recognized agent-browser outdated
+chrome cve advisory while continuing to reject unknown warnings and mismatched
+targets. this does not establish that the bundled browser is free of security
+issues. verified browser unit tests (20 passed, one ignored), electron tests
+(36 passed, one packaged-app test skipped), and `cargo fmt --all -- --check`.
+
+# 2026-12-02: electron close to menu bar
+
+closing the electron window or using `⌘W` now hides the retained window instead
+of stopping the app. a template cat icon in the macos menu bar provides open
+and quit actions; dock activation and launching the app again restore the same
+window, renderer, drafts and browser guests. explicit quit still shuts down
+app-owned processes and leaves independently managed daemons alone. repeated
+quit requests now wait for asynchronous support shutdown rather than bypassing
+it. the native app, remote-access opt-in, login items and service setup are
+unchanged.
+
+the packager includes the menu-bar module and 1x/2x template icons, with
+missing-asset checks and real-bundle copy assertions. usage docs distinguish
+closing from quitting and describe how to regenerate the icons.
+
+verified all 43 electron tests with
+`MEW_ELECTRON_NATIVE_APP_TESTS=1 MEW_ELECTRON_NATIVE_PACKAGE_TESTS=1 pnpm --filter @mew/electron test`.
+the real electron lifecycle test covers close/reopen, retained renderer state,
+menu actions, dock/relaunch activation, minimized-window restore and hidden
+quit. the production entry-point smoke uses isolated config/data/cache/session
+directories and a private daemon port, verifies support ipc and daemon
+reachability while hidden, and confirms owned processes are reaped before
+final exit even after repeated quit requests. real packaging and signature
+verification passed. remote pairing and access from another device were not
+exercised.
+
+# 2026-12-03: built-in minimax token plan providers and m4/m3.1-flash effort support
+
+added built-in `minimax-coding-plan` (`https://api.minimax.io/anthropic/v1`) and
+`minimax-cn-coding-plan` (`https://api.minimax.cn/anthropic/v1`) providers using
+the `anthropic` adapter shape with separate per-region credentials
+(`MEW_CRED_MINIMAX_CODING_PLAN` / `MEW_CRED_MINIMAX_CN_CODING_PLAN`), matching
+the `models.dev` provider ids for automatic catalog model discovery. wired both
+into `resolve_provider` fallback order, `mew-prompts` `is_model_variant`
+(`anthropic` and `minimax`), and provider/persona docs.
+
+added `MiniMax-M4` and `MiniMax-M3.1-Flash` effort variants (`low`, `medium`,
+`high`, `xhigh`, `max`, with no `none`/`off` since disabling thinking returns
+http 400) emitting `output_config.effort` on anthropic-compatible endpoints,
+while keeping `MiniMax-M3`'s thinking toggle intact. added `thinking_always_on`
+metadata to `mew-catalog` and `mew_protocol::ModelInfo` (`mew-web-client` too):
+the daemon (`apply_session_thinking`) and `mew run` reject explicit disable
+requests (`""`/`"off"`/`"none"`) for always-on models, saved policies with
+`thinking_variant: None` fall back to the default effort level on resume, and
+the TUI, GPUI desktop, and web UI omit the `"Off"` option (and TUI dispatch
+blocks `/thinking off`). updated `derive_effort_variants` to check per-model
+shape overrides so `opencode-go/minimax-*` keeps `output_config.effort` while
+openai-shaped endpoints (`opencode-zen/minimax-m3.1-flash-free`) receive
+`reasoning_effort`. updated `mew-provider-anthropic`'s `thinking_mode_active`
+to recognize `output_config.effort` and `adaptive` thinking so
+`tool_choice: "any"` is dropped when thinking is active.
+
+verified unit tests in `mew-config` (151 passed), `mew-catalog` (57 passed),
+`mew-prompts` (67 passed), `mew-provider-anthropic` (18 passed), `mew-protocol`,
+`mew-ui-model` (14 passed), `@mew/web-client` (`tsc --noEmit`), and `mew-web-ui`
+(440 tests passed including `model-pill`), plus `cargo clippy --locked` (`-D
+warnings`), `cargo check --locked -p mew -p mew-mobile-core`, `cargo fmt
+--check` on all touched crates, and `just arch-check`. `mew`, `mew-tui`, and
+`mew-client-core` test targets did not compile due to pre-existing `missing
+field scratch` errors; `mew-desktop` tests did not compile on this machine due
+to missing Xcode `MetalToolchain` and `CEF_PATH`.
+
+
 # 2026-12-09 — Trim GPUI desktop, standalone `mew-web`, and low-value/redundant tests
 
 Removed the GPUI desktop client and its exclusive dependencies: `apps/mew-desktop`, `native/cef-host`, `crates/mew-browser-host`, `crates/mew-ui-model`, `crates/mew-client-iroh`, `vendor/libghostty-vt-sys`, and the CEF/native desktop packaging scripts (`scripts/cef-runtime.sh`, `scripts/setup-ci-cef.sh`, `scripts/package-desktop-native.sh`, `scripts/package-desktop-release.sh`, `crates/mew/tests/desktop_packaging.rs`). Removed Zig, CEF SDK, Linux GUI/CEF apt deps, and the GPUI `desktop-build` job from `.github/workflows/{ci,nightly,release}.yml` and `Cargo.toml`.
@@ -6326,3 +6402,17 @@ Converted heavy E2E/subprocess tests to faster in-process integration tests:
 - `mew-hooks-runtime`, `mew-ext-broker`, `mew-agy`, `mew-mobile-core`, `mew-tui`: collapsed redundant subprocess/iroh/render loops and cached the C sandbox canary with `OnceLock`.
 
 Deleted dead, grep-only, vacuous, and duplicate tests across Rust and JS/TS (`build_workflows.rs`, `dispatch_regression.rs`, `m0_spike.rs`, `mew-web-ui/e2e/chat.spec.ts`, static mascot/icon/sidebar/load-earlier UI tests, ~2.4k lines of derived-serde roundtrips in `mew-protocol`/`mew-message`, `mew-provider-fake` self-tests, embedded prompt/skill substring checks, stdlib-only tests, and 15 vacuous `Sensitivity::Dangerous` permission tests).
+
+Verified: `just arch-check`, `cargo fmt --all -- --check`, `cargo clippy --all -- -D warnings`, `@mew/web-client` tests, `mew-web-ui` vitest (48 files / 395 tests), `@mew/electron` `test:unit` (36/36), `evals/tests` (14/14), `mew-daemon` converted suites (`e2e` 33/33 in 1.60s, `tcp` 2/2, `concurrency` 6/6, `subagent_history` 2/2), `mew` (`desktop_host` 7/7 in 4.24s, `tui_daemon_lifecycle` 6/6 in 0.42s), `mew-tui` (`help_flow` 4/4 in 0.73s), and all non-WIP workspace crates (`cargo test --locked --workspace` excluding the pre-existing `scratch`/`ArtifactMetadata` WIP compile errors in `mew-agent`, `mew-client-core`, `mew-tui` lib, `mew` bin, `mew-mobile-core` lib, and `mew-daemon` `iroh`, and pre-existing `mew-agy/tests/mcp.rs::pending_tool_outlives_old_fixed_timeout_and_can_be_cancelled`).
+
+
+# 2026-12-09 — Fix remaining test compile errors and failures on `main`
+
+Resolved all remaining compilation errors and test failures blocking `main`:
+- Updated stale test and example initializers across `mew-client-core`, `mew-tui`, `mew-mobile-core`, `mew`, and `mew-daemon/tests/iroh.rs` (`scratch: false`, `steered: false`, `web_search: None`, `router: None`), fixed `mew-agent/src/python.rs` `execute_python` helper's 6-argument `execute_python_with_guard` call (`nested_artifacts`), and removed an unused `mut` in `mew-agent/src/runner.rs`.
+- Changed `solarized-light`'s `chat.user.background` token in `crates/mew-tui/resources/theme_manifest.json` from `"@card"` to `"#f5efdc"` to meet the 4.5:1 WCAG contrast target, and regenerated theme outputs via `theme_codegen` (`theme_generated.rs`, `generated-themes.css`, `theme.tmTheme`, `ThemeGenerated.swift`).
+- Fixed `crates/mew-agy/tests/mcp.rs::pending_tool_outlives_old_fixed_timeout_and_can_be_cancelled` by moving `tokio::time::pause()` after initial MCP tool-call setup so setup TCP I/O does not auto-advance tokio's paused clock past `McpServer`'s 15s `header_read_timeout`.
+- Updated `crates/mew-agent/src/tests.rs::agy_fixture_provider` from the legacy stdin stream protocol to ACP JSON-RPC (`initialize`, `authenticate`, `session/new`, `session/set_model`, `session/prompt`, `session/update`) to match `mew-agy`.
+
+Verified: `cargo test --locked --all` (isolated temp `MEW_*_DIR`), `just ci` (`@mew/web-client` build, `mew-web-ui` build, `cargo fmt --all -- --check`, `cargo clippy --locked --all -- -D warnings`, `just arch-check`, `just theme-codegen-check`, `cargo test --all`, `@mew/web-client` 64/64, `mew-web-ui` vitest 48 files / 395 tests, `@mew/electron` `test:unit` 36 passed / 1 env-gated skip, `evals/tests` 14/14, `site` build 40 pages), and `site/tests/*.test.mjs` (12/12) all exited 0.
+

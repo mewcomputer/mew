@@ -195,6 +195,8 @@ fn validate_name(name: &str) -> Result<(), SkillError> {
 ///   right docs page at mew.computer instead of guessing from memory.
 /// - **artifacts** — reference for `present_artifact` (inline vs panel, CSS
 ///   theme variables, utility classes, Preact runtime, staging rules).
+/// - **frontend-design** — aesthetic and layout guidance to avoid generic
+///   AI templates when building websites, landing pages, and web UIs.
 pub fn builtin_skills() -> Vec<Skill> {
     let sources = [
         (
@@ -204,6 +206,10 @@ pub fn builtin_skills() -> Vec<Skill> {
         (
             "artifacts",
             include_str!("../../mew-prompts/resources/skills/artifacts/SKILL.md"),
+        ),
+        (
+            "frontend-design",
+            include_str!("../../mew-prompts/resources/skills/frontend-design/SKILL.md"),
         ),
     ];
     let mut skills = Vec::with_capacity(sources.len());
