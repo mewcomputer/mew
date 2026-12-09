@@ -328,7 +328,8 @@ describe("inline @ references", () => {
     const { container } = renderInputArea();
     const textarea = container.querySelector("textarea")!;
     fireEvent.change(textarea, { target: { value: "@skill:au", selectionStart: 9 } });
-    expect(screen.getByText("audit")).toBeTruthy();
+    expect(screen.getByText("audit").className).toContain("shrink-0");
+    expect(screen.getByText("Review code").className).toContain("truncate");
     const option = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("audit"));
     expect(option).toBeTruthy();
     fireEvent.click(option!);
@@ -421,7 +422,7 @@ describe("queued follow-up and steer controls", () => {
 
     const input = container.querySelector("textarea")!;
     fireEvent.change(input, { target: { value: "interrupt now" } });
-    const steerBtn = screen.getByTitle("Interrupt and steer active turn");
+    const steerBtn = screen.getByTitle("Steer before next step");
     fireEvent.click(steerBtn);
     await waitFor(() => expect(onSteer).toHaveBeenCalledWith("interrupt now", undefined));
 
@@ -446,13 +447,13 @@ describe("queued follow-up and steer controls", () => {
       );
 
       expect(screen.getByRole("button", { name: "Cancel response" }).closest(".mew-action-slot")?.getAttribute("data-open")).toBe("true");
-      expect(screen.queryByTitle("Interrupt and steer active turn")).toBeNull();
+      expect(screen.queryByTitle("Steer before next step")).toBeNull();
       expect(screen.queryByRole("button", { name: "Queue follow-up" })).toBeNull();
 
       const input = container.querySelector("textarea")!;
       fireEvent.change(input, { target: { value: "follow up" } });
 
-      const steerSlot = screen.getByTitle("Interrupt and steer active turn").closest(".mew-action-slot")!;
+      const steerSlot = screen.getByTitle("Steer before next step").closest(".mew-action-slot")!;
       const queueSlot = screen.getByRole("button", { name: "Queue follow-up" }).closest(".mew-action-slot")!;
       expect(steerSlot.getAttribute("data-open")).toBe("false");
       expect(steerSlot.getAttribute("aria-hidden")).toBeNull();

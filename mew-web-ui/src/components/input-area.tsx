@@ -606,7 +606,7 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
                       disabled={!connected || isSending}
                       tabIndex={sessionBusy && text.trim() && onSteer ? undefined : -1}
                       className="motion-pressable whitespace-nowrap rounded-md border border-border/70 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-40"
-                      title="Interrupt and steer active turn"
+                      title="Steer before next step"
                     >
                       Steer
                     </button>
@@ -658,21 +658,21 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
 
             {menuOpen === "persona" && mentionItems.length > 0 && (
               <div ref={mentionListRef} id={mentionListId} role="listbox" aria-label="Mention suggestions" data-mew-overlay=""
-                className="motion-enter absolute bottom-full left-0 z-30 mb-2 max-h-[min(50vh,24rem)] w-full overflow-y-auto rounded-xl border border-border bg-popover p-1.5 shadow-lg">
+                className="motion-enter absolute bottom-full left-0 z-30 mb-2 max-h-[min(50vh,24rem)] w-full overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg">
                 {(["Actions", "Files", "Skills", "Models", "Subagents", "Personas"] as const).map((group) => {
                   const groupItems = mentionItems.filter((item) => item.group === group);
                   if (!groupItems.length) return null;
                   const Icon = { Actions: Paperclip, Files: File, Skills: Sparkles, Models: Cpu, Subagents: Bot, Personas: UserRound }[group];
                   return (
                     <div key={group} role="group" aria-label={group}>
-                      <div className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{group}</div>
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{group}</div>
                       {groupItems.map((item) => {
                         const index = mentionItems.indexOf(item);
                         return <button key={item.id} id={`${mentionListId}-${index}`} type="button" role="option" aria-selected={index === menuIndex}
                           onMouseDown={(e) => e.preventDefault()} onClick={() => selectMention(item)}
-                          className={cn("flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs", index === menuIndex ? "bg-accent" : "hover:bg-accent")}>
+                          className={cn("flex min-h-8 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs", index === menuIndex ? "bg-accent" : "hover:bg-accent")}>
                           <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          <span className="min-w-0 truncate font-medium text-foreground">{item.primary}</span>
+                          <span className={cn("font-medium text-foreground", group === "Skills" ? "max-w-[calc(100%-2rem)] shrink-0 break-all" : "min-w-0 truncate")}>{item.primary}</span>
                           {item.secondary && <span className="min-w-0 truncate text-muted-foreground">{item.secondary}</span>}
                         </button>;
                       })}

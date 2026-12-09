@@ -86,4 +86,17 @@ describe("file references", () => {
     preview("chat", "/work/absolute.md");
     await waitFor(() => expect(screen.getByRole("button", { name: "Open /work/absolute.md" })).toBeTruthy());
   });
+
+  it("renders mermaid code fences as themed SVG via @pierre/words and pele", async () => {
+    const { container } = render(
+      <MarkdownBody highlight>
+        {"```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```"}
+      </MarkdownBody>,
+    );
+    await waitFor(() => {
+      const mermaidHost = container.querySelector('[data-markdown="mermaid"]');
+      expect(mermaidHost).toBeTruthy();
+      expect(mermaidHost?.querySelector("svg")).toBeTruthy();
+    });
+  });
 });

@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod highlight;
 pub mod inline;
+mod mermaid;
 pub mod pending;
 pub mod render;
 pub mod table;

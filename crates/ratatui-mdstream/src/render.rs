@@ -229,9 +229,21 @@ fn render_code_fence(
     };
 
     // Drop closing fence if present.
-    if let Some(last) = all_lines.last() {
+    let closed = if let Some(last) = all_lines.last() {
         if last.trim_start().starts_with("```") || last.trim_start().starts_with("~~~") {
             all_lines.pop();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if closed && lang == Some("mermaid") {
+        let body = all_lines.join("\n");
+        if let Some(rendered) = crate::mermaid::render_mermaid(&body, width, theme) {
+            return rendered;
         }
     }
 

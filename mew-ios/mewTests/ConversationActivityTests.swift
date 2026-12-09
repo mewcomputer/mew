@@ -167,4 +167,27 @@ final class ConversationActivityTests: XCTestCase {
         XCTAssertEqual(items[1].message.parts[0].kind, .compaction)
         XCTAssertTrue(items[2].message.cancelled)
     }
+
+    func testMarkdownSegmentSplitsClosedMermaidFences() {
+        let input = """
+        Intro text.
+
+        ```mermaid
+        flowchart LR
+            A --> B
+        ```
+
+        Trailing text.
+
+        ```mermaid
+        sequenceDiagram
+            Alice->>Bob: Hi
+        """
+        let segments = MarkdownSegment.split(input)
+        XCTAssertEqual(segments, [
+            .markdown("Intro text.\n"),
+            .mermaid("flowchart LR\n    A --> B"),
+            .markdown("\nTrailing text.\n\n```mermaid\nsequenceDiagram\n    Alice->>Bob: Hi")
+        ])
+    }
 }

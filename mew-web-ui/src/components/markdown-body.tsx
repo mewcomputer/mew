@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { FileCode2, FileJson2, FileText, type LucideIcon } from "lucide-react";
 import { Markdown, type IslandData } from "@pierre/words/react";
 import { createHighlightsPlugin } from "@pierre/words/highlights";
+import { createMermaidPlugin } from "@pierre/words/mermaid";
+import * as pele from "pele";
 import dark from "@pierre/highlights/themes/pierre-dark";
 import light from "@pierre/highlights/themes/pierre-light";
 import { useSessionStore } from "../stores/session";
@@ -13,6 +15,7 @@ const plugins = {
     themes: { light, dark },
     defaultColor: "light-dark()",
   }),
+  mermaid: createMermaidPlugin(pele, { responsive: true }),
 };
 
 const controls = { code: { copy: true, download: false } };
