@@ -741,64 +741,6 @@ fn test_daemon_unknown_command_reply() {
     );
 }
 
-// -----------------------------------------------------------------------
-// AC.9: DaemonTarget capabilities — verifies that DaemonTarget returns
-// Err(Unsupported) for genuinely unsupported ops, and that the
-// ClientMessage variants it constructs encode correctly.
-// -----------------------------------------------------------------------
-
-#[test]
-fn test_daemon_capability_message_encoding() {
-    // Verify the ClientMessage variants DaemonTarget uses encode correctly.
-    // This is a smoke test for the wire format — a full test would need
-    // a mock transport to intercept outgoing WebSocket frames.
-
-    // SwitchModel
-    let msg = mew_protocol::ClientMessage::SwitchModel {
-        provider: "test-provider".into(),
-        model: "test-model".into(),
-    };
-    let json = mew_protocol::encode_json(&msg).expect("encode SwitchModel");
-    assert!(
-        json.contains("switch_model"),
-        "should have the right type tag: {json}"
-    );
-    assert!(
-        json.contains("test-provider") && json.contains("test-model"),
-        "SwitchModel JSON should contain provider and model: {json}"
-    );
-
-    // SetThinkingVariant
-    let msg = mew_protocol::ClientMessage::SetThinkingVariant {
-        variant: "high".into(),
-    };
-    let json = mew_protocol::encode_json(&msg).expect("encode SetThinkingVariant");
-    assert!(
-        json.contains("set_thinking_variant"),
-        "should have the right type tag: {json}"
-    );
-
-    // SetPermissionMode
-    let msg = mew_protocol::ClientMessage::SetPermissionMode {
-        mode: "dangerous".into(),
-    };
-    let json = mew_protocol::encode_json(&msg).expect("encode SetPermissionMode");
-    assert!(
-        json.contains("set_permission_mode"),
-        "should have the right type tag: {json}"
-    );
-
-    // SwitchPersona
-    let msg = mew_protocol::ClientMessage::SwitchPersona {
-        name: "test-persona".into(),
-    };
-    let json = mew_protocol::encode_json(&msg).expect("encode SwitchPersona");
-    assert!(
-        json.contains("switch_persona"),
-        "should have the right type tag: {json}"
-    );
-}
-
 /// AC.9 (supplemental): Verify that Unsupported errors from CommandTarget
 /// are rendered as visible alerts (not swallowed) through handle_action.
 /// Uses a target that returns Err(Unsupported) for every method.

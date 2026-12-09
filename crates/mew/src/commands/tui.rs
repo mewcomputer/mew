@@ -688,3 +688,28 @@ Write-Output $temp
     let _ = std::fs::remove_file(&path);
     Ok(data)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::socket_directory_usable;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn socket_directory_usable_accepts_short_utf8_dir() {
+        assert!(socket_directory_usable(Path::new("/tmp/mew-test")));
+    }
+
+    #[test]
+    fn socket_directory_usable_rejects_overlong_dir() {
+        let long = PathBuf::from(format!("/tmp/{}", "long_directory_".repeat(12)));
+        assert!(!socket_directory_usable(&long));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_directory_usable_rejects_non_utf8_dir() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/mew-\xff".to_vec()));
+        assert!(!socket_directory_usable(&path));
+    }
+}

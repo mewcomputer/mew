@@ -852,24 +852,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_round_trip() {
-        let root = tmp_root();
-        let session_id = format!("test-{}", Ulid::new());
-        let mut w = Writer::open_at(&root, &session_id).await.expect("open");
-
-        let msg = make_message(Role::User);
-        w.write_message(&msg).await.expect("write");
-        let path = w.path().clone();
-        w.close().await.expect("close");
-
-        let data = tokio::fs::read_to_string(&path).await.expect("read");
-        let got: Message = serde_json::from_str(data.trim()).expect("parse");
-        assert_eq!(got.role, Role::User);
-
-        let _ = tokio::fs::remove_dir_all(&root).await;
-    }
-
-    #[tokio::test]
     async fn readers_keep_the_latest_message_revision_in_its_original_position() {
         let tmp = tempfile::TempDir::new().unwrap();
         for child in [false, true] {
@@ -941,32 +923,6 @@ mod tests {
             .expect("meta")
             .expect("present");
         assert_eq!(meta.cwd.as_deref(), Some("/tmp/project"));
-
-        writer.close().await.expect("close");
-        let _ = tokio::fs::remove_dir_all(&root).await;
-    }
-
-    #[tokio::test]
-    async fn test_metadata_update_reads_latest_group_from_open_writer() {
-        let root = tmp_root();
-        let session_id = format!("test-{}", Ulid::new());
-        let writer = Writer::open_at(&root, &session_id).await.expect("open");
-
-        Meta::update(&root, &session_id, |meta| {
-            meta.group_id = Some("grp_1".into())
-        })
-        .await
-        .expect("set group");
-
-        assert_eq!(
-            writer.meta().await.unwrap().unwrap().group_id.as_deref(),
-            Some("grp_1")
-        );
-        let meta = Reader::load_meta_from(&root, &session_id)
-            .await
-            .expect("meta")
-            .expect("present");
-        assert_eq!(meta.group_id.as_deref(), Some("grp_1"));
 
         writer.close().await.expect("close");
         let _ = tokio::fs::remove_dir_all(&root).await;

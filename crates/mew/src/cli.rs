@@ -24,15 +24,7 @@ pub struct Cli {
 #[cfg(test)]
 mod tests {
     use super::{Cli, Commands, RunFormat};
-    use clap::{CommandFactory, Parser};
-
-    #[test]
-    fn cli_exposes_workspace_version() {
-        assert_eq!(
-            Cli::command().get_version(),
-            Some(env!("CARGO_PKG_VERSION"))
-        );
-    }
+    use clap::Parser;
 
     #[test]
     fn run_format_defaults_to_text_and_accepts_jsonl() {

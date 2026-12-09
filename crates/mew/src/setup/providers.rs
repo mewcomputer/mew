@@ -1157,14 +1157,6 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_is_a_builtin_provider_with_its_own_shape() {
-        let cfg = Config::default();
-        let provider = cfg.providers.get("antigravity").expect("built-in provider");
-        assert_eq!(provider.shape, "antigravity");
-        assert!(provider.credential_ref.is_empty());
-    }
-
-    #[test]
     fn antigravity_does_not_inherit_other_provider_thinking_controls() {
         let catalog = Catalog::empty();
         assert!(provider_thinking_variants(&catalog, "antigravity", "deepseek-v4").is_empty());
@@ -1803,18 +1795,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_provider_empty_state_falls_to_default() {
-        let state = mew_config::State::default();
-        let cfg = cfg_with_default_providers();
-        // state.last_provider is empty by default
-        assert_eq!(
-            resolve_provider(Some("opencode-go".into()), &state, &cfg),
-            "opencode-go"
-        );
-        assert_eq!(resolve_provider(None, &state, &cfg), "opencode-zen");
-    }
-
-    #[test]
     fn resolve_provider_ignores_unknown_state_value() {
         // State holds a provider name that isn't configured — fall back to
         // the built-in default instead of propagating the bogus value.
@@ -1872,13 +1852,6 @@ mod tests {
 
     #[test]
     fn resolve_model_opt_none_when_no_cli_no_state() {
-        let state = mew_config::State::default();
-        let cfg = cfg_with_default_providers();
-        assert_eq!(resolve_model_opt(None, &state, &cfg), None);
-    }
-
-    #[test]
-    fn resolve_model_opt_none_when_state_empty() {
         let state = mew_config::State::default();
         let cfg = cfg_with_default_providers();
         assert_eq!(resolve_model_opt(None, &state, &cfg), None);

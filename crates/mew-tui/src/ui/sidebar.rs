@@ -1187,27 +1187,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_sidebar_tools_and_personas_never_rendered() {
-        let mut app = App::new();
-        app.status.session_id = "abcdef1234567890".into();
-        app.tools = vec!["read".into(), "write".into()];
-        app.personas = vec![("builder".into(), "builds things".into())];
-        let out = render(&mut app, 32, 40);
-        assert!(
-            !out.contains("Tools"),
-            "tools section should be gone:\n{out}"
-        );
-        assert!(
-            !out.contains("Personas"),
-            "personas section should be gone:\n{out}"
-        );
-        assert!(
-            !out.contains("builder"),
-            "persona list should be gone:\n{out}"
-        );
-    }
-
     /// The click handler toggles the section whose recorded header row equals
     /// the clicked row, so every recorded row must point at the rendered
     /// header line. Long content above a header must not shift it down via

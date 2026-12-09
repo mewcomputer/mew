@@ -174,28 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn test_slug_is_codex() {
-        let provider = CodexOAuth;
-        assert_eq!(provider.slug(), "codex");
-    }
-
-    #[test]
-    fn test_token_file_path_ends_with_auth_codex_json() {
-        let provider = CodexOAuth;
-        let path = provider.token_file_path();
-        assert!(path.ends_with("auth/codex.json"));
-    }
-
-    #[test]
-    fn test_oauth_base_url_is_chatgpt_backend() {
-        let provider = CodexOAuth;
-        assert_eq!(
-            provider.oauth_base_url(),
-            "https://chatgpt.com/backend-api/codex"
-        );
-    }
-
-    #[test]
     fn test_extra_headers_extracts_account_id_from_jwt() {
         let provider = CodexOAuth;
         let payload = serde_json::json!({

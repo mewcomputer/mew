@@ -688,50 +688,6 @@ mod tests {
     }
 
     #[test]
-    fn dim_variants_are_brighter_dark_themes_with_distinct_surfaces() {
-        for (dim_name, dark_name) in [
-            ("argenteus-dim", "codex-dark"),
-            ("jianghu-dim", "jianghu-dark"),
-        ] {
-            let dim = Theme::load(dim_name);
-            let dark = Theme::load(dark_name);
-            assert_eq!(dim.name, dim_name);
-            assert_eq!(dim.mode, ThemeMode::Dark);
-
-            let (Color::Rgb(dr, dg, db), Color::Rgb(kr, kg, kb)) =
-                (dim.resolve("background"), dark.resolve("background"))
-            else {
-                panic!("expected RGB backgrounds");
-            };
-            assert!(
-                (dr, dg, db) > (kr, kg, kb),
-                "{dim_name} background should be brighter than {dark_name}"
-            );
-            assert_ne!(dim.resolve("popover"), dim.resolve("background"));
-            assert_ne!(
-                dim.resolve("chat.user.background"),
-                dim.resolve("chat.surface.background")
-            );
-        }
-    }
-
-    #[test]
-    fn test_dark_theme_loads() {
-        let t = Theme::dark();
-        assert_eq!(t.name, "dark");
-        assert_eq!(t.mode, ThemeMode::Dark);
-        assert_eq!(t.resolve("background"), Color::Rgb(30, 30, 33));
-    }
-
-    #[test]
-    fn test_light_theme_loads() {
-        let t = Theme::light();
-        assert_eq!(t.name, "light");
-        assert_eq!(t.mode, ThemeMode::Light);
-        assert_eq!(t.resolve("background"), Color::Rgb(255, 255, 255));
-    }
-
-    #[test]
     fn test_alias_resolution() {
         let t = Theme::dark();
         assert_eq!(t.resolve("text.body"), t.resolve("foreground"));
@@ -786,40 +742,9 @@ mod tests {
     }
 
     #[test]
-    fn test_load_builtin_tokyo_night() {
-        let t = Theme::load("tokyo-night");
-        assert_eq!(t.name, "tokyo-night");
-        assert_eq!(t.mode, ThemeMode::Dark);
-    }
-
-    #[test]
-    fn test_load_builtin_catppuccin_mocha() {
-        let t = Theme::load("catppuccin-mocha");
-        assert_eq!(t.name, "catppuccin-mocha");
-        assert_eq!(t.mode, ThemeMode::Dark);
-    }
-
-    #[test]
-    fn test_load_builtin_catppuccin_latte() {
-        let t = Theme::load("catppuccin-latte");
-        assert_eq!(t.name, "catppuccin-latte");
-        assert_eq!(t.mode, ThemeMode::Light);
-    }
-
-    #[test]
     fn test_load_unknown_falls_back_to_dark() {
         let t = Theme::load("nonexistent-theme-xyz");
         assert_eq!(t.name, "dark");
-    }
-
-    #[test]
-    fn test_list_available_includes_builtins() {
-        let names = Theme::list_available();
-        assert!(names.contains(&"dark".to_string()));
-        assert!(names.contains(&"light".to_string()));
-        assert!(names.contains(&"catppuccin-mocha".to_string()));
-        assert!(names.contains(&"tokyo-night".to_string()));
-        assert!(names.contains(&"dracula".to_string()));
     }
 
     #[test]

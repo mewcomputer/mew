@@ -990,28 +990,6 @@ mod tests {
     }
 
     #[test]
-    fn record_verb_produces_mp4() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mp4_path = dir.path().join("test.mp4");
-        let mp4_str = mp4_path.to_str().unwrap();
-
-        let script = format!(
-            "start_recording\ntype hello\nsubmit\nsay hi there\npause 500\nstop_recording\nrecord {mp4_str} 30"
-        );
-        let out = run_script(&script, 60, 12);
-
-        if !out.contains("video saved") {
-            // ffmpeg might not be available in CI — skip gracefully
-            eprintln!("record_verb_produces_mp4 skipped (ffmpeg unavailable?): {out}");
-            return;
-        }
-
-        assert!(mp4_path.exists(), "MP4 file should exist");
-        let bytes = std::fs::read(&mp4_path).expect("read mp4");
-        assert!(bytes.len() > 100, "MP4 should have content");
-    }
-
-    #[test]
     fn settings_verb_opens_overlay() {
         let mut h = Harness::new(80, 24);
         h.exec_verb("settings");
@@ -1049,12 +1027,5 @@ credential_ref = "z-ai"
     fn settings_config_verb_reports_missing_path() {
         let out = run_script("settings_config", 80, 24);
         assert!(out.contains("requires a file path"));
-    }
-
-    #[test]
-    fn help_includes_settings_verbs() {
-        let out = run_script("help", 80, 24);
-        assert!(out.contains("settings"));
-        assert!(out.contains("settings_config"));
     }
 }

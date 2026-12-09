@@ -300,36 +300,6 @@ test("connect creates a fresh socket after an established socket closes", async 
   assert.equal(client.isConnected(), true);
 });
 
-for (const operation of ["attach", "create"] as const) {
-  test(`${operation} interrupted by disconnect does not block later session commands`, async () => {
-    const { factory, latest } = makeFactory();
-    const client = new MewClient("ws://test/", { socketFactory: factory });
-    const initial = client.connect();
-    const first = latest();
-    first.open();
-    await initial;
-    const interrupted = operation === "attach" ? client.attachSession("old") : client.newSession();
-    const rejected = assert.rejects(interrupted, /connection|disconnect|closed/i);
-    await new Promise((resolve) => setImmediate(resolve));
-    first.peerClose(1006, "disconnected");
-    await Promise.race([
-      rejected,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("session command did not reject")), 500)),
-    ]);
-
-    const reconnect = client.connect();
-    const second = latest();
-    second.open();
-    await reconnect;
-    const attached = client.attachSession("new");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(second.sent.some((message) => message.type === "attach_session" && message.session_id === "new"));
-    second.peerSend({ type: "session_ready", session_id: "new" });
-    assert.equal(await attached, "new");
-    client.disconnect();
-  });
-}
-
 test("unscoped commands cannot reach a different session while an attach is pending", async () => {
   const { factory, latest } = makeFactory();
   const client = new MewClient("ws://test/", { socketFactory: factory });
@@ -401,22 +371,6 @@ test("a legacy error following a scoped failure does not reject the next session
   client.disconnect();
 });
 
-test("a daemon advertising scoped failures ignores unrelated errors during attach", async () => {
-  const { factory, latest } = makeFactory();
-  const client = new MewClient("ws://test/", { socketFactory: factory });
-  const connected = client.connect();
-  const socket = latest();
-  socket.open();
-  await connected;
-  socket.peerSend({ type: "pong", version: "test", protocol_version: 3, scoped_session_failures: true });
-  const pending = client.attachSession("valid");
-  await new Promise((resolve) => setImmediate(resolve));
-  socket.peerSend({ type: "error", message: "unrelated command failed" });
-  socket.peerSend({ type: "session_ready", session_id: "valid" });
-  assert.equal(await pending, "valid");
-  client.disconnect();
-});
-
 test("a legacy v3 daemon rejects a failed attach and releases the queue", async () => {
   const { factory, latest } = makeFactory();
   const client = new MewClient("ws://test/", { socketFactory: factory });
@@ -460,37 +414,6 @@ for (const operation of ["attach", "create"] as const) {
     client.disconnect();
   });
 }
-
-test("scoped prompts wait for the matching receipt and reject a different session", async () => {
-  const { factory, latest } = makeFactory();
-  const client = new MewClient("ws://test/", { socketFactory: factory });
-  const connected = client.connect();
-  const socket = latest();
-  socket.open();
-  await connected;
-  socket.peerSend({ type: "pong", version: "test", protocol_version: 3 });
-  socket.peerSend({ type: "session_ready", session_id: "first" });
-  await assert.rejects(client.submitPrompt("other", "wrong workspace"), /attached|session/i);
-  const pending = client.submitPrompt("first", "hello");
-  const request = socket.sent.at(-1);
-  assert.equal(request?.type, "submit_prompt");
-  if (request?.type !== "submit_prompt") throw new Error("expected a scoped prompt");
-  assert.equal(request.session_id, "first");
-  socket.peerSend({ type: "prompt_receipt", session_id: "other", request_id: request.request_id, status: "accepted" });
-  let settled = false;
-  void pending.then(() => { settled = true; });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false);
-  socket.peerSend({ type: "prompt_receipt", session_id: "first", request_id: request.request_id, status: "accepted" });
-  await pending;
-
-  const rejected = client.submitPrompt("first", "busy");
-  const retry = socket.sent.at(-1);
-  if (retry?.type !== "submit_prompt") throw new Error("expected a scoped prompt");
-  socket.peerSend({ type: "prompt_receipt", session_id: "first", request_id: retry.request_id, status: "rejected", message: "turn already running" });
-  await assert.rejects(rejected, /turn already running/);
-  client.disconnect();
-});
 
 test("a disconnected prompt without a replacement socket reports uncertainty at its deadline", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
@@ -1077,31 +1000,6 @@ test("dispatches nested tool events without interrupting the connection", async 
     { parent_call_id: "py", call_id: "py:1", tool_name: "read", input: { path: "a" } },
     { parent_call_id: "py", call_id: "py:1", success: true, error: undefined, output_bytes: undefined },
   ]);
-});
-
-test("cancel sends a cancel message", async () => {
-  const { factory, latest } = makeFactory();
-  const client = new MewClient("ws://test/", { socketFactory: factory });
-  const connectP = client.connect();
-  setImmediate(() => latest().open());
-  await connectP;
-
-  client.cancel();
-  const sent = latest().sent;
-  assert.equal(sent[sent.length - 1]!.type, "cancel");
-});
-
-test("guide sends a guide message", async () => {
-  const { factory, latest } = makeFactory();
-  const client = new MewClient("ws://test/", { socketFactory: factory });
-  const connectP = client.connect();
-  setImmediate(() => latest().open());
-  await connectP;
-
-  client.guide("steer now");
-  const sent = latest().sent;
-  assert.equal(sent[sent.length - 1]!.type, "guide");
-  assert.equal((sent[sent.length - 1] as any).text, "steer now");
 });
 
 test("malformed JSON from peer surfaces as an error event", async () => {

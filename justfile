@@ -41,164 +41,33 @@ test-all: test-rs test-js test-evals
 build-js:
     pnpm --filter @mew/web-client build
 
-# Build the assets embedded by the web bridge and exercised by its tests.
+# Build the assets embedded by the desktop host and exercised by its tests.
 build-ui: build-js
     pnpm --filter mew-web-ui build
 
-# Build everything needed for the web harness: the bridge binary
-# (mew-web), the daemon binary (spawned by the bridge at runtime),
-# the mew-web-client TypeScript library, and the React UI (mew-web-ui).
-# Idempotent — incremental cargo builds are cheap. `pnpm install` only
-# re-runs if lockfile or package.json changed.
-build-web:
-    pnpm install --frozen-lockfile
-    pnpm --filter @mew/web-client build
-    pnpm --filter mew-web-ui build
-    cargo build --locked -p mew-web-bridge -p mew
-
-# Run the web harness in the foreground. The bridge auto-spawns
-# `mew daemon` on the default Unix socket if it isn't already running.
-# Open http://127.0.0.1:9847/ in a browser to chat.
-#
-# Flags forwarded to mew-web-bridge:
-#   --port 127.0.0.1:9999  change the listen port
-#   --spawn false           don't auto-spawn mew daemon (you started it)
-#   --daemon-socket PATH    override the daemon unix socket path
-#
-# dev-web-specific flags:
-#   --open    launch the system browser once Vite is running
-#
-# This runs the Vite dev server (port 5173) and the bridge in the
-# background. Vite proxies /ws to the bridge so you get hot-module reload
-# and no production build step.
-dev-web *flags:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{justfile_directory()}}"
-    bridge_args=(
-        --allow-origin http://127.0.0.1:5173
-        --allow-origin http://localhost:5173
-        --allow-origin 'http://[::1]:5173'
-    )
-    do_open=false
-    for arg in "$@"; do
-        case "$arg" in
-            --open) do_open=true ;;
-            *) bridge_args+=("$arg") ;;
-        esac
-    done
-
-    # Start the bridge in the background; Vite proxies /ws to it.
-    cargo run -p mew-web-bridge --bin mew-web -- ${bridge_args[@]+"${bridge_args[@]}"} &
-    bridge_pid=$!
-    trap 'kill $bridge_pid 2>/dev/null || true' EXIT
-
-    # Wait for the bridge TCP listener to bind.
-    for i in {1..60}; do
-        if bash -c '>/dev/tcp/127.0.0.1/9847' 2>/dev/null; then break; fi
-        sleep 0.5
-    done
-
-    if $do_open; then
-        # Give Vite a moment to start, then open the dev URL.
-        (sleep 2 && just _open-url "http://127.0.0.1:5173/" >/dev/null 2>&1 &)
-    fi
-
-    pnpm --filter mew-web-ui dev
-    wait $bridge_pid
-
-# Kills the bridge (port 9847) and the daemon process it spawned.
+# Kills lingering daemon processes.
 kill-daemon:
     #!/usr/bin/env bash
     set -euo pipefail
-    # Kill the bridge first so it doesn't re-spawn a daemon.
-    if lsof -i :9847 >/dev/null 2>&1; then
-        echo "killing mew-web-bridge on port 9847"
-        lsof -ti :9847 | xargs kill 2>/dev/null || true
-    else
-        echo "no mew-web-bridge running on port 9847"
-    fi
-    # Kill any lingering daemon processes.
     pids=$(pgrep -f "target/debug/mew daemon" 2>/dev/null || true)
     if [ -n "$pids" ]; then
         echo "killing mew daemon: $pids"
         echo "$pids" | xargs kill 2>/dev/null || true
     fi
-    # Clean up the socket.
     rm -f /tmp/mew.sock 2>/dev/null || true
 
-# Rebuilds the mew binary (daemon + bridge) and restarts everything.
-# Use this after changing Rust source files. The bridge auto-spawns
-# a fresh daemon from the rebuilt binary.
-restart-daemon:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    just kill-daemon
-    cargo build -p mew-web-bridge -p mew
-    rm -f /tmp/mew.sock 2>/dev/null || true
-    nohup target/debug/mew-web > /tmp/mew-bridge.log 2>&1 &
-    disown
-    sleep 2
-    if pgrep -f "target/debug/mew-web" >/dev/null 2>&1; then
-        echo "✓ bridge + daemon running"
-        tail -2 /tmp/mew-bridge.log
-    else
-        echo "✗ failed to start — check /tmp/mew-bridge.log"
-        cat /tmp/mew-bridge.log
-        exit 1
-    fi
-
-# Open the chat UI in the system browser. Default URL is the bridge's
-# default listen address. Override with:  just web-open http://host:port/
-web-open url="http://127.0.0.1:9847/":
-    #!/usr/bin/env bash
-    case "$(uname -s)" in
-        Darwin) open "{{url}}" ;;
-        Linux) xdg-open "{{url}}" ;;
-        *) echo "open {{url}} in your browser" ;;
-    esac
-
-# Internal helper used by `dev-web --open` to launch the default browser
-# without piping through the recipe return value.
-_open-url url:
-    #!/usr/bin/env bash
-    case "$(uname -s)" in
-        Darwin) open "{{url}}" ;;
-        Linux) xdg-open "{{url}}" ;;
-        *) echo "open {{url}} in your browser" ;;
-    esac
-
-# Dev mode: run Vite's dev server with hot-module reload. The browser
-# connects to Vite (default :5173), which proxies WebSocket connections
-# to the mew-web bridge (which in turn relays to the daemon). Start the
-# bridge with `--allow-origin http://localhost:5173` and open the Vite URL at localhost.
+# Dev mode: run Vite's dev server with hot-module reload.
 dev-ui:
     pnpm --filter mew-web-ui dev
 
-# Run the packaged desktop client; --web-ui selects the React UI.
-desktop-dev *args: build-js
-    pnpm --filter mew-web-ui build
-    cargo build -p mew
-    cargo build -p mew-desktop
-    cargo build -p mew-cef-host --bin mew-cef-host-helper --no-default-features
-    MEW_DESKTOP_PROFILE=debug {{justfile_directory()}}/scripts/package-desktop-native.sh
-    MEW_DESKTOP_DAEMON_BINARY="{{justfile_directory()}}/target/debug/mew" "{{justfile_directory()}}/target/debug/bundle/macos/mew.app/Contents/MacOS/mew-desktop" "$@"
-
-# Build the packaged desktop binary, embedded UI and daemon.
-desktop-build: build-js
-    pnpm --filter mew-web-ui build
-    cargo build --release -p mew -p mew-desktop
-    cargo build --release -p mew-cef-host --bin mew-cef-host-helper --no-default-features
-    {{justfile_directory()}}/scripts/package-desktop-native.sh
-
-# Run the opt-in Electron client with the shared embedded UI and Rust host.
+# Run the Electron client with the shared embedded UI and Rust host.
 desktop-electron-dev *args: theme-codegen build-js
     pnpm --filter mew-web-ui build
     cargo build -p mew --features iroh
     MEW_DESKTOP_PROFILE=debug node "{{justfile_directory()}}/apps/mew-electron/package.cjs"
     "{{justfile_directory()}}/target/debug/bundle/macos/mew-electron.app/Contents/MacOS/mew-electron" "$@"
 
-# Build the opt-in Electron app with the shared embedded UI and Rust host.
+# Build the Electron app with the shared embedded UI and Rust host.
 desktop-electron-build: theme-codegen build-js
     pnpm --filter mew-web-ui build
     cargo build --release -p mew --features iroh
@@ -228,36 +97,13 @@ desktop-electron-install: desktop-electron-build
     fi
     echo "✓ installed $destination"
 
-# Build macOS desktop release assets; CLI/TUI use the independent workflow.
-desktop-package: desktop-build
-    {{justfile_directory()}}/scripts/package-desktop-release.sh
-
-# Build and install the native macOS app into /Applications.
-desktop-install: desktop-build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ "$(uname -s)" != "Darwin" ]; then
-        echo "desktop-install currently supports macOS only" >&2
-        exit 1
-    fi
-    app="{{justfile_directory()}}/target/release/bundle/macos/mew.app"
-    destination="/Applications/mew.app"
-    if [ ! -d "$app" ]; then
-        echo "release app not found at $app" >&2
-        exit 1
-    fi
-    rm -rf "$destination"
-    ditto "$app" "$destination"
-    echo "✓ installed $destination"
-
-# Stop mew bridges and daemon processes, including desktop sidecars.
+# Stop mew daemon processes, including desktop sidecars.
 stop-all-daemons:
     #!/usr/bin/env bash
     set -euo pipefail
-    pids=$(ps -axo pid=,command= | awk '$2 ~ /(^|\/)mew-web$/ || $2 ~ /(^|\/)mew$/ { for (i = 3; i <= NF; i++) if ($i == "daemon") { print $1; break } }')
-    bridge_pids=$(lsof -ti :9847 2>/dev/null || true)
+    pids=$(ps -axo pid=,command= | awk '$2 ~ /(^|\/)mew$/ { for (i = 3; i <= NF; i++) if ($i == "daemon") { print $1; break } }')
     tcp_pids=$(lsof -ti :25566 2>/dev/null || true)
-    all_pids=$(printf '%s\n%s\n%s\n' "$pids" "$bridge_pids" "$tcp_pids" | awk 'NF && !seen[$1]++ { print $1 }')
+    all_pids=$(printf '%s\n%s\n' "$pids" "$tcp_pids" | awk 'NF && !seen[$1]++ { print $1 }')
     if [ -z "$all_pids" ]; then
         echo "no mew daemon processes found"
         exit 0
@@ -272,12 +118,6 @@ stop-all-daemons:
     fi
     rm -f /tmp/mew.sock 2>/dev/null || true
     echo "✓ mew daemons stopped"
-
-# Full watch dev mode: Vite dev server + cargo-watch for the Rust stack.
-# Rebuilds and restarts the bridge/daemon whenever Rust sources change.
-# Flags are forwarded to the bridge; use --open to launch the browser.
-dev-web-watch *flags:
-    {{justfile_directory()}}/scripts/dev-web-watch.sh {{flags}}
 
 # Remove all build artifacts: Vite dist, TypeScript library dist, and
 # Vite/turbo caches. Useful when switching branches or after dependency
@@ -362,18 +202,9 @@ theme-codegen-check:
     cargo build -p mew-tui --bin theme_codegen
     cargo run -p mew-tui --bin theme_codegen -- --check
 
-# CI-ready check: format, clippy, unit/integration tests (Rust + JS), site build,
-# and the subprocess e2e test. The e2e test needs the binaries built;
-# `build-web` depends on the right set.
-ci: build-ui fmt clippy arch-check theme-codegen-check test-all e2e
+# CI-ready check: format, clippy, unit/integration tests (Rust + JS), site build.
+ci: build-ui fmt clippy arch-check theme-codegen-check test-all
     pnpm --filter site build
-
-# End-to-end check: build binaries and run subprocess e2e tests.
-# The e2e test in mew-web-bridge spawns real `mew` and `mew-web`
-# subprocesses and verifies the full stack round-trip. Requires
-# the CLI and bridge binaries from build-web.
-e2e: build-web
-    MEW_REQUIRE_SUBPROCESS_E2E=1 cargo test --locked -p mew-web-bridge --test bin_e2e
 
 mew *args: build
     cargo run -p mew -- "$@"

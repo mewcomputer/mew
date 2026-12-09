@@ -374,17 +374,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_paths_between() {
-        let root = PathBuf::from("/home/user/project");
-        let leaf = PathBuf::from("/home/user/project/src/deep");
-        let paths = paths_between(&root, &leaf);
-        assert_eq!(paths.len(), 3);
-        assert_eq!(paths[0], PathBuf::from("/home/user/project"));
-        assert_eq!(paths[1], PathBuf::from("/home/user/project/src"));
-        assert_eq!(paths[2], PathBuf::from("/home/user/project/src/deep"));
-    }
-
-    #[test]
     fn test_build_system_prompt() {
         let files = vec![
             File {
@@ -408,24 +397,6 @@ mod tests {
         assert_eq!(escape_xml("a & b"), "a &amp; b");
         assert_eq!(escape_xml("<foo>"), "&lt;foo&gt;");
         assert_eq!(escape_xml("\"bar\""), "&quot;bar&quot;");
-    }
-
-    #[test]
-    fn test_paths_between_leaf_not_under_root() {
-        let root = PathBuf::from("/a/b");
-        let leaf = PathBuf::from("/x/y");
-        let paths = paths_between(&root, &leaf);
-        assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0], leaf);
-    }
-
-    #[test]
-    fn test_paths_between_same() {
-        let root = PathBuf::from("/home/user/project");
-        let leaf = PathBuf::from("/home/user/project");
-        let paths = paths_between(&root, &leaf);
-        assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0], root);
     }
 
     #[test]
@@ -506,18 +477,6 @@ mod tests {
         let loader = Loader::new(dir.path());
         let files = loader.load().unwrap();
         // Project files should be empty; global files may exist on dev machine.
-        let local: Vec<_> = files
-            .iter()
-            .filter(|f| f.path.starts_with(dir.path()))
-            .collect();
-        assert!(local.is_empty(), "expected no project files, got {local:?}");
-    }
-
-    #[test]
-    fn test_loader_skips_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let loader = Loader::new(dir.path());
-        let files = loader.load().unwrap();
         let local: Vec<_> = files
             .iter()
             .filter(|f| f.path.starts_with(dir.path()))

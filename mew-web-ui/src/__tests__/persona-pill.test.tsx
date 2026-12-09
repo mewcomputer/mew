@@ -91,21 +91,4 @@ describe("PersonaPill", () => {
     fireEvent.click(getOption("default"));
     expect(switchPersonaMock).not.toHaveBeenCalled();
   });
-
-  it("shows description as tooltip", () => {
-    useSessionStore.setState({ availablePersonas: mockPersonas, currentPersona: null });
-    const { openDropdown, getOption } = renderPill();
-    openDropdown();
-    expect(getOption("code-reviewer").getAttribute("title")).toBe("Reviews code");
-  });
-
-  it("renders color dot for personas with color", () => {
-    useSessionStore.setState({ availablePersonas: mockPersonas, currentPersona: null });
-    const { openDropdown, getOption } = renderPill();
-    openDropdown();
-    const explainerBtn = getOption("explainer");
-    const dot = explainerBtn.querySelector("span[style]");
-    expect(dot).toBeTruthy();
-    expect(dot?.getAttribute("style")).toContain("background-color");
-  });
 });

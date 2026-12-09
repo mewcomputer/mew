@@ -97,22 +97,6 @@ describe("MessageInspector", () => {
     expect(screen.getByText("error · structure below")).toBeTruthy();
   });
 
-  it("expands to show segment tree on click", async () => {
-    const manifest = makeManifest();
-    render(<MessageInspector manifest={manifest} />);
-
-    // Before expanding, segment labels should not be visible
-    expect(screen.queryByText("scaffold")).toBeNull();
-
-    // Click the expand button
-    await expandInspector();
-
-    // After expanding, segment labels should be visible
-    expect(screen.getByText("scaffold")).toBeTruthy();
-    expect(screen.getByText("tools (5)")).toBeTruthy();
-    expect(screen.getByText("history (3 messages)")).toBeTruthy();
-  });
-
   it("shows segment tree with token counts when expanded", async () => {
     const manifest = makeManifest();
     render(<MessageInspector manifest={manifest} />);

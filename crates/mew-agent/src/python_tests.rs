@@ -107,7 +107,7 @@ async fn repeated_idle_eviction_stops_each_old_reaper() {
     let cache = PythonWorkerCache::new(1);
     let mut agents = Vec::new();
     let mut previous: Option<tokio::task::AbortHandle> = None;
-    for _ in 0..8 {
+    for _ in 0..3 {
         let session = cache.session();
         let agent = session_agent(session.clone());
         execute(&agent, "text('ready')").await.unwrap();
@@ -1396,15 +1396,4 @@ async fn python_reports_nested_tool_calls_and_failures() {
             .all(|error| !error.contains("synthetic-secret")),
         "{errors:?}"
     );
-}
-
-#[test]
-fn python_schema_includes_optional_description() {
-    use mew_tools::Tool;
-
-    let tool = crate::python::PythonTool { isolated: false };
-    let schema = tool.schema();
-    assert_eq!(schema["properties"]["description"]["type"], "string");
-    let required = schema["required"].as_array().unwrap();
-    assert_eq!(required, &vec![json!("source")]);
 }

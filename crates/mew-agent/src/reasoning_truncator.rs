@@ -152,19 +152,4 @@ mod tests {
             "second take should return false"
         );
     }
-
-    #[test]
-    fn default_threshold_is_5000() {
-        let t = ReasoningTruncator::default();
-        assert_eq!(t.threshold, 5000);
-        assert!(!t.force_tool_choice_next);
-    }
-
-    #[test]
-    fn truncation_marker_acknowledges_overthinking() {
-        let t = ReasoningTruncator::new(10);
-        let long = "thinking ".repeat(200);
-        let out = t.maybe_truncate(&long).expect("should truncate");
-        assert!(out.contains("overthinking"));
-    }
 }

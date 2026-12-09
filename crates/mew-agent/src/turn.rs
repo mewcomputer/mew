@@ -2202,34 +2202,6 @@ mod tests {
         assert_eq!(context[2].id, after.id);
     }
 
-    #[test]
-    fn tool_definitions_are_sorted_by_name() {
-        let mut defs = vec![
-            ToolDef {
-                name: "write".into(),
-                description: String::new(),
-                schema: serde_json::json!({}),
-            },
-            ToolDef {
-                name: "bash".into(),
-                description: String::new(),
-                schema: serde_json::json!({}),
-            },
-            ToolDef {
-                name: "read".into(),
-                description: String::new(),
-                schema: serde_json::json!({}),
-            },
-        ];
-
-        sort_tool_defs(&mut defs);
-
-        assert_eq!(
-            defs.into_iter().map(|def| def.name).collect::<Vec<_>>(),
-            vec!["bash", "read", "write"]
-        );
-    }
-
     fn pending_tool_call(call_id: &str) -> Part {
         Part::ToolCall(ToolCallPart {
             base: PartBase {

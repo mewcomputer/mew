@@ -466,17 +466,4 @@ mod tests {
         assert_eq!(guard.len(), 1, "re-flagging should update, not duplicate");
         assert_eq!(guard[0].mode, FlagMode::Referenced);
     }
-
-    #[test]
-    fn test_tool_metadata() {
-        let tool = FlagImportant::new();
-        assert_eq!(tool.name(), "flag_important");
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let required = tool
-            .schema()
-            .get("required")
-            .and_then(|v| v.as_array())
-            .unwrap();
-        assert!(required.iter().any(|v| v == "path"));
-    }
 }

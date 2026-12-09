@@ -376,26 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn test_stored_auth_serialization_roundtrip() {
-        let stored = StoredAuth {
-            tokens: TokenSet {
-                access_token: "test-access".to_string(),
-                refresh_token: "test-refresh".to_string(),
-                expires_at: 9999999999,
-            },
-            extra_headers: vec![("x-custom".to_string(), "val".to_string())],
-        };
-
-        let json = serde_json::to_string(&stored).unwrap();
-        let deserialized: StoredAuth = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(deserialized.tokens.access_token, "test-access");
-        assert_eq!(deserialized.tokens.refresh_token, "test-refresh");
-        assert_eq!(deserialized.extra_headers.len(), 1);
-        assert_eq!(deserialized.extra_headers[0].0, "x-custom");
-    }
-
-    #[test]
     fn test_resolve_returns_api_key_when_no_oauth() {
         let provider = MockOAuthProvider {
             slug: "test-no-file-1",
@@ -426,17 +406,5 @@ mod tests {
         };
         let result = resolve(&provider, Some(String::new()));
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_status_returns_none_when_no_file() {
-        let provider = MockOAuthProvider {
-            slug: "test-no-file-4",
-        };
-        let result = status(&provider);
-        // If a file exists (dev logged in), just verify it's a string.
-        if let Some(s) = result {
-            assert!(!s.is_empty());
-        }
     }
 }

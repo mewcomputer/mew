@@ -476,16 +476,6 @@ fn test_file_mentions_skip_namespaces() {
 }
 
 #[test]
-fn test_builtin_slash_commands_has_core_commands() {
-    let cmds = App::builtin_slash_commands();
-    let names: Vec<&str> = cmds.iter().map(|c| c.name.as_str()).collect();
-    assert!(names.contains(&"/help"));
-    assert!(names.contains(&"/clear"));
-    assert!(names.contains(&"/quit"));
-    assert!(names.contains(&"/permissions"));
-}
-
-#[test]
 fn test_permissions_slash_with_no_arg_opens_picker() {
     let app = App::new();
     let result = app.handle_slash("/permissions");
@@ -726,20 +716,6 @@ fn test_filtered_slash_commands_includes_dynamic() {
     let filtered = app.filtered_slash_commands();
     assert!(!filtered.is_empty());
     assert!(filtered.iter().any(|c| c.name == "/buddy"));
-}
-
-#[test]
-fn test_plugin_ui_starts_empty() {
-    let app = App::new();
-    assert!(app.plugin_ui.is_empty());
-}
-
-#[test]
-fn test_plugin_ui_can_store_values() {
-    let mut app = App::new();
-    app.plugin_ui
-        .insert("buddy/sprite".into(), "(\u{b7}>".into());
-    assert_eq!(app.plugin_ui.get("buddy/sprite").unwrap(), "(\u{b7}>");
 }
 
 #[test]
@@ -1649,19 +1625,6 @@ fn test_command_palette_stays_centered() {
     assert!(
         item_row < rows.len() / 2,
         "command palette should stay centered, got row {item_row}"
-    );
-}
-
-#[test]
-fn test_skill_catalog_loaded_via_loader() {
-    // Verify the mew_skills::Loader populates skill_catalog correctly,
-    // matching how tui.rs loads skills at startup.
-    let loader = mew_skills::Loader::new(std::env::current_dir().unwrap_or_default());
-    let skills = loader.load().unwrap_or_default();
-    // Built-in skills (at minimum mew-docs) should be present.
-    assert!(
-        skills.iter().any(|s| s.name == "mew-docs"),
-        "skill_catalog should contain built-in skills"
     );
 }
 
@@ -2690,83 +2653,6 @@ fn test_theme_picker_lists_themes() {
     let picker = app.picker.as_ref().unwrap();
     assert_eq!(picker.kind, "theme");
     assert_eq!(picker.items.len(), available.len());
-}
-
-#[test]
-fn test_persona_no_arg_opens_picker() {
-    let mut app = App::new();
-    app.personas = vec![("test".into(), "test persona".into())];
-    let result = app.handle_slash("/persona");
-    assert!(matches!(result, SlashResult::OpenPersonaPicker));
-}
-
-#[test]
-fn test_persona_picker_lists_personas() {
-    let mut app = App::new();
-    app.personas = vec![
-        ("alpha".into(), "first".into()),
-        ("beta".into(), "second".into()),
-    ];
-    app.open_persona_picker();
-    let picker = app.picker.as_ref().unwrap();
-    assert_eq!(picker.kind, "persona");
-    assert_eq!(picker.items.len(), 2);
-}
-
-#[test]
-fn test_rewind_no_arg_opens_picker() {
-    let app = App::new();
-    let result = app.handle_slash("/rewind");
-    assert!(matches!(result, SlashResult::OpenRewindPicker));
-}
-
-#[test]
-fn test_rewind_picker_lists_messages() {
-    let mut app = App::new();
-    for i in 0..3 {
-        let msg = mew_message::Message {
-            id: ulid::Ulid::new(),
-            session_id: ulid::Ulid::new(),
-            role: if i % 2 == 0 {
-                mew_message::Role::User
-            } else {
-                mew_message::Role::Assistant
-            },
-            parts: vec![mew_message::Part::Text(mew_message::TextPart {
-                base: mew_message::PartBase {
-                    id: ulid::Ulid::new(),
-                    message_id: ulid::Ulid::new(),
-                    session_id: ulid::Ulid::new(),
-                },
-                text: format!("msg {}", i),
-                synthetic: false,
-            })],
-            time: mew_message::Time {
-                created: 0,
-                completed: None,
-            },
-            assistant: None,
-        };
-        app.messages.push(msg);
-    }
-    app.open_rewind_picker();
-    let picker = app.picker.as_ref().unwrap();
-    assert_eq!(picker.kind, "rewind");
-    assert_eq!(picker.items.len(), 3);
-}
-
-#[test]
-fn test_sessions_no_arg_opens_picker() {
-    let app = App::new();
-    let result = app.handle_slash("/sessions");
-    assert!(matches!(result, SlashResult::OpenSessionPickerFromDisk));
-}
-
-#[test]
-fn test_resume_no_arg_opens_picker() {
-    let app = App::new();
-    let result = app.handle_slash("/resume");
-    assert!(matches!(result, SlashResult::OpenSessionPickerFromDisk));
 }
 
 #[test]

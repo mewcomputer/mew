@@ -6313,3 +6313,16 @@ replaced the separate mention panels with one grouped, scrollable picker with
 icons and a file attachment action. keyboard selection follows the visible
 order, and attachment and persona actions preserve surrounding draft text.
 verified the input-area tests (24 passed) and `pnpm --filter mew-web-ui build`.
+
+# 2026-12-09 — Trim GPUI desktop, standalone `mew-web`, and low-value/redundant tests
+
+Removed the GPUI desktop client and its exclusive dependencies: `apps/mew-desktop`, `native/cef-host`, `crates/mew-browser-host`, `crates/mew-ui-model`, `crates/mew-client-iroh`, `vendor/libghostty-vt-sys`, and the CEF/native desktop packaging scripts (`scripts/cef-runtime.sh`, `scripts/setup-ci-cef.sh`, `scripts/package-desktop-native.sh`, `scripts/package-desktop-release.sh`, `crates/mew/tests/desktop_packaging.rs`). Removed Zig, CEF SDK, Linux GUI/CEF apt deps, and the GPUI `desktop-build` job from `.github/workflows/{ci,nightly,release}.yml` and `Cargo.toml`.
+
+Removed the standalone `mew-web` browser binary (`crates/mew-web-bridge/src/main.rs`, `tests/e2e.rs`, `tests/bin_e2e.rs`, `scripts/dev-web-watch.sh`, and `justfile` `dev-web`/`build-web`/`e2e` recipes), keeping `mew_web_bridge::{DesktopRelay, serve_assets}` and `tests/assets.rs` for the Electron host (`mew desktop-host`).
+
+Converted heavy E2E/subprocess tests to faster in-process integration tests:
+- `mew-daemon`: converted `tests/e2e.rs`, `tests/concurrency.rs`, and `tests/subagent_history.rs` to in-process `tokio::io::duplex` + `handle_connection` (keeping 1 Unix-socket smoke test); trimmed 5 duplicate TCP tests from `tests/tcp.rs`.
+- `mew`: moved `desktop_host.rs` JSONL/theme checks, `tui_daemon_lifecycle.rs` `TMPDIR` checks, `run_output.rs`, and `theme_install.rs` (fixing the tautological install test) to in-process unit tests; removed the 11s/30s MCP sleep tests and reduced multi-signal subprocess loops to `SIGTERM`.
+- `mew-hooks-runtime`, `mew-ext-broker`, `mew-agy`, `mew-mobile-core`, `mew-tui`: collapsed redundant subprocess/iroh/render loops and cached the C sandbox canary with `OnceLock`.
+
+Deleted dead, grep-only, vacuous, and duplicate tests across Rust and JS/TS (`build_workflows.rs`, `dispatch_regression.rs`, `m0_spike.rs`, `mew-web-ui/e2e/chat.spec.ts`, static mascot/icon/sidebar/load-earlier UI tests, ~2.4k lines of derived-serde roundtrips in `mew-protocol`/`mew-message`, `mew-provider-fake` self-tests, embedded prompt/skill substring checks, stdlib-only tests, and 15 vacuous `Sensitivity::Dangerous` permission tests).

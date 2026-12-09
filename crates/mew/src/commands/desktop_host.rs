@@ -78,11 +78,12 @@ impl Bootstrap {
         }
     }
 
-    fn set_theme(
+    fn set_theme_with(
         &mut self,
         theme_mode: ThemeMode,
         light_theme: String,
         dark_theme: String,
+        persist: impl FnOnce(ThemeMode, &str, &str) -> Result<()>,
     ) -> Result<()> {
         for id in [&light_theme, &dark_theme] {
             anyhow::ensure!(
@@ -90,21 +91,26 @@ impl Bootstrap {
                 "unknown theme: {id}"
             );
         }
-        let mut state = mew_config::load_state()?;
-        state.desktop_theme_mode = match theme_mode {
-            ThemeMode::System => "system",
-            ThemeMode::Light => "light",
-            ThemeMode::Dark => "dark",
-        }
-        .into();
-        state.desktop_light_theme.clone_from(&light_theme);
-        state.desktop_dark_theme.clone_from(&dark_theme);
-        mew_config::save_state(&state)?;
+        persist(theme_mode, &light_theme, &dark_theme)?;
         self.theme_mode = theme_mode;
         self.light_theme = light_theme;
         self.dark_theme = dark_theme;
         Ok(())
     }
+}
+
+fn persist_theme_state(theme_mode: ThemeMode, light_theme: &str, dark_theme: &str) -> Result<()> {
+    let mut state = mew_config::load_state()?;
+    state.desktop_theme_mode = match theme_mode {
+        ThemeMode::System => "system",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    }
+    .into();
+    state.desktop_light_theme = light_theme.to_owned();
+    state.desktop_dark_theme = dark_theme.to_owned();
+    mew_config::save_state(&state)?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -192,8 +198,17 @@ async fn read(
     }
 }
 
-async fn requests(mut bootstrap: Bootstrap, mut output: tokio::io::Stdout) -> Result<()> {
-    let mut input = tokio::io::BufReader::new(tokio::io::stdin());
+async fn requests(bootstrap: Bootstrap, output: tokio::io::Stdout) -> Result<()> {
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    requests_with(bootstrap, input, output, persist_theme_state).await
+}
+
+async fn requests_with(
+    mut bootstrap: Bootstrap,
+    mut input: impl AsyncBufRead + Unpin,
+    mut output: impl AsyncWrite + Unpin,
+    mut persist: impl FnMut(ThemeMode, &str, &str) -> Result<()>,
+) -> Result<()> {
     let mut bytes = Vec::new();
     while let Some(oversized) = read(&mut input, &mut bytes).await? {
         let reply = if oversized {
@@ -213,7 +228,12 @@ async fn requests(mut bootstrap: Bootstrap, mut output: tokio::io::Stdout) -> Re
                         theme_mode,
                         light_theme,
                         dark_theme,
-                    } => match bootstrap.set_theme(theme_mode, light_theme, dark_theme) {
+                    } => match bootstrap.set_theme_with(
+                        theme_mode,
+                        light_theme,
+                        dark_theme,
+                        &mut persist,
+                    ) {
                         Ok(()) => Reply::Saved {
                             id,
                             result: serde_json::json!({}),
@@ -273,4 +293,134 @@ pub async fn run() -> Result<()> {
     };
     drop(supervisor);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_bootstrap() -> Bootstrap {
+        Bootstrap {
+            daemon_url: "ws://127.0.0.1:25566".into(),
+            websocket_url: "ws://127.0.0.1:34568/relay".into(),
+            theme_mode: ThemeMode::System,
+            light_theme: "codex-light".into(),
+            dark_theme: "codex-dark".into(),
+            themes: vec![
+                HostTheme {
+                    id: "codex-light".into(),
+                    mode: "light",
+                    css: "--background: #ffffff;".into(),
+                },
+                HostTheme {
+                    id: "codex-dark".into(),
+                    mode: "dark",
+                    css: "--background: #181818;".into(),
+                },
+                HostTheme {
+                    id: "desktop-test".into(),
+                    mode: "light",
+                    css: "--background: #123456;".into(),
+                },
+                HostTheme {
+                    id: "nord".into(),
+                    mode: "dark",
+                    css: "--background: #2e3440;".into(),
+                },
+            ],
+            recent_models: vec![],
+        }
+    }
+
+    async fn run_lines(
+        bootstrap: Bootstrap,
+        lines: &[String],
+        persist: impl FnMut(ThemeMode, &str, &str) -> Result<()>,
+    ) -> Vec<Value> {
+        let mut raw = String::new();
+        for line in lines {
+            raw.push_str(line);
+            raw.push('\n');
+        }
+        let mut output = Vec::new();
+        requests_with(bootstrap, std::io::Cursor::new(raw), &mut output, persist)
+            .await
+            .unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_do_not_change_theme_state_and_do_not_break_later_requests() {
+        let bootstrap = sample_bootstrap();
+        let initial = serde_json::to_value(&bootstrap).unwrap();
+        let mut boundary = json!({"id":8,"request":{"type":"bootstrap"}}).to_string();
+        boundary.extend(std::iter::repeat_n(' ', MAX_REQUEST_BYTES - boundary.len()));
+        let oversized = format!("{boundary} ");
+
+        let lines = vec![
+            json!({"id":7,"request":{"type":"set_theme","themeMode":"automatic","lightTheme":"codex-light","darkTheme":"nord"}}).to_string(),
+            json!({"id":7,"request":{"type":"set_theme","themeMode":"dark","lightTheme":"missing-theme","darkTheme":"nord"}}).to_string(),
+            json!({"id":7,"request":{"type":"set_theme","themeMode":"dark","lightTheme":"codex-light","darkTheme":"nord","extra":true}}).to_string(),
+            json!({"id":7,"request":{"type":"bootstrap","extra":true}}).to_string(),
+            json!({"id":7,"request":{"type":"unsupported"}}).to_string(),
+            "not json".into(),
+            boundary,
+            oversized,
+            json!({"id":{},"request":{"type":"bootstrap"}}).to_string(),
+            json!({"request":{"type":"bootstrap"}}).to_string(),
+            json!({"id":7,"request":{"type":"bootstrap"},"extra":true}).to_string(),
+            json!({"id":7}).to_string(),
+            json!({"id":9,"request":{"type":"bootstrap"}}).to_string(),
+        ];
+
+        let mut persisted = 0usize;
+        let replies = run_lines(bootstrap, &lines, |_, _, _| {
+            persisted += 1;
+            Ok(())
+        })
+        .await;
+
+        assert_eq!(replies.len(), lines.len());
+        for reply in &replies[0..5] {
+            assert_eq!(reply["id"], 7);
+            assert!(reply["error"].is_string(), "{reply}");
+            assert!(reply.get("result").is_none());
+        }
+        assert_eq!(replies[5]["id"], Value::Null);
+        assert!(replies[5]["error"].is_string());
+        assert_eq!(replies[6], json!({"id":8,"result":initial}));
+        assert!(replies[7]["error"].as_str().unwrap().contains("16 KiB"));
+        for reply in &replies[8..12] {
+            assert!(reply["error"].is_string(), "{reply}");
+        }
+        assert_eq!(replies[12], json!({"id":9,"result":initial}));
+        assert_eq!(persisted, 0);
+    }
+
+    #[tokio::test]
+    async fn failed_theme_persistence_keeps_the_live_bootstrap_unchanged() {
+        let bootstrap = sample_bootstrap();
+        let initial = serde_json::to_value(&bootstrap).unwrap();
+        let lines = vec![
+            json!({"id":1,"request":{"type":"set_theme","themeMode":"light","lightTheme":"desktop-test","darkTheme":"nord"}}).to_string(),
+            json!({"id":2,"request":{"type":"bootstrap"}}).to_string(),
+        ];
+        let replies = run_lines(bootstrap, &lines, |_, _, _| {
+            anyhow::bail!("simulated persistence failure")
+        })
+        .await;
+
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["id"], 1);
+        assert!(replies[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("simulated persistence failure"));
+        assert_eq!(replies[1], json!({"id":2,"result":initial}));
+    }
 }

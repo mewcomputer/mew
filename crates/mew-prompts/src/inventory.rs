@@ -119,11 +119,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_inventory_is_non_empty() {
-        assert!(!inventory().is_empty());
-    }
-
-    #[test]
     fn test_inventory_has_unique_ids() {
         let inv = inventory();
         let mut ids: Vec<&str> = inv.iter().map(|p| p.id).collect();
@@ -131,40 +126,5 @@ mod tests {
         let original_len = ids.len();
         ids.dedup();
         assert_eq!(ids.len(), original_len, "inventory ids must be unique");
-    }
-
-    #[test]
-    fn test_inventory_lists_all_three_subagents() {
-        let inv = inventory();
-        let names: Vec<&str> = inv
-            .iter()
-            .filter(|p| p.id.starts_with("subagent:"))
-            .map(|p| p.id)
-            .collect();
-        assert!(names.contains(&"subagent:researcher"));
-        assert!(names.contains(&"subagent:plan-reviewer"));
-        assert!(names.contains(&"subagent:coder"));
-    }
-
-    #[test]
-    fn test_inventory_includes_classifier() {
-        let inv = inventory();
-        assert!(inv
-            .iter()
-            .any(|p| p.id == "classifier_permission_decision" && p.kind == PromptKind::Classifier));
-    }
-
-    #[test]
-    fn test_inventory_includes_subagent_base() {
-        assert!(inventory()
-            .iter()
-            .any(|p| p.id == "subagent_base" && p.kind == PromptKind::System));
-    }
-
-    #[test]
-    fn test_prompt_kind_as_str() {
-        assert_eq!(PromptKind::System.as_str(), "system");
-        assert_eq!(PromptKind::User.as_str(), "user");
-        assert_eq!(PromptKind::Classifier.as_str(), "classifier");
     }
 }

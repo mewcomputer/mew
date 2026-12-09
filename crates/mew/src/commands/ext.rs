@@ -605,25 +605,6 @@ version = "0.1.0"
     }
 
     #[test]
-    fn test_ext_disable_persists_to_state_toml() {
-        // We can't easily test state.toml persistence without mocking
-        // the config dir. Instead, test the logic: disable adds to list.
-        let mut state = mew_config::State::default();
-        assert!(!state.disabled_plugins.contains(&"test-disable".to_string()));
-        state.disabled_plugins.push("test-disable".to_string());
-        assert!(state.disabled_plugins.contains(&"test-disable".to_string()));
-    }
-
-    #[test]
-    fn test_ext_enable_removes_from_state_toml() {
-        let mut state = mew_config::State::default();
-        state.disabled_plugins.push("test-enable".to_string());
-        assert!(state.disabled_plugins.contains(&"test-enable".to_string()));
-        state.disabled_plugins.retain(|n| n != "test-enable");
-        assert!(!state.disabled_plugins.contains(&"test-enable".to_string()));
-    }
-
-    #[test]
     fn test_ext_doctor_outputs_diagnostics() {
         let _guard = CWD_LOCK.lock().unwrap();
         // Doctor runs discovery and prints. We verify it doesn't panic
@@ -703,92 +684,6 @@ version = "0.1.0"
         );
 
         std::env::set_current_dir(orig).unwrap();
-    }
-
-    #[test]
-    fn test_install_from_local_path() {
-        let _guard = CWD_LOCK.lock().unwrap();
-
-        // Create a source dir with a valid manifest.
-        let src_dir = tempfile::tempdir().unwrap();
-        let ext_name = "test-install-ext";
-        std::fs::write(
-            src_dir.path().join("mew-ext.toml"),
-            format!(
-                r#"
-[extension]
-name = "{ext_name}"
-version = "0.1.0"
-"#
-            ),
-        )
-        .unwrap();
-        std::fs::write(src_dir.path().join("index.js"), "console.log('hello')").unwrap();
-
-        // Install to a temp extensions dir.
-        let dest_base = tempfile::tempdir().unwrap();
-        let global_dir = dest_base.path().to_path_buf();
-        let project_dir = dest_base.path().to_path_buf();
-
-        // Simulate install by copying to the global extensions dir.
-        let extensions_dir = global_dir.clone();
-        std::fs::create_dir_all(&extensions_dir).unwrap();
-        let dest = extensions_dir.join(ext_name);
-        super::copy_dir_recursive(src_dir.path(), &dest).unwrap();
-
-        // Verify it's discoverable.
-        let discovered = mew_ext_broker::discover_extensions_from_dirs(&project_dir, &global_dir);
-        assert_eq!(discovered.len(), 1);
-        assert_eq!(discovered[0].name, ext_name);
-    }
-
-    #[test]
-    fn test_install_name_conflict() {
-        // Install same extension twice — first succeeds, second fails without --force.
-        let src_dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            src_dir.path().join("mew-ext.toml"),
-            r#"
-[extension]
-name = "conflict-ext"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-
-        let dest_base = tempfile::tempdir().unwrap();
-        let global_dir = dest_base.path().to_path_buf();
-
-        // First "install" — copy.
-        let dest1 = global_dir.join("conflict-ext");
-        std::fs::create_dir_all(&dest1).unwrap();
-        super::copy_dir_recursive(src_dir.path(), &dest1).unwrap();
-        assert!(dest1.exists());
-
-        // Second install without --force should fail.
-        let dest2 = global_dir.join("conflict-ext");
-        assert!(dest2.exists(), "dest already exists");
-        let result = std::fs::remove_dir_all(&dest2);
-        assert!(result.is_ok(), "can remove for re-install");
-
-        // With --force it should succeed (re-copy).
-        super::copy_dir_recursive(src_dir.path(), &dest2).unwrap();
-        assert!(dest2.exists());
-    }
-
-    #[test]
-    fn test_install_invalid_manifest() {
-        let src_dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            src_dir.path().join("mew-ext.toml"),
-            "this is not valid toml {{{",
-        )
-        .unwrap();
-
-        // parse_manifest should fail on invalid toml.
-        let manifest_path = src_dir.path().join("mew-ext.toml");
-        let result = mew_ext_broker::parse_manifest(&manifest_path);
-        assert!(result.is_err(), "invalid manifest should fail to parse");
     }
 
     #[test]

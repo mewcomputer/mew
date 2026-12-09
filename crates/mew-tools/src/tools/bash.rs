@@ -446,12 +446,4 @@ mod tests {
             out.output.len()
         );
     }
-
-    #[test]
-    fn test_bash_schema_includes_optional_description() {
-        let schema = Bash.schema();
-        assert_eq!(schema["properties"]["description"]["type"], "string");
-        let required = schema["required"].as_array().unwrap();
-        assert_eq!(required, &vec![serde_json::json!("command")]);
-    }
 }

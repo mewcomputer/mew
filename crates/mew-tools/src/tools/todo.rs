@@ -195,26 +195,3 @@ impl Tool for TodoListTool {
         ))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_names() {
-        assert_eq!(TodoCreate.name(), "todo_create");
-        assert_eq!(TodoUpdate.name(), "todo_update");
-        assert_eq!(TodoComplete.name(), "todo_complete");
-        assert_eq!(TodoDelete.name(), "todo_delete");
-        assert_eq!(TodoListTool.name(), "todo_list");
-    }
-
-    #[test]
-    fn test_all_readonly() {
-        assert_eq!(TodoCreate.sensitivity(), Sensitivity::ReadOnly);
-        assert_eq!(TodoUpdate.sensitivity(), Sensitivity::ReadOnly);
-        assert_eq!(TodoComplete.sensitivity(), Sensitivity::ReadOnly);
-        assert_eq!(TodoDelete.sensitivity(), Sensitivity::ReadOnly);
-        assert_eq!(TodoListTool.sensitivity(), Sensitivity::ReadOnly);
-    }
-}

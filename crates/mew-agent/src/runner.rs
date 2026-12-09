@@ -1512,15 +1512,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn configured_default_matches_runner_default() {
-        assert_eq!(
-            mew_config::OrchestrationConfig::default().default_max_duration_secs,
-            600
-        );
-        assert_eq!(mew_subagents::DEFAULT_MAX_DURATION_SECS, 600);
-    }
-
     #[tokio::test]
     async fn test_turn_limit_trips_before_time_limit() {
         // 5 turns available, generous time budget.

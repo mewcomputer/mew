@@ -669,19 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_planner_has_autonomous_hint() {
-        let builtins = builtin_defaults();
-        let planner = builtins.iter().find(|p| p.name == "planner").unwrap();
-        assert!(planner.config.autonomous_hint.is_some());
-        assert!(planner
-            .config
-            .autonomous_hint
-            .as_ref()
-            .unwrap()
-            .contains("read-only"));
-    }
-
-    #[test]
     fn test_legacy_transition_metadata_preserves_manual_persona_configuration() {
         let tmp = tempfile::tempdir().unwrap();
         write_persona_with_mew(
