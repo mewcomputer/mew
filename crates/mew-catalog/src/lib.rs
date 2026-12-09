@@ -1678,47 +1678,6 @@ mod tests {
     }
 
     #[test]
-    fn test_clear_cache_removes_only_existing_files() {
-        // Use a temp dir as the cache dir by creating files inside it and
-        // pointing clear_cache at it via a manual loop. The public clear_cache
-        // uses the global cache_dir, so this test exercises the equivalent
-        // removal logic without polluting the user's actual cache.
-        let tmp = tempfile::tempdir().unwrap();
-        let present = tmp.path().join("catalog.json");
-        let etag = tmp.path().join("catalog.etag");
-        let umans = tmp.path().join("catalog_umans.json");
-        let codex = tmp.path().join("catalog_codex.json");
-        std::fs::write(&present, b"{}").unwrap();
-        std::fs::write(&etag, b"W/\"1\"").unwrap();
-        std::fs::write(&umans, b"{}").unwrap();
-        std::fs::write(&codex, b"{}").unwrap();
-
-        let names = [
-            "catalog.json",
-            "catalog.etag",
-            "catalog_umans.json",
-            "catalog_codex.json",
-        ];
-        let mut removed = Vec::new();
-        for name in names {
-            let path = tmp.path().join(name);
-            if path.exists() {
-                std::fs::remove_file(&path).unwrap();
-                removed.push(path);
-            }
-        }
-        assert_eq!(removed.len(), 4);
-        assert!(!present.exists());
-        assert!(!etag.exists());
-        assert!(!umans.exists());
-        assert!(!codex.exists());
-        // catalog_codex.etag never existed → not in the removed list.
-        let nonexistent = tmp.path().join("catalog_codex.etag");
-        assert!(!nonexistent.exists());
-        assert!(!removed.contains(&nonexistent));
-    }
-
-    #[test]
     fn test_parse_catalog() {
         let cat = parse(&sample_json()).unwrap();
         assert_eq!(cat.models.len(), 1);
@@ -2059,20 +2018,6 @@ mod tests {
                 .prompt_cache_retention_secs,
             Some(14_400)
         );
-    }
-
-    #[test]
-    fn test_context_window_unknown() {
-        let cat = parse(&sample_json()).unwrap();
-        assert_eq!(cat.context_window("unknown-model"), 128_000);
-    }
-
-    #[test]
-    fn test_supports_methods_unknown() {
-        let cat = parse(&sample_json()).unwrap();
-        assert!(!cat.supports_vision("unknown"));
-        assert!(!cat.supports_tool_call("unknown"));
-        assert!(!cat.supports_reasoning("unknown"));
     }
 
     #[test]

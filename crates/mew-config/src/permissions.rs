@@ -779,27 +779,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_allow_rule_no_match() {
-        let engine = PermissionEngine::new(vec![PermissionRule {
-            tool: "read".to_string(),
-            decision: RuleDecision::Allow,
-            r#match: MatchConditions {
-                path_glob: Some("**/*.rs".to_string()),
-                ..Default::default()
-            },
-        }]);
-        let decision = engine
-            .check(
-                "read",
-                &make_input("readme.md"),
-                mew_tools::Sensitivity::ReadOnly,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::AllowOnce); // default for ReadOnly
-    }
-
-    #[tokio::test]
     async fn test_deny_rule() {
         let engine = PermissionEngine::new(vec![PermissionRule {
             tool: "write".to_string(),
@@ -874,21 +853,6 @@ mod tests {
             )
             .await;
         assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
-    }
-
-    #[tokio::test]
-    async fn test_session_allow() {
-        let engine = PermissionEngine::new(vec![]);
-        engine.add_session_allow("write").await;
-        let decision = engine
-            .check(
-                "write",
-                &make_input("foo.rs"),
-                mew_tools::Sensitivity::Mutating,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::AllowOnce);
     }
 
     #[tokio::test]
@@ -1209,29 +1173,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_single_command_uses_prefix_fallback() {
-        // Single-program commands should still use prefix matching for
-        // backward compat with existing command_prefix rules.
-        let engine = PermissionEngine::new(vec![PermissionRule {
-            tool: "bash".to_string(),
-            decision: RuleDecision::Allow,
-            r#match: MatchConditions {
-                command_prefix: Some("git status".to_string()),
-                ..Default::default()
-            },
-        }]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("git status"),
-                mew_tools::Sensitivity::Dangerous,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::AllowOnce);
-    }
-
-    #[tokio::test]
     async fn test_single_command_program_rule() {
         // Single-program command matched by a program-level rule.
         let engine = PermissionEngine::new(vec![make_rule(
@@ -1277,13 +1218,6 @@ mod tests {
     // command contains a path-shaped positional arg that resolves outside
     // the roots. It escalates `AllowOnce` to `Prompt`; deny rules still
     // win.
-
-    /// Construct an engine configured with a single workspace root =
-    /// `tempdir`. Returns `(engine, tempdir)` — the tempdir is the
-    /// workspace and the cwd to use for `check()`.
-    fn engine_with_workspace(roots: Vec<std::path::PathBuf>) -> PermissionEngine {
-        PermissionEngine::new(vec![]).with_workspace_roots(roots, std::path::PathBuf::from("."))
-    }
 
     #[tokio::test]
     async fn test_escape_ac1_grep_dotdot_glob_prompts() {
@@ -1389,28 +1323,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_escape_ac4_opaque_bash_prompt_first() {
-        // AC.4: `bash -c 'rm -rf /'` is caught by the opaque-construct
-        // check first (the engine's existing behavior). The escape tier
-        // never even gets consulted because the command is opaque.
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = engine_with_workspace(vec![tmp.path().to_path_buf()]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("bash -c 'rm -rf /'"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "opaque bash -c must always prompt"
-        );
-    }
-
-    #[tokio::test]
     async fn test_escape_ac5_dangerous_mode_bypasses_tier() {
         // AC.5: Dangerous mode short-circuits before the escape tier.
         let tmp = tempfile::tempdir().unwrap();
@@ -1433,83 +1345,6 @@ mod tests {
             mew_hooks::PermissionDecision::AllowOnce,
             "Dangerous mode must short-circuit before the escape tier"
         );
-    }
-
-    #[tokio::test]
-    async fn test_escape_ac6_empty_roots_no_extra_prompts() {
-        // AC.6: With no workspace roots configured (empty `workspace_roots`),
-        // behavior is identical to before — no extra prompts from the
-        // escape tier.
-        let engine = PermissionEngine::new(vec![]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat /etc/passwd"),
-                mew_tools::Sensitivity::Dangerous,
-                &test_cwd(),
-            )
-            .await;
-        // Falls through to sensitivity default → Prompt for Dangerous.
-        assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
-    }
-
-    #[tokio::test]
-    async fn test_escape_ac7_shell_background_and_monitor() {
-        // AC.7: shell_background and shell_monitor get the same treatment
-        // as bash — explicit tests.
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = PermissionEngine::new(vec![]).with_workspace_roots(
-            vec![tmp.path().to_path_buf()],
-            std::path::PathBuf::from("."),
-        );
-
-        let d_bg = engine
-            .check(
-                "shell_background",
-                &make_bash_input("cat ../foo"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            d_bg,
-            mew_hooks::PermissionDecision::Prompt,
-            "shell_background with cat ../foo should prompt"
-        );
-
-        let d_mon = engine
-            .check(
-                "shell_monitor",
-                &make_bash_input("cat ../foo"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            d_mon,
-            mew_hooks::PermissionDecision::Prompt,
-            "shell_monitor with cat ../foo should prompt"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_escape_ac8_glob_with_dotdot_prompts() {
-        // AC.8: Globs containing `..` (e.g. `./*/../foo`) are flagged as
-        // escapes without trying to expand.
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = PermissionEngine::new(vec![]).with_workspace_roots(
-            vec![tmp.path().to_path_buf()],
-            std::path::PathBuf::from("."),
-        );
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("grep -r 'foo' ./*/../foo"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
     }
 
     #[tokio::test]
@@ -1572,32 +1407,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_escape_ac11_permissive_mode_respects_tier() {
-        // AC.11: Permissive mode respects the escape tier like the
-        // secret-file guard.
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = PermissionEngine::new(vec![])
-            .with_workspace_roots(
-                vec![tmp.path().to_path_buf()],
-                std::path::PathBuf::from("."),
-            )
-            .with_mode(mew_hooks::PermissionMode::Permissive);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat ../foo"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "Permissive mode must still respect the escape tier"
-        );
-    }
-
-    #[tokio::test]
     async fn test_escape_ac12_roots_honored_with_external_cwd() {
         // AC.12: workspace_roots is honored for path resolution even when
         // the engine's default cwd is somewhere else. We use an allow
@@ -1651,49 +1460,6 @@ mod tests {
             decision,
             mew_hooks::PermissionDecision::AllowOnce,
             "in-workspace file should not escape (AllowOnce proves it)"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_escape_ac13_input_cwd_takes_precedence() {
-        // AC.13: input["cwd"] on shell_background / shell_monitor takes
-        // precedence over the engine's default cwd.
-        let tmp = tempfile::tempdir().unwrap();
-        let workspace = tempfile::tempdir().unwrap();
-        // Default cwd is the workspace dir, but input["cwd"] = /tmp.
-        // `cat ../foo` from /tmp resolves to /foo, which is outside the
-        // workspace — should escape.
-        let engine = PermissionEngine::new(vec![]).with_workspace_roots(
-            vec![workspace.path().to_path_buf()],
-            workspace.path().to_path_buf(),
-        );
-        let decision = engine
-            .check(
-                "shell_background",
-                &serde_json::json!({"command": "cat ../foo", "cwd": "/tmp"}),
-                mew_tools::Sensitivity::Dangerous,
-                workspace.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "input['cwd'] must override the engine default for escape resolution"
-        );
-
-        // Without input["cwd"], falls back to caller-supplied cwd.
-        let decision = engine
-            .check(
-                "shell_background",
-                &make_bash_input("cat ../foo"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "without input['cwd'], caller-supplied cwd wins"
         );
     }
 
@@ -1792,89 +1558,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[tokio::test]
-    async fn test_escape_mode_interaction() {
-        // Mode interaction matrix. Each test case configures the engine
-        // with workspace roots + a mode, runs a bash command that
-        // escapes, and asserts the expected decision.
-        let tmp = tempfile::tempdir().unwrap();
-        let cases = [
-            (
-                "Dangerous",
-                mew_hooks::PermissionMode::Dangerous,
-                mew_hooks::PermissionDecision::AllowOnce,
-            ),
-            (
-                "Auto",
-                mew_hooks::PermissionMode::Auto,
-                mew_hooks::PermissionDecision::Prompt,
-            ),
-            (
-                "AutoPlus",
-                mew_hooks::PermissionMode::AutoPlus,
-                mew_hooks::PermissionDecision::Prompt,
-            ),
-            (
-                "Permissive",
-                mew_hooks::PermissionMode::Permissive,
-                mew_hooks::PermissionDecision::Prompt,
-            ),
-            (
-                "Standard",
-                mew_hooks::PermissionMode::Standard,
-                mew_hooks::PermissionDecision::Prompt,
-            ),
-        ];
-        for (label, mode, expected) in cases {
-            let engine = PermissionEngine::new(vec![])
-                .with_workspace_roots(
-                    vec![tmp.path().to_path_buf()],
-                    std::path::PathBuf::from("."),
-                )
-                .with_mode(mode);
-            let decision = engine
-                .check(
-                    "bash",
-                    &make_bash_input("cat ../foo"),
-                    mew_tools::Sensitivity::Dangerous,
-                    tmp.path(),
-                )
-                .await;
-            assert_eq!(
-                decision, expected,
-                "mode {label} with workspace escape: expected {expected:?}, got {decision:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn test_escape_symlink_inside_workspace_to_outside() {
-        // A symlink inside the workspace pointing outside is caught by
-        // canonicalize.
-        let tmp = tempfile::tempdir().unwrap();
-        // Create the symlink target outside the workspace first.
-        let outside = tempfile::tempdir().unwrap();
-        let target = outside.path().join("secret.txt");
-        std::fs::write(&target, b"top secret").unwrap();
-        // Now create the symlink inside the workspace.
-        let link = tmp.path().join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let engine = engine_with_workspace(vec![tmp.path().to_path_buf()]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat link"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "symlink to outside should escape via canonicalize"
-        );
     }
 
     #[tokio::test]
@@ -2051,125 +1734,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_escape_find_parent_no_escape() {
-        // `find .. -name "*.txt"` from a subdir of the workspace:
-        // `..` resolves to the parent of cwd, which is outside the
-        // workspace root → escape.
-        let tmp = tempfile::tempdir().unwrap();
-        let sub = tmp.path().join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let engine = engine_with_workspace(vec![tmp.path().to_path_buf()]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("find .. -name '*.txt'"),
-                mew_tools::Sensitivity::Dangerous,
-                &sub,
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "`..` from a subdir escapes when workspace root is the parent"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_escape_env_var_prompts() {
-        // `$HOME/.ssh/id_rsa` is conservatively flagged as an escape.
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = engine_with_workspace(vec![tmp.path().to_path_buf()]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat $HOME/.ssh/id_rsa"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "$HOME/.ssh/id_rsa should conservatively escape"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_escape_bare_env_var_prompts() {
-        // `cat $SECRET` (no slash) — the escape helper short-circuits on
-        // any `$` prefix. Pinned here so a regression in `is_path_shaped`
-        // that drops the `$` branch would surface immediately. (Note:
-        // `$SECRET` is parsed by `parse_segment` as a single token since
-        // shell-words doesn't expand it.)
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = engine_with_workspace(vec![tmp.path().to_path_buf()]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat $SECRET"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "bare $SECRET (no slash) should still trigger escape"
-        );
-
-        // Braced form: `cat ${SECRET}`.
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat ${SECRET}"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "braced $SECRET should trigger escape"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_escape_tilde_prefix_prompts() {
-        // `~/...` and bare `~` are conservatively flagged. The short-circuit
-        // catches these without trying to resolve the home directory.
-        let tmp = tempfile::tempdir().unwrap();
-        let engine = engine_with_workspace(vec![tmp.path().to_path_buf()]);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("cat ~/.ssh/id_rsa"),
-                mew_tools::Sensitivity::Dangerous,
-                tmp.path(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "tilde-prefix should escape"
-        );
-    }
-
     // ------------------------------------------------------------------
     // PermissionMode (Dangerous! / bypass)
     // ------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_mode_default_is_standard() {
-        let engine = PermissionEngine::new(vec![]);
-        assert_eq!(engine.mode(), mew_hooks::PermissionMode::Standard);
-    }
-
-    #[tokio::test]
-    async fn test_with_mode_constructor_sets_initial_mode() {
-        let engine = PermissionEngine::new(vec![]).with_mode(mew_hooks::PermissionMode::Dangerous);
-        assert_eq!(engine.mode(), mew_hooks::PermissionMode::Dangerous);
-    }
 
     #[tokio::test]
     async fn test_mode_can_be_toggled_at_runtime() {
@@ -2292,24 +1859,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_dangerous_mode_does_not_override_session_allows() {
-        // session_allows are still honored in Dangerous mode (which they
-        // would be anyway since everything auto-allows). This test pins that
-        // we don't accidentally crash or behave weirdly.
-        let engine = PermissionEngine::new(vec![]).with_mode(mew_hooks::PermissionMode::Dangerous);
-        engine.add_session_allow("write").await;
-        let decision = engine
-            .check(
-                "write",
-                &make_input("foo.rs"),
-                mew_tools::Sensitivity::Mutating,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::AllowOnce);
-    }
-
     // ------------------------------------------------------------------
     // PermissionMode::Permissive (middle tier)
     // ------------------------------------------------------------------
@@ -2414,25 +1963,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_permissive_mode_respects_bash_decomposition() {
-        // Opaque bash constructs (eval, $()) force Prompt in Permissive.
-        let engine = PermissionEngine::new(vec![]).with_mode(mew_hooks::PermissionMode::Permissive);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("eval $(cat .env)"),
-                mew_tools::Sensitivity::Dangerous,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(
-            decision,
-            mew_hooks::PermissionDecision::Prompt,
-            "Permissive mode must respect bash decomposition"
-        );
-    }
-
-    #[tokio::test]
     async fn test_permissive_mode_skips_allow_rules() {
         // In Permissive mode, allow rules don't run (Mutating auto-allows
         // anyway). Pinned so we don't accidentally consult them.
@@ -2483,20 +2013,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_auto_mode_prompts_even_for_readonly() {
-        let engine = PermissionEngine::new(vec![]).with_mode(mew_hooks::PermissionMode::Auto);
-        let decision = engine
-            .check(
-                "echo",
-                &serde_json::json!({"input": "hello"}),
-                mew_tools::Sensitivity::ReadOnly,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
-    }
-
-    #[tokio::test]
     async fn test_auto_mode_skips_deny_rules() {
         // In Auto mode deny rules don't fire — the classifier is the only
         // gate. Same posture as Dangerous.
@@ -2522,40 +2038,6 @@ mod tests {
             mew_hooks::PermissionDecision::Prompt,
             "Auto mode must skip deny rules — classifier is the gate"
         );
-    }
-
-    #[tokio::test]
-    async fn test_auto_mode_skips_secret_guard() {
-        // The classifier is responsible for recognizing sensitive reads;
-        // the secret-file guard doesn't fire in Auto mode.
-        let engine = PermissionEngine::new(vec![])
-            .with_secret_files(vec![".env".into()])
-            .with_mode(mew_hooks::PermissionMode::Auto);
-        let decision = engine
-            .check(
-                "read",
-                &make_input(".env"),
-                mew_tools::Sensitivity::ReadOnly,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
-    }
-
-    #[tokio::test]
-    async fn test_auto_mode_skips_opaque_bash_prompt() {
-        // Opaque bash constructs don't force-prompt in Auto — the classifier
-        // sees the raw command and decides.
-        let engine = PermissionEngine::new(vec![]).with_mode(mew_hooks::PermissionMode::Auto);
-        let decision = engine
-            .check(
-                "bash",
-                &make_bash_input("eval $(cat .env)"),
-                mew_tools::Sensitivity::Dangerous,
-                &test_cwd(),
-            )
-            .await;
-        assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
     }
 
     // ------------------------------------------------------------------

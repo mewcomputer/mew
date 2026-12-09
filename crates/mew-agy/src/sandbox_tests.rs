@@ -41,13 +41,27 @@ fn sandbox_preserves_existing_agy_identity_environment() {
         );
     }
 }
-use std::{ffi::OsString, fs, net::TcpListener, path::Path, process::Command, time::Duration};
+use std::{
+    ffi::OsString,
+    fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+    time::Duration,
+};
 use tokio::io::AsyncReadExt;
 
-fn canary(dir: &Path) -> std::path::PathBuf {
-    let source = dir.join("canary.c");
-    let binary = dir.join("canary");
-    fs::write(&source, r#"
+fn canary() -> PathBuf {
+    static CANARY: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    CANARY
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("canary.c");
+            let binary = dir.path().join("canary");
+            fs::write(
+                &source,
+                r#"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -88,17 +102,22 @@ int main(int argc, char **argv) {
   return 0;
 }
 
-"#).unwrap();
-    let output = Command::new("/usr/bin/cc")
-        .args([source.as_os_str(), "-o".as_ref(), binary.as_os_str()])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    binary
+"#,
+            )
+            .unwrap();
+            let output = Command::new("/usr/bin/cc")
+                .args([source.as_os_str(), "-o".as_ref(), binary.as_os_str()])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            (dir, binary)
+        })
+        .1
+        .clone()
 }
 
 fn config(workspace: &Path, port: u16) {
@@ -119,7 +138,7 @@ async fn sandbox_allows_gemini_configuration_read_only() {
     fs::write(&settings, "configuration").unwrap();
     let outside = root.path().join("outside-secret");
     fs::write(&outside, "original").unwrap();
-    let binary = canary(root.path());
+    let binary = canary();
     let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
     let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
     let allowed_port = allowed.local_addr().unwrap().port();
@@ -164,7 +183,7 @@ async fn sandbox_confines_filesystem_and_network_to_the_declared_endpoints() {
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
     let outside = root.path().join("outside-secret");
     fs::write(&outside, "original").unwrap();
-    let binary = canary(root.path());
+    let binary = canary();
     let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
     let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
     let allowed_port = allowed.local_addr().unwrap().port();

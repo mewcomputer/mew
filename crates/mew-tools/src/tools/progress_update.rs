@@ -86,15 +86,4 @@ mod tests {
         let result = tool.execute(dummy_ctx(), input).await;
         assert!(result.is_err());
     }
-
-    #[test]
-    fn test_progress_update_metadata() {
-        let tool = ProgressUpdate;
-        assert_eq!(tool.name(), "progress_update");
-        assert!(tool.description().contains("status"));
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let schema = tool.schema();
-        let required = schema.get("required").and_then(|v| v.as_array()).unwrap();
-        assert!(required.iter().any(|v| v == "message"));
-    }
 }

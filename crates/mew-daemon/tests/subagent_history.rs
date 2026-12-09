@@ -2,16 +2,68 @@ use std::{sync::Arc, time::Duration};
 
 use futures::{SinkExt, StreamExt};
 use mew_agent::Agent;
-use mew_daemon::{client::DaemonClient, DaemonServer};
+use mew_daemon::DaemonServer;
 use mew_hooks::NopDispatcher;
 use mew_message::{
     Message as RecordedMessage, Part, PartBase, Role, TextPart, Time, ToolCallPart, ToolState,
     ToolStateCompleted, ToolTime,
 };
-use mew_protocol::{ClientMessage, ServerMessage};
+use mew_protocol::{ClientKind, ClientMessage, ServerMessage};
 use mew_provider_fake::FakeProvider;
-use tokio::io::AsyncWriteExt;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+
+type Ws = WebSocketStream<DuplexStream>;
+
+async fn connect(server: &DaemonServer) -> Ws {
+    let (client, stream) = tokio::io::duplex(256 * 1024);
+    let manager = server.session_manager.clone();
+    let groups = server.groups_store.clone();
+    let auto_summary = server.auto_summary_enabled.clone();
+    tokio::spawn(async move {
+        let _ = mew_daemon::handle_connection(stream, manager, groups, None, auto_summary).await;
+    });
+    client_async("ws://localhost/", client).await.unwrap().0
+}
+
+async fn send(ws: &mut Ws, msg: ClientMessage) {
+    ws.send(Message::Text(mew_protocol::encode_json(&msg).unwrap()))
+        .await
+        .unwrap();
+}
+
+async fn recv_next(ws: &mut Ws, timeout: Duration) -> ServerMessage {
+    tokio::time::timeout(timeout, async {
+        loop {
+            let frame = ws.next().await.unwrap().unwrap();
+            if let Message::Text(text) = frame {
+                return mew_protocol::decode_json::<ServerMessage>(&text).unwrap();
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for daemon message")
+}
+
+async fn recv_matching(
+    ws: &mut Ws,
+    timeout: Duration,
+    mut pred: impl FnMut(&ServerMessage) -> bool,
+) -> ServerMessage {
+    tokio::time::timeout(timeout, async {
+        loop {
+            let frame = ws.next().await.unwrap().unwrap();
+            if let Message::Text(text) = frame {
+                let message = mew_protocol::decode_json::<ServerMessage>(&text).unwrap();
+                if pred(&message) {
+                    return message;
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for matching daemon message")
+}
 
 fn recorded_message(child: ulid::Ulid) -> RecordedMessage {
     let id = ulid::Ulid::new();
@@ -103,100 +155,76 @@ async fn child_history_reads_recorded_revisions_without_switching_or_waiting_for
     writer.write_message(&latest).await.unwrap();
     let path = writer.path().clone();
     writer.close().await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let task = tokio::spawn(async move { server.run_tcp(address).await });
-    let url = format!("ws://{address}");
-    let (client, mut notifications) = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            match DaemonClient::connect(&url).await {
-                Ok(client) => break client,
-                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-            }
-        }
+
+    let mut client = connect(&server).await;
+    send(
+        &mut client,
+        ClientMessage::AttachSession {
+            session_id: parent.id.clone(),
+            client_kind: ClientKind::Unknown,
+        },
+    )
+    .await;
+    recv_matching(&mut client, Duration::from_secs(3), |m| {
+        matches!(m, ServerMessage::TodosUpdated { .. })
     })
-    .await
-    .unwrap();
-    client.attach_session(&parent.id).await.unwrap();
-    loop {
-        if matches!(
-            notifications.recv().await,
-            Some(ServerMessage::TodosUpdated { .. })
-        ) {
-            break;
-        }
-    }
+    .await;
+
     // A second attached client must not receive request-local transcript replies.
-    let (mut observer, _) = connect_async(&url).await.unwrap();
-    observer
-        .send(Message::Text(
-            mew_protocol::encode_json(&ClientMessage::AttachSession {
-                session_id: parent.id.clone(),
-                client_kind: mew_protocol::ClientKind::Unknown,
-            })
-            .unwrap(),
-        ))
-        .await
-        .unwrap();
-    observer
-        .send(Message::Text(
-            mew_protocol::encode_json(&ClientMessage::Ping).unwrap(),
-        ))
-        .await
-        .unwrap();
-    loop {
-        let Message::Text(text) = observer.next().await.unwrap().unwrap() else {
-            continue;
-        };
-        if matches!(
-            mew_protocol::decode_json::<ServerMessage>(&text).unwrap(),
-            ServerMessage::Pong { .. }
-        ) {
-            break;
-        }
-    }
-    let turn = parent.turn_lock.lock().await;
-    let mut parent_events = client.prompt("parent work".into(), vec![]).await;
-    client
-        .read_subagent_history(&parent.id, &child_id, "history-1")
-        .await
-        .unwrap();
-    let response = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if let Some(message @ ServerMessage::SubagentHistory { .. }) =
-                notifications.recv().await
-            {
-                break message;
-            }
-        }
+    let mut observer = connect(&server).await;
+    send(
+        &mut observer,
+        ClientMessage::AttachSession {
+            session_id: parent.id.clone(),
+            client_kind: ClientKind::Unknown,
+        },
+    )
+    .await;
+    send(&mut observer, ClientMessage::Ping).await;
+    recv_matching(&mut observer, Duration::from_secs(3), |m| {
+        matches!(m, ServerMessage::Pong { .. })
     })
-    .await
-    .unwrap();
+    .await;
+
+    let turn = parent.turn_lock.lock().await;
+    send(
+        &mut client,
+        ClientMessage::Prompt {
+            text: "parent work".into(),
+            attachments: vec![],
+        },
+    )
+    .await;
+    send(
+        &mut client,
+        ClientMessage::ReadSubagentHistory {
+            session_id: parent.id.clone(),
+            child_session_id: child_id.clone(),
+            request_id: "history-1".into(),
+        },
+    )
+    .await;
+    let response = recv_matching(&mut client, Duration::from_secs(1), |message| {
+        assert!(!matches!(message, ServerMessage::SessionReady { .. }));
+        matches!(message, ServerMessage::SubagentHistory { .. })
+    })
+    .await;
     assert!(
         matches!(response, ServerMessage::SubagentHistory { session_id, child_session_id, request_id, messages, error } if session_id == parent.id && child_session_id == child_id && request_id == "history-1" && messages == vec![latest.clone()] && error.is_none())
     );
-    assert_eq!(
-        client.session_id().await.as_deref(),
-        Some(parent.id.as_str())
-    );
     drop(turn);
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while parent_events.recv().await.is_some() {}
+    recv_matching(&mut client, Duration::from_secs(1), |message| {
+        matches!(
+            message,
+            ServerMessage::Provider {
+                event: mew_message::ProviderEventWire::MessageEnd { .. }
+            }
+        )
     })
-    .await
-    .unwrap();
-    observer
-        .send(Message::Text(
-            mew_protocol::encode_json(&ClientMessage::Ping).unwrap(),
-        ))
-        .await
-        .unwrap();
+    .await;
+    send(&mut observer, ClientMessage::Ping).await;
     loop {
-        let Message::Text(text) = observer.next().await.unwrap().unwrap() else {
-            continue;
-        };
-        let message = mew_protocol::decode_json::<ServerMessage>(&text).unwrap();
+        let message = recv_next(&mut observer, Duration::from_secs(3)).await;
         assert!(!matches!(message, ServerMessage::SubagentHistory { .. }));
         if matches!(message, ServerMessage::Pong { .. }) {
             break;
@@ -211,24 +239,31 @@ async fn child_history_reads_recorded_revisions_without_switching_or_waiting_for
         .unwrap();
     file.write_all(b"{\"id\":\"").await.unwrap();
     file.flush().await.unwrap();
-    client
-        .read_subagent_history(&parent.id, &child_id, "partial")
-        .await
-        .unwrap();
-    loop {
-        if let Some(ServerMessage::SubagentHistory {
-            request_id,
-            messages,
-            error,
-            ..
-        }) = notifications.recv().await
-        {
-            assert_eq!(request_id, "partial");
-            assert_eq!(messages, vec![latest.clone()]);
-            assert!(error.is_none(), "{error:?}");
-            break;
-        }
-    }
+    send(
+        &mut client,
+        ClientMessage::ReadSubagentHistory {
+            session_id: parent.id.clone(),
+            child_session_id: child_id.clone(),
+            request_id: "partial".into(),
+        },
+    )
+    .await;
+    let ServerMessage::SubagentHistory {
+        request_id,
+        messages,
+        error,
+        ..
+    } = recv_matching(&mut client, Duration::from_secs(1), |m| {
+        matches!(m, ServerMessage::SubagentHistory { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(request_id, "partial");
+    assert_eq!(messages, vec![latest.clone()]);
+    assert!(error.is_none(), "{error:?}");
+
     let mut complete = serde_json::to_vec(&latest).unwrap();
     complete.push(b'\n');
     let unicode = complete
@@ -238,20 +273,27 @@ async fn child_history_reads_recorded_revisions_without_switching_or_waiting_for
     let mut snapshot = complete.clone();
     snapshot.extend_from_slice(&complete[..unicode + 1]);
     tokio::fs::write(&path, snapshot).await.unwrap();
-    client
-        .read_subagent_history(&parent.id, &child_id, "partial-unicode")
-        .await
-        .unwrap();
-    loop {
-        if let Some(ServerMessage::SubagentHistory {
-            messages, error, ..
-        }) = notifications.recv().await
-        {
-            assert_eq!(messages, vec![latest.clone()]);
-            assert!(error.is_none(), "{error:?}");
-            break;
-        }
-    }
+    send(
+        &mut client,
+        ClientMessage::ReadSubagentHistory {
+            session_id: parent.id.clone(),
+            child_session_id: child_id.clone(),
+            request_id: "partial-unicode".into(),
+        },
+    )
+    .await;
+    let ServerMessage::SubagentHistory {
+        messages, error, ..
+    } = recv_matching(&mut client, Duration::from_secs(1), |m| {
+        matches!(m, ServerMessage::SubagentHistory { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(messages, vec![latest.clone()]);
+    assert!(error.is_none(), "{error:?}");
+
     let canonical_child = ulid::Ulid::new();
     let canonical_id = canonical_child.to_string();
     let mut writer =
@@ -261,25 +303,30 @@ async fn child_history_reads_recorded_revisions_without_switching_or_waiting_for
     let canonical = recorded_message(canonical_child);
     writer.write_message(&canonical).await.unwrap();
     writer.close().await.unwrap();
-    client
-        .read_subagent_history(&parent.id, &canonical_id, "canonical")
-        .await
-        .unwrap();
-    loop {
-        if let Some(ServerMessage::SubagentHistory {
-            child_session_id,
-            messages,
-            error,
-            ..
-        }) = notifications.recv().await
-        {
-            assert_eq!(child_session_id, canonical_id);
-            assert_eq!(messages, vec![canonical]);
-            assert!(error.is_none(), "{error:?}");
-            break;
-        }
-    }
-    task.abort();
+    send(
+        &mut client,
+        ClientMessage::ReadSubagentHistory {
+            session_id: parent.id.clone(),
+            child_session_id: canonical_id.clone(),
+            request_id: "canonical".into(),
+        },
+    )
+    .await;
+    let ServerMessage::SubagentHistory {
+        child_session_id,
+        messages,
+        error,
+        ..
+    } = recv_matching(&mut client, Duration::from_secs(1), |m| {
+        matches!(m, ServerMessage::SubagentHistory { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(child_session_id, canonical_id);
+    assert_eq!(messages, vec![canonical]);
+    assert!(error.is_none(), "{error:?}");
 }
 
 #[tokio::test]
@@ -314,30 +361,21 @@ async fn child_history_rejects_unowned_missing_malformed_and_oversized_transcrip
     .unwrap();
     let path = writer.path().clone();
     writer.close().await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let task = tokio::spawn(async move { server.run_tcp(address).await });
-    let url = format!("ws://{address}");
-    let (client, mut notifications) = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            match DaemonClient::connect(&url).await {
-                Ok(client) => break client,
-                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-            }
-        }
+
+    let mut client = connect(&server).await;
+    send(
+        &mut client,
+        ClientMessage::AttachSession {
+            session_id: parent.id.clone(),
+            client_kind: ClientKind::Unknown,
+        },
+    )
+    .await;
+    recv_matching(&mut client, Duration::from_secs(3), |m| {
+        matches!(m, ServerMessage::TodosUpdated { .. })
     })
-    .await
-    .unwrap();
-    client.attach_session(&parent.id).await.unwrap();
-    loop {
-        if matches!(
-            notifications.recv().await,
-            Some(ServerMessage::TodosUpdated { .. })
-        ) {
-            break;
-        }
-    }
+    .await;
+
     let foreign_child = ulid::Ulid::new().to_string();
     let other_parent = ulid::Ulid::new().to_string();
     mew_session::Writer::open_subagent_at(dir.path(), &other_parent, &foreign_child, "foreign")
@@ -360,21 +398,19 @@ async fn child_history_rejects_unowned_missing_malformed_and_oversized_transcrip
             "registered child",
         ),
     ] {
-        client
-            .read_subagent_history(session, child, "invalid")
-            .await
-            .unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if let Some(message @ ServerMessage::SubagentHistory { .. }) =
-                    notifications.recv().await
-                {
-                    break message;
-                }
-            }
+        send(
+            &mut client,
+            ClientMessage::ReadSubagentHistory {
+                session_id: session.into(),
+                child_session_id: child.into(),
+                request_id: "invalid".into(),
+            },
+        )
+        .await;
+        let response = recv_matching(&mut client, Duration::from_secs(1), |m| {
+            matches!(m, ServerMessage::SubagentHistory { .. })
         })
-        .await
-        .unwrap();
+        .await;
         assert!(
             matches!(response, ServerMessage::SubagentHistory { session_id, child_session_id, request_id, messages, error: Some(error) } if session_id == session && child_session_id == child && request_id == "invalid" && messages.is_empty() && error.contains(expected))
         );
@@ -398,21 +434,19 @@ async fn child_history_rejects_unowned_missing_malformed_and_oversized_transcrip
             Some(data) => tokio::fs::write(&path, data).await.unwrap(),
             None => tokio::fs::remove_file(&path).await.unwrap(),
         }
-        client
-            .read_subagent_history(&parent.id, &child_id, "invalid-source")
-            .await
-            .unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if let Some(message @ ServerMessage::SubagentHistory { .. }) =
-                    notifications.recv().await
-                {
-                    break message;
-                }
-            }
+        send(
+            &mut client,
+            ClientMessage::ReadSubagentHistory {
+                session_id: parent.id.clone(),
+                child_session_id: child_id.clone(),
+                request_id: "invalid-source".into(),
+            },
+        )
+        .await;
+        let response = recv_matching(&mut client, Duration::from_secs(1), |m| {
+            matches!(m, ServerMessage::SubagentHistory { .. })
         })
-        .await
-        .unwrap();
+        .await;
         assert!(
             matches!(response, ServerMessage::SubagentHistory { messages, error: Some(error), .. } if messages.is_empty() && error.contains(expected))
         );
@@ -423,21 +457,19 @@ async fn child_history_rejects_unowned_missing_malformed_and_oversized_transcrip
         data.resize(size - 1, b' ');
         data.push(b'\n');
         tokio::fs::write(&path, data).await.unwrap();
-        client
-            .read_subagent_history(&parent.id, &child_id, "size-limit")
-            .await
-            .unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(message @ ServerMessage::SubagentHistory { .. }) =
-                    notifications.recv().await
-                {
-                    break message;
-                }
-            }
+        send(
+            &mut client,
+            ClientMessage::ReadSubagentHistory {
+                session_id: parent.id.clone(),
+                child_session_id: child_id.clone(),
+                request_id: "size-limit".into(),
+            },
+        )
+        .await;
+        let response = recv_matching(&mut client, Duration::from_secs(5), |m| {
+            matches!(m, ServerMessage::SubagentHistory { .. })
         })
-        .await
-        .unwrap();
+        .await;
         let ServerMessage::SubagentHistory {
             session_id,
             child_session_id,
@@ -459,5 +491,4 @@ async fn child_history_rejects_unowned_missing_malformed_and_oversized_transcrip
             assert_eq!(messages.len(), 1);
         }
     }
-    task.abort();
 }

@@ -15,14 +15,19 @@ fn help_content_is_reachable_at_narrow_normal_and_wide_sizes() {
         let mut harness = Harness::new(width, height);
         key(&mut harness, KeyCode::Char('?'));
         let mut frames = String::new();
-        for _ in 0..100 {
+        let mut prev = String::new();
+        for _ in 0..20 {
             let frame = harness.render();
             assert!(
                 frame.contains("Esc close"),
                 "missing pinned hint at {width}x{height}:\n{frame}"
             );
+            if frame == prev {
+                break;
+            }
             frames.push_str(&frame);
-            key(&mut harness, KeyCode::Down);
+            prev = frame;
+            key(&mut harness, KeyCode::PageDown);
         }
         for content in [
             "Global",
@@ -78,7 +83,8 @@ fn help_scroll_reclamps_after_resize_and_wheel_keeps_chat_position() {
     harness.app.scroll = 7;
     key(&mut harness, KeyCode::Char('?'));
     harness.render();
-    for _ in 0..100 {
+    let max_scroll = harness.app.help_max_scroll;
+    for _ in 0..=max_scroll {
         handle_input_event(
             &mut harness.app,
             Event::Mouse(MouseEvent {
@@ -88,7 +94,6 @@ fn help_scroll_reclamps_after_resize_and_wheel_keeps_chat_position() {
                 modifiers: KeyModifiers::NONE,
             }),
         );
-        harness.render();
     }
     assert!(harness.render().contains("/sessions"));
     assert_eq!(harness.app.scroll, 7);

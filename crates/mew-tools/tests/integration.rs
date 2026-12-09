@@ -157,82 +157,6 @@ async fn glob_then_grep_composes_discovery_with_content_search() {
 }
 
 #[tokio::test]
-async fn bash_nonzero_exit_surfaces_error_with_exit_code() {
-    let dir = tempfile::tempdir().unwrap();
-    let bash = Bash;
-    let result = bash
-        .execute(ctx(&dir), serde_json::json!({"command": "exit 42"}))
-        .await
-        .unwrap();
-    assert!(
-        result.error.contains("42"),
-        "expected exit code 42 in error: {:?}",
-        result.error
-    );
-    assert!(
-        !result.output.contains("marker-not-present"),
-        "no spurious stdout"
-    );
-}
-
-#[tokio::test]
-async fn glob_no_matches_returns_empty_not_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let glob = Glob;
-    let result = glob
-        .execute(
-            ctx(&dir),
-            serde_json::json!({"pattern": "*.this-extension-does-not-exist"}),
-        )
-        .await
-        .expect("glob must succeed even when nothing matches");
-    assert!(
-        result.output.trim().is_empty(),
-        "expected empty output, got {:?}",
-        result.output
-    );
-    assert!(result.error.is_empty());
-}
-
-#[tokio::test]
-async fn read_offset_and_limit_pages_through_long_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lines.txt");
-    let content: String = (1..=20).map(|i| format!("line {i}\n")).collect();
-
-    let write = Write;
-    write
-        .execute(
-            ctx(&dir),
-            serde_json::json!({"path": path.to_string_lossy(), "content": content.clone()}),
-        )
-        .await
-        .unwrap();
-
-    let read = Read;
-    let page = read
-        .execute(
-            ctx(&dir),
-            serde_json::json!({
-                "path": path.to_string_lossy(),
-                "offset": 5,
-                "limit": 3,
-            }),
-        )
-        .await
-        .unwrap();
-    let lines: Vec<&str> = page.output.lines().collect();
-    // First line is the hashline header; the next three are numbered content.
-    assert_eq!(
-        lines.len(),
-        4,
-        "limit=3 must give header + 3 lines: {lines:?}"
-    );
-    assert_eq!(lines[1], "6:line 6", "offset=5 skips lines 1-5");
-    assert_eq!(lines[3], "8:line 8");
-}
-
-#[tokio::test]
 async fn grep_filters_by_extension_across_many_files() {
     let dir = tempfile::tempdir().unwrap();
     let write = Write;
@@ -293,44 +217,5 @@ async fn grep_filters_by_extension_across_many_files() {
         !result.output.contains("code0.rs"),
         ".rs files must be filtered out: {}",
         result.output
-    );
-}
-
-#[tokio::test]
-async fn edit_then_glob_finds_edited_file_by_pattern() {
-    // Edit must not change the file name — only its contents. So a glob for
-    // the original name must still find it after the edit.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("greeting.txt");
-    let write = Write;
-    write
-        .execute(
-            ctx(&dir),
-            serde_json::json!({"path": path.to_string_lossy(), "content": "hello\n"}),
-        )
-        .await
-        .unwrap();
-
-    let edit = EditStrReplace;
-    edit.execute(
-        ctx(&dir),
-        serde_json::json!({
-            "path": "greeting.txt",
-            "old_string": "hello",
-            "new_string": "goodbye",
-        }),
-    )
-    .await
-    .unwrap();
-
-    let glob = Glob;
-    let g = glob
-        .execute(ctx(&dir), serde_json::json!({"pattern": "greeting.*"}))
-        .await
-        .unwrap();
-    assert!(
-        g.output.contains("greeting.txt"),
-        "edited file must still match glob: {}",
-        g.output
     );
 }

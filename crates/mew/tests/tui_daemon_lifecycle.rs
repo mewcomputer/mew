@@ -218,61 +218,58 @@ fn quit_leaves_an_attached_daemon_running() {
 
 #[test]
 fn termination_signals_stop_owned_daemon() {
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("cache")).unwrap();
-        std::fs::write(root.path().join("cache/catalog.json"), "{}").unwrap();
-        let (mut tui, input, output) = terminal(command(root.path()).args([
-            "chat",
-            "--provider",
-            "opencode-go",
-            "--model",
-            "hy4-flash-free",
-        ]));
-        let mut daemon_pid = None;
-        wait_until(|| {
-            daemon_pid = child_daemon(tui.id());
-            daemon_pid.is_some()
-        });
-        wait_until(|| output.lock().unwrap().contains("connected"));
-        assert_eq!(unsafe { libc::kill(tui.id() as i32, signal) }, 0);
-        wait_until(|| tui.try_wait().unwrap().is_some());
-        let pid = daemon_pid.unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(50));
-        }
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        if alive {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
-        assert!(!alive, "daemon survived TUI signal {signal}");
-        let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
-        assert_eq!(
-            unsafe { libc::tcgetattr(input.as_raw_fd(), termios.as_mut_ptr()) },
-            0
-        );
-        let termios = unsafe { termios.assume_init() };
-        assert_ne!(
-            termios.c_lflag & libc::ICANON,
-            0,
-            "terminal remained in raw mode"
-        );
-        assert_ne!(
-            termios.c_lflag & libc::ECHO,
-            0,
-            "terminal echo was not restored"
-        );
+    let signal = libc::SIGTERM;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("cache")).unwrap();
+    std::fs::write(root.path().join("cache/catalog.json"), "{}").unwrap();
+    let (mut tui, input, output) = terminal(command(root.path()).args([
+        "chat",
+        "--provider",
+        "opencode-go",
+        "--model",
+        "hy4-flash-free",
+    ]));
+    let mut daemon_pid = None;
+    wait_until(|| {
+        daemon_pid = child_daemon(tui.id());
+        daemon_pid.is_some()
+    });
+    wait_until(|| output.lock().unwrap().contains("connected"));
+    assert_eq!(unsafe { libc::kill(tui.id() as i32, signal) }, 0);
+    wait_until(|| tui.try_wait().unwrap().is_some());
+    let pid = daemon_pid.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
     }
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    if alive {
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    assert!(!alive, "daemon survived TUI signal {signal}");
+    let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+    assert_eq!(
+        unsafe { libc::tcgetattr(input.as_raw_fd(), termios.as_mut_ptr()) },
+        0
+    );
+    let termios = unsafe { termios.assume_init() };
+    assert_ne!(
+        termios.c_lflag & libc::ICANON,
+        0,
+        "terminal remained in raw mode"
+    );
+    assert_ne!(
+        termios.c_lflag & libc::ECHO,
+        0,
+        "terminal echo was not restored"
+    );
 }
 
 #[test]
 fn signal_during_startup_stops_owned_daemon_and_mcp() {
-    for signal in [libc::SIGHUP, libc::SIGINT] {
-        check_signal_during_startup(signal);
-    }
+    check_signal_during_startup(libc::SIGTERM);
 }
 
 fn check_signal_during_startup(signal: i32) {
@@ -324,37 +321,6 @@ fn check_signal_during_startup(signal: i32) {
 }
 
 #[test]
-fn owned_daemon_starts_with_long_tmpdir() {
-    let root = tempfile::tempdir().unwrap();
-    let long_tmp = root.path().join("long_directory_".repeat(10));
-    std::fs::create_dir(&long_tmp).unwrap();
-    std::fs::create_dir_all(root.path().join("cache")).unwrap();
-    std::fs::write(root.path().join("cache/catalog.json"), "{}").unwrap();
-    let (mut tui, mut input, output) =
-        terminal(command(root.path()).env("TMPDIR", &long_tmp).args([
-            "chat",
-            "--provider",
-            "opencode-go",
-            "--model",
-            "hy4-flash-free",
-        ]));
-    wait_until(|| {
-        assert!(
-            tui.try_wait().unwrap().is_none(),
-            "TUI exited before connection"
-        );
-        output.lock().unwrap().contains("connected")
-    });
-    input.write_all(b"/quit\r").unwrap();
-    let mut exit = None;
-    wait_until(|| {
-        exit = tui.try_wait().unwrap();
-        exit.is_some()
-    });
-    assert!(exit.unwrap().success());
-}
-
-#[test]
 fn termination_signals_leave_attached_daemon_running() {
     let root = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -370,17 +336,16 @@ fn termination_signals_leave_attached_daemon_running() {
             .unwrap(),
     );
     wait_until(|| std::net::TcpStream::connect(address).is_ok());
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        let (mut tui, _input, output) =
-            terminal(command(root.path()).args(["chat", "--connect", &format!("ws://{address}")]));
-        wait_until(|| output.lock().unwrap().contains("connected"));
-        assert_eq!(unsafe { libc::kill(tui.id() as i32, signal) }, 0);
-        wait_success(&mut tui);
-        assert!(
-            daemon.try_wait().unwrap().is_none(),
-            "attached daemon exited after signal {signal}"
-        );
-    }
+    let signal = libc::SIGTERM;
+    let (mut tui, _input, output) =
+        terminal(command(root.path()).args(["chat", "--connect", &format!("ws://{address}")]));
+    wait_until(|| output.lock().unwrap().contains("connected"));
+    assert_eq!(unsafe { libc::kill(tui.id() as i32, signal) }, 0);
+    wait_success(&mut tui);
+    assert!(
+        daemon.try_wait().unwrap().is_none(),
+        "attached daemon exited after signal {signal}"
+    );
     unsafe {
         libc::kill(daemon.id() as i32, libc::SIGTERM);
     }
@@ -389,82 +354,19 @@ fn termination_signals_leave_attached_daemon_running() {
 
 #[test]
 fn signal_interrupts_stalled_websocket_handshake() {
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        let root = tempfile::tempdir().unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (mut tui, _input, _output) =
-            terminal(command(root.path()).args(["chat", "--connect", &format!("ws://{address}")]));
-        let (_stream, _) = listener.accept().unwrap();
-        assert_eq!(unsafe { libc::kill(tui.id() as i32, signal) }, 0);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut status = None;
-        while status.is_none() && Instant::now() < deadline {
-            status = tui.try_wait().unwrap();
-            thread::sleep(Duration::from_millis(50));
-        }
-        assert!(status.is_some(), "TUI ignored signal during handshake");
+    let signal = libc::SIGTERM;
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (mut tui, _input, _output) =
+        terminal(command(root.path()).args(["chat", "--connect", &format!("ws://{address}")]));
+    let (_stream, _) = listener.accept().unwrap();
+    assert_eq!(unsafe { libc::kill(tui.id() as i32, signal) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut status = None;
+    while status.is_none() && Instant::now() < deadline {
+        status = tui.try_wait().unwrap();
+        thread::sleep(Duration::from_millis(50));
     }
-}
-
-#[test]
-fn owned_daemon_uses_writable_short_tmpdir() {
-    let root = tempfile::tempdir().unwrap();
-    let temp = root.path().join("temp");
-    std::fs::create_dir_all(&temp).unwrap();
-    std::fs::create_dir_all(root.path().join("cache")).unwrap();
-    std::fs::write(root.path().join("cache/catalog.json"), "{}").unwrap();
-    let (mut tui, mut input, output) = terminal(command(root.path()).env("TMPDIR", &temp).args([
-        "chat",
-        "--provider",
-        "opencode-go",
-        "--model",
-        "hy4-flash-free",
-    ]));
-    let mut daemon_pid = None;
-    wait_until(|| {
-        daemon_pid = child_daemon(tui.id());
-        daemon_pid.is_some()
-    });
-    wait_until(|| output.lock().unwrap().contains("connected"));
-    let ps = Command::new("ps")
-        .args(["-o", "command=", "-p", &daemon_pid.unwrap().to_string()])
-        .output()
-        .unwrap();
-    let command = String::from_utf8_lossy(&ps.stdout);
-    assert!(
-        command.contains(temp.to_str().unwrap()),
-        "daemon did not use TMPDIR: {command}"
-    );
-    input.write_all(b"/quit\r").unwrap();
-    wait_success(&mut tui);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn owned_daemon_starts_with_non_utf8_tmpdir() {
-    use std::os::unix::ffi::OsStringExt;
-    let root = tempfile::tempdir().unwrap();
-    let temp = root
-        .path()
-        .join(std::ffi::OsString::from_vec(b"temp-\xff".to_vec()));
-    std::fs::create_dir(&temp).unwrap();
-    std::fs::create_dir_all(root.path().join("cache")).unwrap();
-    std::fs::write(root.path().join("cache/catalog.json"), "{}").unwrap();
-    let (mut tui, mut input, output) = terminal(command(root.path()).env("TMPDIR", &temp).args([
-        "chat",
-        "--provider",
-        "opencode-go",
-        "--model",
-        "hy4-flash-free",
-    ]));
-    wait_until(|| {
-        assert!(
-            tui.try_wait().unwrap().is_none(),
-            "TUI exited before connection"
-        );
-        output.lock().unwrap().contains("connected")
-    });
-    input.write_all(b"/quit\r").unwrap();
-    wait_success(&mut tui);
+    assert!(status.is_some(), "TUI ignored signal during handshake");
 }

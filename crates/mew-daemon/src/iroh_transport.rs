@@ -571,14 +571,4 @@ mod tests {
         assert!(manager.devices(0).unwrap().is_empty());
         assert_eq!(manager.authorized_scope("phone", 0).unwrap(), None);
     }
-
-    #[test]
-    fn test_iroh_stream_implements_async_traits() {
-        // Verify IrohStream implements AsyncRead + AsyncWrite + Unpin at
-        // compile time. This catches accidental trait removals.
-        fn _assert_async_read<T: AsyncRead + Unpin>() {}
-        fn _assert_async_write<T: AsyncWrite + Unpin>() {}
-        _assert_async_read::<IrohStream>();
-        _assert_async_write::<IrohStream>();
-    }
 }

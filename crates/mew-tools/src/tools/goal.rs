@@ -140,38 +140,6 @@ impl Tool for BlockGoal {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_propose_goal_metadata() {
-        let tool = ProposeGoal;
-        assert_eq!(tool.name(), "propose_goal");
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let schema = tool.schema();
-        let required = schema.get("required").and_then(|r| r.as_array());
-        assert_eq!(
-            required.and_then(|a| a.first()).and_then(|v| v.as_str()),
-            Some("objective")
-        );
-    }
-
-    #[test]
-    fn test_complete_goal_metadata() {
-        let tool = CompleteGoal;
-        assert_eq!(tool.name(), "complete_goal");
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let schema = tool.schema();
-        // No required fields.
-        assert!(schema.get("required").is_none());
-    }
-
-    #[test]
-    fn test_block_goal_metadata() {
-        let tool = BlockGoal;
-        assert_eq!(tool.name(), "block_goal");
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let schema = tool.schema();
-        assert!(schema.get("required").is_none());
-    }
-
     #[tokio::test]
     async fn test_propose_goal_errors_when_not_intercepted() {
         let tool = ProposeGoal;

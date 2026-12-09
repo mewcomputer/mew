@@ -237,13 +237,17 @@ impl RunMetrics {
     }
 }
 
-pub(super) fn emit_jsonl(value: &serde_json::Value) -> Result<()> {
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    serde_json::to_writer(&mut out, value)?;
+fn write_jsonl(out: &mut impl Write, value: &serde_json::Value) -> Result<()> {
+    serde_json::to_writer(&mut *out, value)?;
     writeln!(out)?;
     out.flush()?;
     Ok(())
+}
+
+pub(super) fn emit_jsonl(value: &serde_json::Value) -> Result<()> {
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    write_jsonl(&mut out, value)
 }
 
 #[cfg(test)]
@@ -411,5 +415,48 @@ mod structured_tests {
         assert_eq!(summary["failed_nested_tool_calls"], 1);
         assert_eq!(summary["usage"]["input"], 20);
         assert_eq!(summary["usage"]["cache_read"], 5);
+    }
+
+    #[test]
+    fn jsonl_reports_provider_startup_failures() {
+        let cfg = mew_config::Config::default();
+        let err = crate::setup::providers::build_provider(
+            &cfg,
+            None,
+            "missing-provider",
+            "test-model",
+            false,
+            None,
+        )
+        .err()
+        .expect("missing provider should fail");
+
+        let metrics = RunMetrics::new();
+        let mut buf = Vec::new();
+        write_jsonl(
+            &mut buf,
+            &serde_json::json!({
+                "type": "run_started",
+                "version": 1,
+                "session_id": "test-session",
+                "provider": "missing-provider",
+                "model": "test-model",
+            }),
+        )
+        .unwrap();
+        let error_text = format!("{err:#}");
+        write_jsonl(&mut buf, &metrics.summary("failed", Some(&error_text))).unwrap();
+
+        let records: Vec<serde_json::Value> = String::from_utf8(buf)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each line must be JSON"))
+            .collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["type"], "run_started");
+        assert_eq!(records[0]["provider"], "missing-provider");
+        assert_eq!(records[1]["type"], "run_finished");
+        assert_eq!(records[1]["status"], "failed");
+        assert!(records[1]["error"].as_str().unwrap().contains("provider"));
     }
 }

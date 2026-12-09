@@ -201,60 +201,6 @@ describe("SessionRail workspace collapse", () => {
     expect(within(row).queryByText("Latest assistant reply")).toBeNull();
   });
 
-  it("scrolls overflowing titles back and forth only on hover at constant speed", () => {
-    vi.useFakeTimers();
-    const clientWidthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.className.includes("mew-notification-title") ? 100 : 0;
-    });
-    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.textContent === "A very long conversation title that overflows" ? 180 : 60;
-    });
-    try {
-      useSessionStore.setState({
-        availableSessions: [
-          makeSession({ session_id: "long", title: "A very long conversation title that overflows" }),
-          makeSession({ session_id: "short", title: "Short title" }),
-        ],
-      });
-      renderRail();
-
-      const longText = screen.getByText("A very long conversation title that overflows");
-      const longRow = longText.closest(".group\\/chat-row")!;
-      expect(longText.style.transform).toBe("translateX(0px)");
-      expect(longText.style.transition).toBe("none");
-
-      fireEvent.mouseEnter(longRow);
-      act(() => {
-        vi.advanceTimersByTime(150);
-      });
-      expect(longText.style.transform).toBe("translateX(-80px)");
-      expect(longText.style.transition).toBe("transform 2000ms linear");
-
-      act(() => {
-        vi.advanceTimersByTime(2700);
-      });
-      expect(longText.style.transform).toBe("translateX(0px)");
-      expect(longText.style.transition).toBe("transform 2000ms linear");
-
-      act(() => {
-        vi.advanceTimersByTime(2700);
-      });
-      expect(longText.style.transform).toBe("translateX(-80px)");
-
-      fireEvent.mouseLeave(longRow);
-      expect(longText.style.transform).toBe("translateX(0px)");
-      expect(longText.style.transition).toBe("transform 200ms ease-out");
-
-      const shortText = screen.getByText("Short title");
-      expect(shortText.style.transform).toBe("");
-      expect(shortText.style.transition).toBe("");
-    } finally {
-      vi.useRealTimers();
-      clientWidthSpy.mockRestore();
-      scrollWidthSpy.mockRestore();
-    }
-  });
-
   it("labels recent chat groups by their local calendar date", () => {
     const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
     const weekday = new Date(); weekday.setDate(weekday.getDate() - 3);

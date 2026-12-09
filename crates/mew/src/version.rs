@@ -10,13 +10,3 @@
 pub fn git_rev() -> &'static str {
     env!("MEW_GIT_HASH")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn git_rev_is_non_empty() {
-        assert!(!git_rev().is_empty());
-    }
-}

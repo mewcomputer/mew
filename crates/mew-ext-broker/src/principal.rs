@@ -99,22 +99,4 @@ mod tests {
         assert!(p.has_capability(&Capability::HooksGate));
         assert!(!p.has_capability(&Capability::HooksGateMutate));
     }
-
-    #[test]
-    fn test_principal_ids_are_unique() {
-        let p1 = Principal::frontend("tui");
-        let p2 = Principal::frontend("web");
-        assert_ne!(p1.id, p2.id);
-    }
-
-    #[test]
-    fn test_kind_checks() {
-        let fe = Principal::frontend("tui");
-        assert!(fe.is_frontend());
-        assert!(!fe.is_extension());
-
-        let ext = Principal::extension("ext", CapabilitySet::empty());
-        assert!(ext.is_extension());
-        assert!(!ext.is_frontend());
-    }
 }

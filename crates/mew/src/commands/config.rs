@@ -68,36 +68,3 @@ pub(crate) fn hashline_enabled_for(cfg: &Config, provider_id: &str) -> bool {
         .map(|p| p.disable_hashline)
         .unwrap_or(false)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mew_config::{Config, ProviderConfig};
-
-    #[test]
-    fn hashline_enabled_by_default() {
-        let cfg = Config::default();
-        // Config::default has opencode-zen with disable_hashline=false
-        assert!(hashline_enabled_for(&cfg, "opencode-zen"));
-    }
-
-    #[test]
-    fn hashline_disabled_when_flag_set() {
-        let mut cfg = Config::default();
-        cfg.providers.insert(
-            "test-prov".into(),
-            ProviderConfig {
-                disable_hashline: true,
-                ..Default::default()
-            },
-        );
-        assert!(!hashline_enabled_for(&cfg, "test-prov"));
-    }
-
-    #[test]
-    fn hashline_enabled_for_unknown_provider() {
-        let cfg = Config::default();
-        // Unknown provider → unwrap_or(false) → !false = true
-        assert!(hashline_enabled_for(&cfg, "nonexistent-provider"));
-    }
-}

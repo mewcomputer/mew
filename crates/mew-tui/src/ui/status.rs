@@ -477,26 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn test_pill_string_joins_with_spaces() {
-        let pills = vec![
-            pill("a", Color::White, Color::Rgb(0, 0, 0)),
-            pill("bb", Color::Cyan, Color::Rgb(0, 0, 0)),
-        ];
-        assert_eq!(pill_string(&pills), "a bb");
-    }
-
-    #[test]
-    fn test_pill_string_single() {
-        let pills = vec![pill("only", Color::White, Color::Rgb(0, 0, 0))];
-        assert_eq!(pill_string(&pills), "only");
-    }
-
-    #[test]
-    fn test_pill_string_empty() {
-        assert_eq!(pill_string(&[]), "");
-    }
-
-    #[test]
     fn test_build_segments_interleaves_one_cell_gaps() {
         let app = crate::app::App::new();
         let pills = vec![

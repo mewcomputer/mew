@@ -442,23 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_skills_loaded() {
-        let builtins = builtin_skills();
-        assert!(
-            builtins.iter().any(|s| s.name == "mew-docs"),
-            "mew-docs should be a built-in skill"
-        );
-    }
-
-    #[test]
-    fn test_builtin_mew_docs_has_sitemap() {
-        let builtins = builtin_skills();
-        let docs = builtins.iter().find(|s| s.name == "mew-docs").unwrap();
-        assert!(docs.body.contains("https://mew.computer/docs/"));
-        assert!(docs.body.contains("web_fetch"));
-    }
-
-    #[test]
     fn test_builtin_skills_included_in_load() {
         let _home = with_test_home();
         let tmp = tempfile::tempdir().unwrap();

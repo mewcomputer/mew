@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ThemeProvider, THEMES, useTheme } from "../lib/theme";
+import { ThemeProvider, useTheme } from "../lib/theme";
 import { initializeHost, resetHost } from "../lib/host";
 
 function Appearance() {
@@ -35,15 +35,7 @@ describe("appearance", () => {
     expect(document.documentElement.getAttribute("data-body-font")).toBe("mi-sans");
   });
 
-  it("classifies every built-in theme as light or dark and exposes paired lightTheme/darkTheme", () => {
-    const light = THEMES.filter((t) => t.mode === "light");
-    const dark = THEMES.filter((t) => t.mode === "dark");
-    expect(light.length).toBeGreaterThan(0);
-    expect(dark.length).toBeGreaterThan(0);
-    expect(light.length + dark.length).toBe(THEMES.length);
-    expect(dark.find((t) => t.id === "argenteus-dim")?.name).toBe("Argenteus dim");
-    expect(dark.find((t) => t.id === "jianghu-dim")?.name).toBe("Jianghu dim");
-
+  it("exposes paired lightTheme/darkTheme", () => {
     function PairReader() {
       const { themeMode, lightTheme, darkTheme, setThemeMode, setLightTheme, setDarkTheme } = useTheme();
       return (

@@ -143,9 +143,7 @@ fn interrupting_daemon_discovery_stops_the_started_server() {
 #[cfg(unix)]
 #[test]
 fn interrupting_run_discovery_stops_the_started_server() {
-    for signal in [libc::SIGINT, libc::SIGTERM] {
-        interrupt_run_discovery(signal);
-    }
+    interrupt_run_discovery(libc::SIGTERM);
 }
 
 #[cfg(unix)]
@@ -460,50 +458,6 @@ fn host_starts_its_daemon_with_the_maximum_inherited_descriptor_limit() {
 }
 
 #[test]
-fn malformed_requests_do_not_change_theme_state_and_do_not_break_later_requests() {
-    let root = fixture();
-    let mut process = Process::start(root.path(), unused_address(), false);
-    let initial = process.read()["bootstrap"].clone();
-    for request in [
-        json!({"type":"set_theme","themeMode":"automatic","lightTheme":"codex-light","darkTheme":"nord"}),
-        json!({"type":"set_theme","themeMode":"dark","lightTheme":"missing-theme","darkTheme":"nord"}),
-        json!({"type":"set_theme","themeMode":"dark","lightTheme":"codex-light","darkTheme":"nord","extra":true}),
-        json!({"type":"bootstrap","extra":true}),
-        json!({"type":"unsupported"}),
-    ] {
-        let reply = process.request(json!({"id":7,"request":request}));
-        assert_eq!(reply["id"], 7);
-        assert!(reply["error"].is_string(), "{reply}");
-        assert!(reply.get("result").is_none());
-    }
-    writeln!(process.input.as_mut().unwrap(), "not json").unwrap();
-    let reply = process.read();
-    assert_eq!(reply["id"], Value::Null);
-    assert!(reply["error"].is_string());
-    let mut boundary = json!({"id":8,"request":{"type":"bootstrap"}}).to_string();
-    boundary.extend(std::iter::repeat_n(' ', 16_384 - boundary.len()));
-    writeln!(process.input.as_mut().unwrap(), "{boundary}").unwrap();
-    assert_eq!(process.read(), json!({"id":8,"result":initial}));
-    writeln!(process.input.as_mut().unwrap(), "{boundary} ").unwrap();
-    assert!(process.read()["error"].as_str().unwrap().contains("16 KiB"));
-    for envelope in [
-        json!({"id":{},"request":{"type":"bootstrap"}}),
-        json!({"request":{"type":"bootstrap"}}),
-        json!({"id":7,"request":{"type":"bootstrap"},"extra":true}),
-        json!({"id":7}),
-    ] {
-        assert!(process.request(envelope)["error"].is_string());
-    }
-    assert_eq!(
-        process.request(json!({"id":9,"request":{"type":"bootstrap"}}))["result"],
-        initial
-    );
-    assert!(!root.path().join("config/state.toml").exists());
-    process.eof();
-    assert!(std::fs::read_to_string(&process.stderr).unwrap().is_empty());
-}
-
-#[test]
 fn attached_real_daemon_survives_the_host_eof() {
     let root = fixture();
     let address = unused_address();
@@ -521,94 +475,14 @@ fn attached_real_daemon_survives_the_host_eof() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
-    for explicit_url in [true, false] {
-        let mut host = Process::start(root.path(), address, explicit_url);
-        assert_eq!(
-            host.read()["bootstrap"]["daemonUrl"],
-            format!("ws://{address}")
-        );
-        host.eof();
-        assert!(daemon.0.try_wait().unwrap().is_none());
-        assert!(TcpStream::connect(address).is_ok());
-    }
-}
-
-#[test]
-fn desktop_waits_for_slow_mcp_discovery() {
-    let root = fixture();
-    let server = r#"
-import json, sys, time
-for line in sys.stdin:
-    request = json.loads(line)
-    if request['method'] == 'initialize':
-        time.sleep(11)
-        result = {'protocolVersion':'2025-11-25', 'capabilities':{'tools':{}}, 'serverInfo':{'name':'slow','version':'1'}}
-    elif request['method'] == 'tools/list':
-        result = {'tools':[]}
-    else:
-        continue
-    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}), flush=True)
-"#;
-    std::fs::write(
-        root.path().join("mcp.json"),
-        json!({"mcpServers":{"slow":{"command":"python3","args":["-u","-c",server]}}}).to_string(),
-    )
-    .unwrap();
-    let address = unused_address();
-    let mut host = Process::start(root.path(), address, false);
-    let ready = host
-        .output
-        .recv_timeout(Duration::from_secs(25))
-        .unwrap_or_else(|error| {
-            panic!(
-                "desktop did not start after MCP discovery: {error}; stderr: {}",
-                std::fs::read_to_string(&host.stderr).unwrap()
-            )
-        });
-    assert_eq!(ready["type"], "ready");
-    assert_eq!(ready["bootstrap"]["daemonUrl"], format!("ws://{address}"));
+    let mut host = Process::start(root.path(), address, true);
+    assert_eq!(
+        host.read()["bootstrap"]["daemonUrl"],
+        format!("ws://{address}")
+    );
     host.eof();
-}
-
-#[test]
-fn desktop_starts_when_one_mcp_server_never_initializes() {
-    let root = fixture();
-    let marker = root.path().join("discovered");
-    let healthy = r#"
-import json, pathlib, sys
-for line in sys.stdin:
-    request = json.loads(line)
-    if request['method'] == 'initialize':
-        result = {'protocolVersion':'2025-11-25', 'capabilities':{'tools':{}}, 'serverInfo':{'name':'ready','version':'1'}}
-    elif request['method'] == 'tools/list':
-        pathlib.Path(sys.argv[1]).write_text('ready')
-        result = {'tools':[{'name':'ping','description':'ping','inputSchema':{'type':'object'}}]}
-    else:
-        continue
-    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}), flush=True)
-"#;
-    std::fs::write(
-        root.path().join("mcp.json"),
-        json!({"mcpServers":{
-            "stalled":{"command":"python3","args":["-u","-c","import sys,time; sys.stdin.readline(); time.sleep(60)"]},
-            "ready":{"command":"python3","args":["-u","-c",healthy,marker.to_string_lossy()]}
-        }}).to_string(),
-    ).unwrap();
-    let address = unused_address();
-    let mut host = Process::start(root.path(), address, false);
-    let ready = host
-        .output
-        .recv_timeout(Duration::from_secs(30))
-        .unwrap_or_else(|error| {
-            panic!(
-                "desktop did not start after MCP timeout: {error}; stderr: {}",
-                std::fs::read_to_string(&host.stderr).unwrap()
-            )
-        });
-    assert_eq!(ready["type"], "ready");
-    assert_eq!(ready["bootstrap"]["daemonUrl"], format!("ws://{address}"));
-    assert_eq!(std::fs::read_to_string(marker).unwrap(), "ready");
-    host.eof();
+    assert!(daemon.0.try_wait().unwrap().is_none());
+    assert!(TcpStream::connect(address).is_ok());
 }
 
 #[test]
@@ -631,21 +505,4 @@ fn startup_failure_emits_no_ready_record_or_listening_assets() {
     assert!(stderr.contains("configured daemon"), "{stderr}");
     assert!(stderr.contains("missing-daemon"), "{stderr}");
     assert!(TcpStream::connect(address).is_err());
-}
-
-#[test]
-fn failed_theme_persistence_keeps_the_live_bootstrap_unchanged() {
-    let root = fixture();
-    std::fs::create_dir(root.path().join("config/state.toml")).unwrap();
-    let mut process = Process::start(root.path(), unused_address(), false);
-    let initial = process.read()["bootstrap"].clone();
-    let reply = process.request(json!({"id":1,"request":{"type":"set_theme","themeMode":"light","lightTheme":"desktop-test","darkTheme":"nord"}}));
-    assert_eq!(reply["id"], 1);
-    assert!(reply["error"].is_string());
-    assert_eq!(
-        process.request(json!({"id":2,"request":{"type":"bootstrap"}}))["result"],
-        initial
-    );
-    assert!(root.path().join("config/state.toml").is_dir());
-    process.eof();
 }

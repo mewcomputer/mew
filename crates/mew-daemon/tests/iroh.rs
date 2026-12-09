@@ -19,7 +19,6 @@ use mew_hooks::NopDispatcher;
 use mew_message::ProviderEventWire;
 use mew_protocol::{ClientKind, ClientMessage, ServerMessage};
 use mew_provider_fake::FakeProvider;
-use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::{client::ClientRequestBuilder, Message};
 use tokio_tungstenite::{client_async, WebSocketStream};
 
@@ -448,10 +447,4 @@ async fn iroh_pairing_token_is_single_use_but_the_paired_device_reconnects() -> 
     let _ = other_endpoint.close().await;
 
     Ok(())
-}
-
-// Keep the TempDir alive for the duration of the test.
-#[allow(dead_code)]
-fn _ensure_tempdir_type() -> TempDir {
-    tempfile::tempdir().unwrap()
 }

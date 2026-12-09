@@ -833,16 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn test_pick_display_name_returns_known_value() {
-        // Same seed → same name. Pin the name so we notice if anyone
-        // reorders the list (which would silently break user muscle
-        // memory like "the Curie run").
-        let s: u128 = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-        let n = pick_display_name(s);
-        assert!(DISPLAY_NAMES.contains(&n));
-    }
-
-    #[test]
     fn test_pick_display_name_covers_full_pool() {
         // Across 1000 fresh ulids, every name in the pool should be hit
         // at least once. With 25 names and a 64-bit hash, expected

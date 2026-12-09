@@ -35,18 +35,10 @@ members = [
     "crates/mew-mobile-core",
     "crates/mew-client-core",
     "crates/mew-client-local",
-    "crates/mew-client-iroh",
-    "crates/mew-ui-model",
     "crates/mew-desktop-supervisor",
-    "crates/mew-browser-host",
     "crates/mew-pty",
-    "apps/mew-desktop",
-    "native/cef-host",
 ]
 resolver = "2"
-
-[patch.crates-io]
-libghostty-vt-sys = { path = "vendor/libghostty-vt-sys" }
 
 [workspace.package]
 version = "0.2.0"
@@ -79,9 +71,6 @@ minijinja = "2"
 
 # shell parsing
 shell-words = "1"
-
-# native terminal emulation
-libghostty-vt = { version = "=0.2.2", default-features = false }
 
 # id generation
 ulid = { version = "1", features = ["serde"] }
@@ -147,9 +136,6 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-fan
 # websocket
 tokio-tungstenite = "0.24"
 
-# native window handles
-raw-window-handle = "0.6"
-
 # unix system calls (fork, setsid, signals)
 nix = { version = "0.29", features = ["process", "signal", "fs"] }
 
@@ -183,10 +169,7 @@ mew-daemon = { path = "crates/mew-daemon" }
 mew-web-bridge = { path = "crates/mew-web-bridge" }
 mew-client-core = { path = "crates/mew-client-core" }
 mew-client-local = { path = "crates/mew-client-local" }
-mew-client-iroh = { path = "crates/mew-client-iroh" }
-mew-ui-model = { path = "crates/mew-ui-model" }
 mew-desktop-supervisor = { path = "crates/mew-desktop-supervisor" }
-mew-browser-host = { path = "crates/mew-browser-host" }
 mew-pty = { path = "crates/mew-pty" }
 ratatui-mdstream = { path = "crates/ratatui-mdstream" }
 

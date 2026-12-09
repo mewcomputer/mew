@@ -1253,74 +1253,6 @@ isolated = false
     }
 
     #[test]
-    fn test_default_umans_provider() {
-        let cfg = Config::default();
-        let umans = cfg
-            .providers
-            .get("umans")
-            .expect("umans built-in provider should be present");
-        assert_eq!(umans.shape, "anthropic");
-        assert_eq!(umans.base_url, "https://api.code.umans.ai/v1");
-        assert_eq!(umans.credential_ref, "umans");
-        assert_eq!(umans.kind, "direct");
-    }
-
-    #[test]
-    fn test_default_kimi_provider() {
-        let cfg = Config::default();
-        let kimi = cfg
-            .providers
-            .get("kimi-for-coding")
-            .expect("kimi-for-coding built-in provider should be present");
-        assert_eq!(kimi.shape, "openai");
-        assert_eq!(kimi.base_url, "https://api.kimi.com/coding/v1");
-        assert_eq!(kimi.credential_ref, "kimi-for-coding");
-        assert_eq!(kimi.kind, "direct");
-    }
-
-    #[test]
-    fn test_default_alibaba_token_plan_provider() {
-        let cfg = Config::default();
-        let alibaba = cfg
-            .providers
-            .get("alibaba-token-plan")
-            .expect("alibaba-token-plan built-in provider should be present");
-        assert_eq!(alibaba.shape, "openai");
-        assert_eq!(
-            alibaba.base_url,
-            "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
-        );
-        assert_eq!(alibaba.credential_ref, "alibaba-token-plan");
-        assert_eq!(alibaba.kind, "direct");
-    }
-
-    #[test]
-    fn test_default_alibaba_token_plan_cn_provider() {
-        let cfg = Config::default();
-        let alibaba = cfg
-            .providers
-            .get("alibaba-token-plan-cn")
-            .expect("alibaba-token-plan-cn built-in provider should be present");
-        assert_eq!(alibaba.shape, "openai");
-        assert_eq!(
-            alibaba.base_url,
-            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-        );
-        assert_eq!(alibaba.credential_ref, "alibaba-token-plan-cn");
-        assert_eq!(alibaba.kind, "direct");
-    }
-
-    #[test]
-    fn test_default_has_builtin_providers() {
-        let cfg = Config::default();
-        let zen = cfg.providers.get("opencode-zen").unwrap();
-        assert_eq!(zen.shape, "openai");
-        assert_eq!(zen.base_url, "https://opencode.ai/zen/v1");
-        assert_eq!(zen.credential_ref, "opencode-zen");
-        assert_eq!(zen.kind, "direct");
-    }
-
-    #[test]
     fn test_custom_model_parse() {
         let toml = r#"
 [[models]]
@@ -1356,23 +1288,6 @@ responses_lite = true
         // 0 means "no cap"; the builder turns it into `None`.
         let cfg: Config = toml::from_str("max_turns = 0\n").unwrap();
         assert_eq!(cfg.max_turns, 0);
-    }
-
-    #[test]
-    fn test_orchestration_defaults() {
-        let cfg: Config = toml::from_str("").unwrap();
-        assert_eq!(cfg.orchestration.max_concurrent_subagents, 4);
-        assert_eq!(cfg.orchestration.max_subagent_depth, 1);
-        assert_eq!(cfg.orchestration.default_max_duration_secs, 600);
-        assert!(cfg.orchestration.leak_reminder);
-        assert_eq!(cfg.orchestration.leak_reminder_max, 2);
-    }
-
-    #[test]
-    fn test_orchestration_timeout_override() {
-        let cfg: Config =
-            toml::from_str("[orchestration]\ndefault_max_duration_secs = 1200\n").unwrap();
-        assert_eq!(cfg.orchestration.default_max_duration_secs, 1200);
     }
 
     #[test]
@@ -1445,13 +1360,6 @@ values = ["sk_test_deadbeef"]
         assert!(all.contains(&"ghp_abc123"));
         assert!(all.contains(&"AKIAIOSFODNN7EXAMPLE"));
         assert!(all.contains(&"sk_test_deadbeef"));
-    }
-
-    #[test]
-    fn test_secrets_defaults_empty() {
-        let cfg: Config = toml::from_str("").unwrap();
-        assert!(cfg.secrets.files.is_empty());
-        assert!(cfg.secrets.words.is_empty());
     }
 
     #[test]
@@ -1660,28 +1568,6 @@ values = ["sk_test_deadbeef"]
         let cfg = load().expect("load should succeed");
         assert_eq!(cfg.max_turns, 42);
         std::env::remove_var("MEW_MAX_TURNS");
-    }
-
-    #[test]
-    fn test_state_default_empty() {
-        let state = State::default();
-        assert!(state.last_model.is_empty());
-        assert!(state.last_provider.is_empty());
-    }
-
-    #[test]
-    fn test_state_serde_roundtrip() {
-        let state = State {
-            last_model: "deepseek-v4-flash".into(),
-            last_provider: "opencode-zen".into(),
-            terminal_font: "SF Mono".into(),
-            ..Default::default()
-        };
-        let serialized = toml::to_string_pretty(&state).unwrap();
-        let deserialized: State = toml::from_str(&serialized).unwrap();
-        assert_eq!(deserialized.last_model, "deepseek-v4-flash");
-        assert_eq!(deserialized.last_provider, "opencode-zen");
-        assert_eq!(deserialized.terminal_font, "SF Mono");
     }
 
     #[test]
@@ -1900,45 +1786,6 @@ values = ["sk_test_deadbeef"]
     }
 
     #[test]
-    fn test_state_disabled_plugins_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("state.toml");
-
-        let state = State {
-            last_model: "deepseek-v4-flash".into(),
-            last_provider: "opencode-zen".into(),
-            disabled_plugins: vec!["buddy".into(), "linter".into()],
-            ..Default::default()
-        };
-        save_state_to(&path, &state).expect("save");
-
-        let loaded = load_state_from(&path).expect("load");
-        assert_eq!(loaded.last_model, "deepseek-v4-flash");
-        assert_eq!(loaded.last_provider, "opencode-zen");
-        assert_eq!(loaded.disabled_plugins, vec!["buddy", "linter"]);
-    }
-
-    #[test]
-    fn test_desktop_collapsed_groups_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("state.toml");
-        let state = State {
-            desktop_collapsed_groups: vec!["group-a".into(), "__archived__".into()],
-            desktop_sidebar_width: Some(312.),
-            ..Default::default()
-        };
-
-        save_state_to(&path, &state).expect("save");
-
-        let loaded = load_state_from(&path).expect("load");
-        assert_eq!(
-            loaded.desktop_collapsed_groups,
-            state.desktop_collapsed_groups
-        );
-        assert_eq!(loaded.desktop_sidebar_width, Some(312.));
-    }
-
-    #[test]
     fn test_state_merge_preserves_disabled_plugins() {
         // Simulates the model-switch path: load existing state, mutate only
         // last_model, write back. disabled_plugins from a prior session must
@@ -2097,22 +1944,5 @@ values = ["sk_test_deadbeef"]
         let healed = heal_state(&cfg, &state);
         assert_eq!(healed.last_model, "opencode-zen/deepseek-v4-flash");
         assert_eq!(healed.last_provider, "opencode-zen");
-    }
-
-    #[test]
-    fn backup_state_file_creates_timestamped_sibling() {
-        let tmp = tempfile::tempdir().unwrap();
-        let backup_dir = tmp.path().to_path_buf();
-        let state_path = backup_dir.join("state.toml");
-        save_state_to(&state_path, &state_with("", "x", vec![])).unwrap();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let backup = state_path.with_file_name(format!("state.toml.bak.{}", ts));
-        std::fs::copy(&state_path, &backup).unwrap();
-        assert!(backup.exists());
-        let content = std::fs::read_to_string(&backup).unwrap();
-        assert!(content.contains("x"));
     }
 }

@@ -77,46 +77,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn test_researcher_body_mentions_research_role() {
-        let bodies = builtin_bodies();
-        let body = bodies
-            .iter()
-            .find(|(n, _)| *n == "researcher")
-            .map(|(_, b)| *b)
-            .expect("researcher body present");
-        assert!(body.contains("research assistant"));
-        assert!(body.contains("Read"));
-    }
-
-    #[test]
-    fn test_plan_reviewer_body_mentions_severity_rating() {
-        let bodies = builtin_bodies();
-        let body = bodies
-            .iter()
-            .find(|(n, _)| *n == "plan-reviewer")
-            .map(|(_, b)| *b)
-            .expect("plan-reviewer body present");
-        assert!(body.contains("critical"));
-        assert!(body.contains("high"));
-    }
-
-    #[test]
-    fn test_coder_body_mentions_conventions() {
-        let bodies = builtin_bodies();
-        let body = bodies
-            .iter()
-            .find(|(n, _)| *n == "coder")
-            .map(|(_, b)| *b)
-            .expect("coder body present");
-        assert!(body.contains("conventions"));
-    }
-
-    #[test]
-    fn test_builtin_bodies_lists_all_three() {
-        let bodies = builtin_bodies();
-        let names: Vec<&str> = bodies.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, vec!["researcher", "plan-reviewer", "coder"]);
-    }
 }

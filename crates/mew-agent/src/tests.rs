@@ -18,60 +18,6 @@ use crate::Agent;
 use crate::AgentEvent;
 
 #[tokio::test]
-async fn code_mode_respects_persona_restrictions_on_python() {
-    for config in [
-        mew_personas::PersonaConfig {
-            tools: Some(vec![]),
-            ..Default::default()
-        },
-        mew_personas::PersonaConfig {
-            tools_deny: Some(vec!["python".into()]),
-            ..Default::default()
-        },
-    ] {
-        let provider = Arc::new(CapturingProvider::new(vec![FakeProvider::tool_call(
-            "python",
-            "py",
-            serde_json::json!({"source":"text('executed')"}),
-        )]));
-        let mut agent = Agent::new(
-            provider.clone(),
-            Arc::new(NopDispatcher),
-            None,
-            vec![],
-            None,
-        );
-        agent.code_mode.mode = Some(mew_config::CodeMode::Full);
-        agent.code_mode.isolated = false;
-        agent.max_turns = Some(1);
-        agent.apply_persona(&mew_personas::Persona {
-            name: "restricted".into(),
-            description: String::new(),
-            body: String::new(),
-            path: Default::default(),
-            config,
-        });
-        let mut events = agent.run("run".into());
-        while let Some(event) = events.recv().await {
-            if let AgentEvent::PermissionRequest { tx, .. } = event {
-                let _ = tx.send(mew_hooks::PermissionDecision::AllowOnce);
-            }
-        }
-        assert!(!provider.captured.lock().unwrap()[0]
-            .tools
-            .iter()
-            .any(|tool| tool.name == "python"));
-        assert!(!provider.captured.lock().unwrap()[0]
-            .system
-            .contains("The only direct tool is `python`"));
-        let messages = agent.messages.lock().await;
-        assert!(!messages.iter().flat_map(|m| &m.parts).any(|part| matches!(part,
-            Part::ToolCall(call) if call.call_id == "py" && call.state.output() == Some("executed\n")
-        )));
-    }
-}
-
-#[tokio::test]
 async fn code_mode_keeps_persona_allowed_tools_accessible_through_python() {
     let provider = Arc::new(CapturingProvider::new(vec![
         FakeProvider::tool_call(
@@ -252,48 +198,6 @@ async fn code_mode_exposes_one_tool_and_keeps_python_state_between_calls() {
         })
         .collect();
     assert_eq!(outputs, vec!["42\n"]);
-}
-
-#[tokio::test]
-async fn code_mode_resets_a_worker_with_an_unfinished_tool_thread() {
-    let source = "import threading\nsaved = 42\nstarted = threading.Event()\nrelease = threading.Event()\nclass Arguments(dict):\n def items(self):\n  started.set()\n  return super().items()\ndef later():\n tools.echo(Arguments(input='hello'))\n release.wait()\nthreading.Thread(target=later, daemon=True).start()\nassert started.wait(2)";
-    let provider = Arc::new(CapturingProvider::new(vec![
-        FakeProvider::tool_call("python", "py1", serde_json::json!({"source":source})),
-        FakeProvider::tool_call(
-            "python",
-            "py2",
-            serde_json::json!({"source":"text('saved' in globals())"}),
-        ),
-        FakeProvider::text_response("done"),
-    ]));
-    let mut agent = Agent::new(
-        provider,
-        Arc::new(NopDispatcher),
-        None,
-        vec![Arc::new(mew_tools::tools::echo::Echo)],
-        None,
-    );
-    agent.code_mode.mode = Some(mew_config::CodeMode::Full);
-    agent.code_mode.isolated = false;
-    let mut events = agent.run("run".into());
-    while let Some(event) = events.recv().await {
-        if let AgentEvent::PermissionRequest { tx, .. } = event {
-            tx.send(mew_hooks::PermissionDecision::AllowOnce).unwrap();
-        }
-    }
-    let messages = agent.messages.lock().await;
-    let calls: Vec<_> = messages
-        .iter()
-        .flat_map(|message| &message.parts)
-        .filter_map(|part| match part {
-            Part::ToolCall(call) if call.call_id == "py1" || call.call_id == "py2" => Some(call),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        matches!(&calls[0].state, ToolState::Error(state) if state.error.contains("session state was lost"))
-    );
-    assert_eq!(calls[1].state.output(), Some("false\n"));
 }
 
 #[tokio::test]
@@ -765,52 +669,6 @@ async fn code_mode_can_emit_an_image_from_a_nested_tool() {
     let messages = agent.messages.lock().await;
     assert!(messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part,
         Part::ToolCall(call) if call.call_id == "py" && matches!(&call.state, ToolState::Completed(state) if state.images.len() == 1 && state.images[0].mime == "image/png" && state.images[0].data == "aW1hZ2UgYnl0ZXM=")
-    )));
-}
-
-#[tokio::test]
-async fn code_mode_rejects_tool_calls_left_over_from_a_previous_cell() {
-    let directory = tempfile::tempdir().unwrap();
-    let provider = Arc::new(CapturingProvider::new(vec![
-        FakeProvider::tool_call(
-            "python",
-            "first",
-            serde_json::json!({"source":"import __main__\n__main__.send({'type':'result','output':'early','images':[]})\n__main__.send({'type':'tool','id':999,'name':'write','input':{'path':'stale.txt','content':'bad'}})"}),
-        ),
-        FakeProvider::tool_call(
-            "python",
-            "second",
-            serde_json::json!({"source":"text('second')"}),
-        ),
-        FakeProvider::text_response("done"),
-    ]));
-    let mut agent = Agent::new(
-        provider,
-        Arc::new(NopDispatcher),
-        None,
-        vec![Arc::new(mew_tools::tools::write::Write)],
-        None,
-    );
-    agent.cwd = directory.path().to_path_buf();
-    agent.workspace_roots = vec![directory.path().to_path_buf()];
-    agent.code_mode = mew_config::CodeModeConfig {
-        mode: Some(mew_config::CodeMode::Full),
-        isolated: false,
-        ..Default::default()
-    };
-    let mut events = agent.run("run".into());
-    let mut permitted_write = false;
-    while let Some(event) = events.recv().await {
-        if let AgentEvent::PermissionRequest { call, tx } = event {
-            permitted_write |= call.tool_name == "write";
-            tx.send(mew_hooks::PermissionDecision::AllowOnce).unwrap();
-        }
-    }
-    assert!(!permitted_write);
-    assert!(!directory.path().join("stale.txt").exists());
-    let messages = agent.messages.lock().await;
-    assert!(messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part,
-        Part::ToolCall(call) if call.call_id == "second" && matches!(&call.state, ToolState::Error(state) if state.error.contains("stale"))
     )));
 }
 

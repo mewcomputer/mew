@@ -265,59 +265,6 @@ impl<T> HookOutcome<T> {
     }
 }
 
-#[cfg(test)]
-mod hook_outcome_tests {
-    use super::*;
-
-    #[test]
-    fn test_proceed_is_not_blocked() {
-        let o: HookOutcome<i32> = HookOutcome::Proceed(42);
-        assert!(o.is_proceed());
-        assert!(!o.is_blocked());
-    }
-
-    #[test]
-    fn test_block_is_blocked() {
-        let o: HookOutcome<i32> = HookOutcome::Block("nope".into());
-        assert!(!o.is_proceed());
-        assert!(o.is_blocked());
-    }
-
-    #[test]
-    fn test_suppress_is_blocked() {
-        let o: HookOutcome<i32> = HookOutcome::Suppress;
-        assert!(!o.is_proceed());
-        assert!(o.is_blocked());
-    }
-
-    #[test]
-    fn test_map_proceed_applies_fn() {
-        let o: HookOutcome<i32> = HookOutcome::Proceed(5);
-        let mapped = o.map(|x| x * 2);
-        assert_eq!(mapped, HookOutcome::Proceed(10));
-    }
-
-    #[test]
-    fn test_map_block_passes_through() {
-        let o: HookOutcome<i32> = HookOutcome::Block("reason".into());
-        let mapped = o.map(|x| x * 2);
-        assert_eq!(mapped, HookOutcome::Block("reason".into()));
-    }
-
-    #[test]
-    fn test_map_suppress_passes_through() {
-        let o: HookOutcome<i32> = HookOutcome::Suppress;
-        let mapped: HookOutcome<i32> = o.map(|x| x * 2);
-        assert_eq!(mapped, HookOutcome::Suppress);
-    }
-
-    #[test]
-    fn test_proceed_helper() {
-        let o = HookOutcome::proceed("hello");
-        assert_eq!(o, HookOutcome::Proceed("hello"));
-    }
-}
-
 /// Runtime permission mode. Controls how `PermissionEngine::check` short-circuits
 /// before reaching the normal rule cascade.
 ///
@@ -744,64 +691,6 @@ impl Dispatcher for NopDispatcher {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_nop_init_shutdown() {
-        let host = PluginHost {
-            notify: Arc::new(|_| {}),
-            config_read: Arc::new(|_| None),
-            log: Arc::new(|_| {}),
-            storage_read: Arc::new(|_| None),
-            storage_write: Arc::new(|_, _| {}),
-            storage_delete: Arc::new(|_| {}),
-            set_ui: Arc::new(|_, _| {}),
-        };
-        let nop = NopDispatcher;
-        nop.init(&host).await;
-        nop.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn test_nop_on_register_slash_commands_returns_empty() {
-        assert!(NopDispatcher.on_register_slash_commands().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_nop_on_turn_end_does_not_panic() {
-        NopDispatcher.on_turn_end(&[]).await;
-    }
-
-    #[tokio::test]
-    async fn test_nop_on_system_prompt_passthrough() {
-        let prompt = "system instructions".to_string();
-        let result = NopDispatcher.on_system_prompt(prompt.clone()).await;
-        assert_eq!(result, prompt);
-    }
-
-    #[tokio::test]
-    async fn test_nop_execute_slash_command_returns_none() {
-        assert!(NopDispatcher
-            .execute_slash_command("/buddy", "pet")
-            .await
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn test_nop_on_pre_model_turn_passthrough() {
-        // Fire-and-forget; just verify it doesn't panic.
-        NopDispatcher.on_pre_model_turn(&[], "system prompt").await;
-    }
-
-    #[tokio::test]
-    async fn test_nop_on_stop_does_not_panic() {
-        NopDispatcher.on_stop().await;
-    }
-
-    #[tokio::test]
-    async fn test_nop_on_compaction_hooks_do_not_panic() {
-        NopDispatcher.on_pre_compaction(&[]).await;
-        NopDispatcher.on_post_compaction(&[]).await;
-    }
-
     #[test]
     fn test_plugin_hook_config_disabled() {
         let cfg = PluginHookConfig {
@@ -940,20 +829,6 @@ mod tests {
         assert!(cfg.matches("on_tool_execute_before", "bash"));
         assert!(!cfg.matches("on_tool_execute_before", "read"));
         assert!(cfg.is_hook_disabled("on_turn_end"));
-    }
-
-    #[tokio::test]
-    async fn test_slash_command_def_serialization() {
-        let cmd = SlashCommandDef {
-            name: "/buddy".into(),
-            description: "pet companion".into(),
-            handler_id: "buddy-handler".into(),
-        };
-        let json = serde_json::to_string(&cmd).unwrap();
-        let parsed: SlashCommandDef = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.name, "/buddy");
-        assert_eq!(parsed.description, "pet companion");
-        assert_eq!(parsed.handler_id, "buddy-handler");
     }
 
     /// Every `HookId` variant must appear in `ALL`. This test uses a

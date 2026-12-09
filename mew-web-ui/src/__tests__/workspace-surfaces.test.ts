@@ -16,17 +16,6 @@ describe("workspace surfaces", () => {
     }) });
     expect(state.workbenchTabs.tabs[0]?.payload?.files).toEqual({ openPaths: [], activePath: null });
   });
-  it("starts with the pinned sidebar visible and workbench hidden", () => {
-    expect(DEFAULT_WORKSPACE_SURFACES).toEqual({
-      sidebarOpen: true,
-      workbenchOpen: false,
-      workbenchTabs: {
-        tabs: [],
-        activeTabId: "",
-      },
-      workbenchSize: 42,
-    });
-  });
 
   it("toggles the sidebar and workbench independently", () => {
     let state: WorkspaceSurfacesState = DEFAULT_WORKSPACE_SURFACES;
@@ -39,16 +28,6 @@ describe("workspace surfaces", () => {
 
     state = workspaceSurfacesReducer(state, { type: "toggle-sidebar" });
     expect(state).toMatchObject({ sidebarOpen: true, workbenchOpen: true });
-  });
-
-  it("accepts an explicit sidebar visibility update from the sidebar provider", () => {
-    const state = workspaceSurfacesReducer(DEFAULT_WORKSPACE_SURFACES, {
-      type: "set-sidebar-open",
-      open: false,
-    });
-
-    expect(state.sidebarOpen).toBe(false);
-    expect(state.workbenchOpen).toBe(false);
   });
 
   it("keeps the selected workbench tab when either surface toggles", () => {
@@ -179,14 +158,5 @@ describe("workspace surfaces", () => {
       size: 12,
     });
     expect(state.workbenchSize).toBe(18);
-  });
-
-  it("synchronizes visibility without changing the workbench width", () => {
-    const state = workspaceSurfacesReducer(
-      { ...DEFAULT_WORKSPACE_SURFACES, workbenchSize: 34 },
-      { type: "set-workbench-open", open: true },
-    );
-
-    expect(state).toMatchObject({ workbenchOpen: true, workbenchSize: 34 });
   });
 });

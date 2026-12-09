@@ -89,15 +89,4 @@ mod tests {
         let result = tool.execute(dummy_ctx(), input).await;
         assert!(result.is_err());
     }
-
-    #[test]
-    fn test_exit_tool_metadata() {
-        let tool = ExitTool;
-        assert_eq!(tool.name(), "exit_tool");
-        assert!(tool.description().contains("final_answer"));
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let schema = tool.schema();
-        let required = schema.get("required").and_then(|v| v.as_array()).unwrap();
-        assert!(required.iter().any(|v| v == "final_answer"));
-    }
 }

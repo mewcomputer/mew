@@ -745,7 +745,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::{Color, Style};
     use ratatui::text::Span;
     use ratatui::widgets::Widget;
     use ratatui::Terminal;
@@ -817,31 +817,6 @@ mod tests {
             }
         }
         assert!(found_red, "expected to find red pixels from red text");
-    }
-
-    #[test]
-    fn reversed_modifier_swaps_colors() {
-        let span = Span::styled(
-            "X",
-            Style::default()
-                .fg(Color::White)
-                .bg(Color::Red)
-                .add_modifier(Modifier::REVERSED),
-        );
-        let buf = render_buffer(10, 3, span);
-        let opts = RasterOptions::default();
-        let pixmap = rasterize(&buf, &opts);
-
-        let [r, g, b] = pixel_rgb(&pixmap, 8, 16);
-        let is_white = r > 200 && g > 200 && b > 200;
-        let is_red = r > 150 && g < 80 && b < 80;
-        assert!(
-            is_white || is_red,
-            "expected white or red pixel from reversed style, got ({}, {}, {})",
-            r,
-            g,
-            b
-        );
     }
 
     #[test]

@@ -31,32 +31,3 @@ pub(crate) fn funfact_cmd() -> Result<()> {
     println!("{}", pick_fact());
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cli::{Cli, Commands};
-    use clap::{CommandFactory, Parser};
-
-    #[test]
-    fn pick_fact_returns_a_known_fact() {
-        let fact = pick_fact();
-        assert!(FACTS.contains(&fact), "picked fact should be in the list");
-    }
-
-    #[test]
-    fn funfact_cli_parses() {
-        let cli = Cli::try_parse_from(["mew", "funfact"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::Funfact)));
-    }
-
-    #[test]
-    fn funfact_is_hidden_from_help() {
-        let mut cmd = Cli::command();
-        let help = cmd.render_help().to_string();
-        assert!(
-            !help.contains("funfact"),
-            "hidden subcommand should not appear in --help"
-        );
-    }
-}

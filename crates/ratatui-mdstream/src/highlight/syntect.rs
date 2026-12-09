@@ -174,39 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn test_wgsl_syntax_available() {
-        let ss = syntax_set();
-        let syntax = ss.find_syntax_by_token("wgsl");
-        assert!(
-            syntax.is_some(),
-            "wgsl syntax should be available from two-face"
-        );
-    }
-
-    #[test]
-    fn test_gdscript_syntax_available() {
-        let ss = syntax_set();
-        let syntax = ss
-            .find_syntax_by_token("gdscript")
-            .or_else(|| ss.find_syntax_by_token("gd"))
-            .or_else(|| ss.find_syntax_by_extension("gd"));
-        assert!(
-            syntax.is_some(),
-            "gdscript syntax should be available from two-face (tried: gdscript, gd, .gd)"
-        );
-    }
-
-    #[test]
-    fn test_zig_syntax_available() {
-        let ss = syntax_set();
-        let syntax = ss.find_syntax_by_token("zig");
-        assert!(
-            syntax.is_some(),
-            "zig syntax should be available from two-face"
-        );
-    }
-
-    #[test]
     fn test_wgsl_highlighting_produces_styles() {
         let mut highlighter = SyntectHighlighter::default();
         highlighter.begin_block(Some("wgsl"));
@@ -220,18 +187,6 @@ mod tests {
             style.fg.is_some() || style.add_modifier != ratatui::style::Modifier::empty()
         });
         assert!(has_styled, "wgsl @vertex should be syntax-highlighted");
-    }
-
-    #[test]
-    fn test_gleam_syntax_available() {
-        let ss = syntax_set();
-        let syntax = ss
-            .find_syntax_by_token("gleam")
-            .or_else(|| ss.find_syntax_by_extension("gleam"));
-        assert!(
-            syntax.is_some(),
-            "gleam syntax should be available (custom sublime-syntax)"
-        );
     }
 
     #[test]

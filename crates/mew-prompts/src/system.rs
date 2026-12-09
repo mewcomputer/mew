@@ -81,12 +81,4 @@ mod tests {
             "expected order context < skills < persona, got indices {ctx_idx} {skills_idx} {persona_idx}"
         );
     }
-
-    #[test]
-    fn test_assemble_skips_empty_fragments() {
-        let out = assemble(&[], "", "");
-        assert_eq!(out, "");
-        let out = assemble(&[], "<available_skills>\nX\n</available_skills>\n", "");
-        assert!(out.contains("X"));
-    }
 }

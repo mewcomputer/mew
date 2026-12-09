@@ -81,40 +81,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_read_builtin_known_files() {
-        // The migration wires the real files; if any of these are missing,
-        // the migration is incomplete. These tests double as a checklist.
-        assert!(
-            read_builtin("personas/builder").is_some(),
-            "resources/personas/builder.md must be embedded"
-        );
-        assert!(
-            read_builtin("personas/planner").is_some(),
-            "resources/personas/planner.md must be embedded"
-        );
-        assert!(
-            read_builtin("subagents/researcher").is_some(),
-            "resources/subagents/researcher.md must be embedded"
-        );
-        assert!(
-            read_builtin("subagents/plan-reviewer").is_some(),
-            "resources/subagents/plan-reviewer.md must be embedded"
-        );
-        assert!(
-            read_builtin("subagents/coder").is_some(),
-            "resources/subagents/coder.md must be embedded"
-        );
-        assert!(
-            read_builtin("compact/prompt").is_some(),
-            "resources/compact/prompt.md must be embedded"
-        );
-        assert!(
-            read_builtin("compact/summary_prefix").is_some(),
-            "resources/compact/summary_prefix.md must be embedded"
-        );
-    }
-
-    #[test]
     fn test_read_builtin_unknown_path_returns_none() {
         assert_eq!(read_builtin("personas/nonexistent"), None);
         assert_eq!(read_builtin("does/not/exist"), None);

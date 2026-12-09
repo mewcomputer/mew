@@ -19,11 +19,11 @@ use mew_provider::{EventStream, Provider, ProviderError, ProviderEvent, Request}
 use mew_provider_fake::FakeProvider;
 use std::sync::Mutex;
 use tempfile::TempDir;
-use tokio::net::UnixStream;
-use tokio_tungstenite::tungstenite::{client::ClientRequestBuilder, Message};
+use tokio::io::DuplexStream;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{client_async, WebSocketStream};
 
-type Ws = WebSocketStream<UnixStream>;
+type Ws = WebSocketStream<DuplexStream>;
 
 /// A provider that hands out a different script on each `stream()` call,
 /// so successive turns produce distinct `PartId`s. Useful for concurrency
@@ -63,11 +63,8 @@ impl Provider for TurnRotatingProvider {
     }
 }
 
-async fn spawn_daemon() -> (TempDir, String) {
+async fn spawn_daemon() -> (TempDir, Arc<DaemonServer>) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let socket_path = dir.path().join("mew.sock");
-    let socket_str = socket_path.to_string_lossy().to_string();
-    let socket_for_task = socket_str.clone();
     let session_dir = dir.path().join("sessions");
     let builder: mew_daemon::AgentBuilder = Arc::new(|params: mew_daemon::AgentBuildParams| {
         let provider = Arc::new(FakeProvider::new(FakeProvider::text_response("hi")));
@@ -88,21 +85,16 @@ async fn spawn_daemon() -> (TempDir, String) {
             None,
         ))
     });
-    let server = DaemonServer::with_session_dir(builder, session_dir);
-    tokio::spawn(async move {
-        let _ = server.run(&socket_for_task).await;
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    (dir, socket_str)
+    let server = Arc::new(DaemonServer::with_session_dir(builder, session_dir));
+    (dir, server)
 }
 
-/// Spawn a daemon whose agent uses a `TurnRotatingProvider` — each prompt
-/// gets a distinct script so successive turns produce distinct `PartId`s.
-async fn spawn_daemon_with_scripts(scripts: Vec<Vec<ProviderEvent>>) -> (TempDir, String) {
+/// Create an in-process daemon whose agent uses a `TurnRotatingProvider` — each
+/// prompt gets a distinct script so successive turns produce distinct `PartId`s.
+async fn spawn_daemon_with_scripts(
+    scripts: Vec<Vec<ProviderEvent>>,
+) -> (TempDir, Arc<DaemonServer>) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let socket_path = dir.path().join("mew.sock");
-    let socket_str = socket_path.to_string_lossy().to_string();
-    let socket_for_task = socket_str.clone();
     let session_dir = dir.path().join("sessions");
     let provider = Arc::new(TurnRotatingProvider::new(scripts));
     let builder: mew_daemon::AgentBuilder =
@@ -124,23 +116,21 @@ async fn spawn_daemon_with_scripts(scripts: Vec<Vec<ProviderEvent>>) -> (TempDir
                 None,
             ))
         });
-    let server = DaemonServer::with_session_dir(builder, session_dir);
-    tokio::spawn(async move {
-        let _ = server.run(&socket_for_task).await;
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    (dir, socket_str)
+    let server = Arc::new(DaemonServer::with_session_dir(builder, session_dir));
+    (dir, server)
 }
 
-async fn connect(socket_path: &str) -> Ws {
-    let stream = UnixStream::connect(socket_path).await.expect("connect");
-    let req = ClientRequestBuilder::new("ws://localhost/".parse().unwrap())
-        .with_header("Host", "localhost")
-        .with_header("Connection", "Upgrade")
-        .with_header("Upgrade", "websocket")
-        .with_header("Sec-WebSocket-Version", "13")
-        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
-    let (ws, _) = client_async(req, stream).await.expect("ws handshake");
+async fn connect(server: &DaemonServer) -> Ws {
+    let (client, stream) = tokio::io::duplex(256 * 1024);
+    let manager = server.session_manager.clone();
+    let groups = server.groups_store.clone();
+    let auto_summary = server.auto_summary_enabled.clone();
+    tokio::spawn(async move {
+        let _ = mew_daemon::handle_connection(stream, manager, groups, None, auto_summary).await;
+    });
+    let (ws, _) = client_async("ws://localhost/", client)
+        .await
+        .expect("ws handshake");
     ws
 }
 

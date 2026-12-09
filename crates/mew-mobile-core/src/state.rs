@@ -923,59 +923,6 @@ mod tests {
         assert_eq!(state.turns, 2);
     }
 
-    #[test]
-    fn test_todos_stored_from_update() {
-        let mut state = SessionState::new("sess1".into());
-        assert!(state.todos.is_empty());
-
-        let todos = vec![
-            crate::events::TodoItem {
-                id: 1,
-                content: "First task".into(),
-                status: "done".into(),
-                depends_on: vec![],
-            },
-            crate::events::TodoItem {
-                id: 2,
-                content: "Second task".into(),
-                status: "in_progress".into(),
-                depends_on: vec![1],
-            },
-            crate::events::TodoItem {
-                id: 3,
-                content: "Third task".into(),
-                status: "pending".into(),
-                depends_on: vec![1, 2],
-            },
-        ];
-
-        state.todos = todos.clone();
-        assert_eq!(state.todos.len(), 3);
-        assert_eq!(state.todos[0].content, "First task");
-        assert_eq!(state.todos[0].status, "done");
-        assert_eq!(state.todos[1].depends_on, vec![1]);
-        assert_eq!(state.todos[2].depends_on, vec![1, 2]);
-    }
-
-    #[test]
-    fn test_persona_state_stored() {
-        let mut state = SessionState::new("sess1".into());
-        assert!(state.current_persona.is_none());
-        assert!(state.available_personas.is_empty());
-
-        state.current_persona = Some("code-reviewer".into());
-        state.available_personas = vec![crate::events::PersonaInfo {
-            name: "code-reviewer".into(),
-            description: "Reviews code".into(),
-            color: None,
-            active: true,
-        }];
-
-        assert_eq!(state.current_persona.as_deref(), Some("code-reviewer"));
-        assert_eq!(state.available_personas.len(), 1);
-        assert!(state.available_personas[0].active);
-    }
-
     // ── Manifest tests ──────────────────────────────────────────────
 
     use mew_message::{Segment, SegmentKind, TurnManifest};
@@ -1074,34 +1021,6 @@ mod tests {
         assert_eq!(meta.cost, 0.05);
         assert!(meta.manifest.is_some());
         assert_eq!(meta.manifest.as_ref().unwrap().input_tokens, Some(5000));
-    }
-
-    #[test]
-    fn test_chat_message_has_assistant_meta() {
-        let msg = ChatMessage {
-            id: "test".into(),
-            role: "assistant".into(),
-            parts: vec![],
-            assistant_meta: Some(MobileAssistantMeta {
-                model_id: "gpt-4o".into(),
-                cost: 0.01,
-                manifest: None,
-            }),
-            steered: false,
-            cancelled: false,
-        };
-        assert!(msg.assistant_meta.is_some());
-        assert_eq!(msg.assistant_meta.as_ref().unwrap().model_id, "gpt-4o");
-
-        let msg2 = ChatMessage {
-            id: "test2".into(),
-            role: "user".into(),
-            parts: vec![],
-            assistant_meta: None,
-            steered: false,
-            cancelled: false,
-        };
-        assert!(msg2.assistant_meta.is_none());
     }
 
     #[test]

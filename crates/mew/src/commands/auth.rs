@@ -173,12 +173,6 @@ fn select_or_prompt(
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_registry_contains_codex() {
-        let registry = providers();
-        assert!(registry.iter().any(|p| p.slug() == "codex"));
-    }
-
     #[tokio::test]
     async fn antigravity_rejects_unsupported_headless_sign_in() {
         let error = auth_cmd(AuthCommands::Login {

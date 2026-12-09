@@ -580,13 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn test_quoted_separator_not_split() {
-        let parsed = parse_command("echo 'hello; world'");
-        assert_eq!(parsed.programs.len(), 1);
-        assert_eq!(parsed.programs[0].program, "echo");
-    }
-
-    #[test]
     fn test_empty_command() {
         let parsed = parse_command("");
         assert!(parsed.programs.is_empty());

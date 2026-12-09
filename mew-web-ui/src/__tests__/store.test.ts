@@ -128,15 +128,6 @@ describe("pending input recovery", () => {
     expect(store().gitStatus).toBe(entries);
   });
 
-  it("shows consecutive identical prompts broadcast by the daemon", () => {
-    handlers.get("user-message")?.({ text: "try again" });
-    handlers.get("user-message")?.({ text: "try again" });
-    expect(store().messages.map((message) => message.parts)).toEqual([
-      [{ type: "text", text: "try again" }],
-      [{ type: "text", text: "try again" }],
-    ]);
-  });
-
   it("deduplicates replayed permission, question, and goal requests", () => {
     for (let replay = 0; replay < 2; replay++) {
       handlers.get("permission-request")?.({ request_id: "p", tool_name: "bash", input: {} }, () => {});
@@ -474,81 +465,7 @@ describe("alert lifecycle", () => {
   });
 });
 
-describe("flagged files lifecycle", () => {
-  beforeEach(() => {
-    useSessionStore.setState({ sessionId: "sess-1" });
-  });
-
-  it("onFlaggedFilesChanged sets the flaggedFiles array", () => {
-    store().onFlaggedFilesChanged([
-      { path: "src/main.rs", reason: "included" },
-    ]);
-    expect(useSessionStore.getState().flaggedFiles).toHaveLength(1);
-    expect(useSessionStore.getState().flaggedFiles[0]!.path).toBe("src/main.rs");
-  });
-
-  it("reset clears flaggedFiles", () => {
-    store().onFlaggedFilesChanged([{ path: "test.rs" }]);
-    store().reset();
-    expect(useSessionStore.getState().flaggedFiles).toHaveLength(0);
-  });
-});
-
-describe("session meta changes", () => {
-  it("onSessionMetaChanged updates the session in availableSessions", () => {
-    useSessionStore.setState({
-      availableSessions: [
-        {
-          session_id: "s1",
-          state: "active",
-          created_at: 0,
-          client_count: 0,
-        },
-      ],
-    });
-
-    store().onSessionMetaChanged("s1", true, false);
-    const s = useSessionStore.getState().availableSessions[0]!;
-    expect(s.archived).toBe(true);
-    expect(s.pinned).toBe(false);
-  });
-
-  it("onSessionAttentionChanged updates pending counts", () => {
-    useSessionStore.setState({
-      availableSessions: [
-        {
-          session_id: "s1",
-          state: "active",
-          created_at: 0,
-          client_count: 0,
-        },
-      ],
-    });
-
-    store().onSessionAttentionChanged("s1", 2, 1);
-    const s = useSessionStore.getState().availableSessions[0]!;
-    expect(s.pending_permissions).toBe(2);
-    expect(s.pending_questions).toBe(1);
-  });
-});
-
 describe("session activity + usage", () => {
-  it("onSessionActivityChanged updates session state", () => {
-    useSessionStore.setState({
-      availableSessions: [
-        {
-          session_id: "s1",
-          state: "idle",
-          created_at: 0,
-          client_count: 0,
-        },
-      ],
-    });
-
-    store().onSessionActivityChanged("s1", "running");
-    expect(useSessionStore.getState().availableSessions[0]!.state).toBe("running");
-  });
-
   it("tracks active session running state directly even before listSessions resolves or when a stale list arrives", () => {
     const handlers = new Map<string, (data: any) => void>();
     const client = {

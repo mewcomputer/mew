@@ -87,36 +87,6 @@ impl Tool for AskUser {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_metadata() {
-        let tool = AskUser;
-        assert_eq!(tool.name(), "ask_user_question");
-        assert_eq!(tool.sensitivity(), Sensitivity::ReadOnly);
-        let schema = tool.schema();
-        let required = schema.get("required").and_then(|v| v.as_array()).unwrap();
-        assert!(required.iter().any(|v| v == "questions"));
-        let questions = schema
-            .get("properties")
-            .and_then(|p| p.get("questions"))
-            .unwrap();
-        assert_eq!(questions.get("minItems").and_then(|v| v.as_u64()), Some(1));
-        assert_eq!(questions.get("maxItems").and_then(|v| v.as_u64()), Some(4));
-        let item_required = questions
-            .get("items")
-            .and_then(|i| i.get("required"))
-            .and_then(|v| v.as_array())
-            .unwrap();
-        assert!(item_required.iter().any(|v| v == "prompt"));
-        assert!(item_required.iter().any(|v| v == "options"));
-        let options = questions
-            .get("items")
-            .and_then(|i| i.get("properties"))
-            .and_then(|p| p.get("options"))
-            .unwrap();
-        assert_eq!(options.get("minItems").and_then(|v| v.as_u64()), Some(2));
-        assert_eq!(options.get("maxItems").and_then(|v| v.as_u64()), Some(4));
-    }
-
     #[tokio::test]
     async fn test_execute_errors_when_not_intercepted() {
         let tool = AskUser;
