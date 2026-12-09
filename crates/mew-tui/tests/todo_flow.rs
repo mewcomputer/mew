@@ -331,6 +331,7 @@ fn confirmed_session_change_clears_old_sidebar_work() {
         .apply_daemon_notification(&mew_protocol::ServerMessage::SessionReady {
             session_id: "session-b".into(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
@@ -343,6 +344,7 @@ fn confirmed_session_change_clears_old_sidebar_work() {
         .apply_daemon_notification(&mew_protocol::ServerMessage::SessionReady {
             session_id: "session-a".into(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,

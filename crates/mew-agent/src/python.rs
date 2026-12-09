@@ -731,7 +731,7 @@ impl crate::agent::Agent {
         events: &tokio::sync::mpsc::Sender<crate::AgentEvent>,
     ) -> Result<mew_hooks::ToolOutput, ToolError> {
         let worker = self.python_session.lock().await;
-        self.execute_python_with_guard(ctx, input, events, worker, &mut Vec::new())
+        self.execute_python_with_guard(ctx, input, events, worker, &mut Vec::new(), &mut Vec::new())
             .await
     }
 

@@ -566,6 +566,7 @@ async fn stale_queued_guidance_returns_to_its_owner_without_reaching_the_new_tur
         .apply_daemon_notification(&mew_protocol::ServerMessage::SessionReady {
             session_id: "a".into(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
@@ -1089,6 +1090,7 @@ async fn test_session_meta_actions_reach_target() {
         summary: None,
         client_count: 1,
         cwd: None,
+        scratch: false,
         last_turn_failed: false,
         archived: false,
         pinned: false,

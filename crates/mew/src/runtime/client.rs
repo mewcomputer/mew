@@ -696,6 +696,7 @@ mod tests {
         ServerMessage::SessionReady {
             session_id: id.into(),
             cwd: Some("/tmp/project".into()),
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
@@ -1552,6 +1553,7 @@ mod tests {
         other
             .send(ClientMessage::NewSession {
                 cwd: Some(root.display().to_string()),
+                scratch: false,
                 client_kind: ClientKind::Tui,
             })
             .await

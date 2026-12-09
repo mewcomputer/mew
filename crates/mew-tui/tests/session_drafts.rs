@@ -5,6 +5,7 @@ fn attach(app: &mut App, id: &str) {
     app.apply_daemon_notification(&ServerMessage::SessionReady {
         session_id: id.into(),
         cwd: None,
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,

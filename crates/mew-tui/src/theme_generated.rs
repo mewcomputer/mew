@@ -3406,7 +3406,7 @@ pub const THEME_OVERRIDES: &[(&str, &[(&str, &str)])] = &[
         ("chart_2", "#268bd2"),
         ("chart_3", "#b58900"),
         ("chart_4", "#6c71c4"),
-        ("chat.user.background", "@card"),
+        ("chat.user.background", "#f5efdc"),
         ("cyan.bg", "#ddf1ef"),
         ("cyan.fg", "#2aa198"),
         ("cyan.med", "#55b4ad"),

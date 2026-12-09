@@ -1714,6 +1714,7 @@ mod tests {
         state.apply_server_message(ServerMessage::SessionReady {
             session_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
             cwd: Some("/tmp/project".into()),
+            scratch: false,
             model: Some("gpt-test".into()),
             provider: Some("fake".into()),
             permission_mode: Some("standard".into()),
@@ -1931,6 +1932,7 @@ mod tests {
         state.apply_server_message(ServerMessage::SessionReady {
             session_id: "sess_01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
             cwd: Some("/tmp/project".into()),
+            scratch: false,
             model: Some("gpt-test".into()),
             provider: Some("fake".into()),
             permission_mode: Some("standard".into()),
@@ -2221,6 +2223,7 @@ mod tests {
         state.apply_server_message(ServerMessage::SessionReady {
             session_id: "second".into(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
@@ -2326,6 +2329,7 @@ mod tests {
                 description: Some("local test model".into()),
                 thinking_variants: Vec::new(),
                 thinking_budget: None,
+                thinking_always_on: false,
                 context_window: None,
             }],
         });
@@ -2375,6 +2379,7 @@ mod tests {
             summary: None,
             client_count: 0,
             cwd: None,
+            scratch: false,
             workspace_path: None,
             last_turn_failed: false,
             archived: false,
@@ -2583,6 +2588,7 @@ mod tests {
         state.apply_server_message(ServerMessage::SessionReady {
             session_id: "session-2".into(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
@@ -2731,6 +2737,7 @@ mod tests {
             summary: None,
             client_count: 0,
             cwd: None,
+            scratch: false,
             workspace_path: None,
             last_turn_failed: false,
             archived: false,

@@ -2786,7 +2786,7 @@
       "tokens": {
         "background": "#fdf6e3",
         "foreground": "#586e75",
-        "chat.user.background": "@card",
+        "chat.user.background": "#f5efdc",
         "card": "#eee8d5",
         "card_foreground": "#586e75",
         "popover": "#eee8d5",

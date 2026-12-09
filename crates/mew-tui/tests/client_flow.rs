@@ -17,6 +17,7 @@ fn ready(id: &str, cwd: &str) -> ServerMessage {
     ServerMessage::SessionReady {
         session_id: id.into(),
         cwd: Some(cwd.into()),
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,
@@ -161,6 +162,7 @@ fn nested_tool_activity_projects_live_and_from_session_history() {
         ServerMessage::UserMessage {
             text: "follow-up".into(),
             request_id: None,
+            steered: false,
         },
     );
     apply(

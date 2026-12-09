@@ -14,6 +14,7 @@ fn ready(harness: &mut Harness, state: &mut ClientState, id: &str) {
         ServerMessage::SessionReady {
             session_id: id.into(),
             cwd: Some("~/code/mew".into()),
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,

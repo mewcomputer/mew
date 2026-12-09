@@ -6,6 +6,7 @@ fn attach(state: &mut ClientState, id: &str) {
     state.apply_server_message(ServerMessage::SessionReady {
         session_id: id.into(),
         cwd: None,
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,
@@ -512,6 +513,7 @@ async fn session_refreshes_coalesce_until_exact_list_reply_and_follow_up_once() 
     transport.push_server_message(ServerMessage::SessionReady {
         session_id: "a".into(),
         cwd: None,
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,

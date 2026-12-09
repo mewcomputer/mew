@@ -1030,6 +1030,7 @@ mod tests {
             summary: Some("a recap of the work so far".into()),
             client_count: 0,
             cwd: None,
+            scratch: false,
             workspace_path: None,
             last_turn_failed: false,
             archived: false,

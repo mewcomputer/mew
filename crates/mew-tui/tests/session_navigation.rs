@@ -207,6 +207,7 @@ fn connection_state_stays_visible_after_the_toast_and_precedes_turn_status() {
     let events = state.apply_server_message(mew_protocol::ServerMessage::SessionReady {
         session_id: "ready".into(),
         cwd: None,
+        scratch: false,
         model: Some("ready-model".into()),
         provider: Some("fake".into()),
         permission_mode: None,
@@ -289,6 +290,7 @@ fn canonical_completion_waits_for_the_attached_transcript_before_acknowledgement
     let events = state.apply_server_message(mew_protocol::ServerMessage::SessionReady {
         session_id: "done".into(),
         cwd: None,
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,
@@ -333,6 +335,7 @@ fn canonical_failed_alert_keeps_its_failure_detail_and_remains_actionable_after_
     let events = state.apply_server_message(mew_protocol::ServerMessage::SessionReady {
         session_id: "failed".into(),
         cwd: None,
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,

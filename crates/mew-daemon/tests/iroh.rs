@@ -196,6 +196,7 @@ async fn iroh_peer_connects_and_exchanges_protocol() -> Result<()> {
         &mut ws,
         ClientMessage::NewSession {
             cwd: None,
+            scratch: false,
             client_kind: ClientKind::Desktop,
         },
     )
@@ -212,6 +213,7 @@ async fn iroh_peer_connects_and_exchanges_protocol() -> Result<()> {
         &mut ws,
         ClientMessage::NewSession {
             cwd: None,
+            scratch: false,
             client_kind: ClientKind::Unknown,
         },
     )

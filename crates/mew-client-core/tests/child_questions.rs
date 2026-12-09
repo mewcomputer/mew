@@ -7,6 +7,7 @@ fn child_question_replay_retains_identity_and_resolution_preserves_parent_reques
     state.apply_server_message(ServerMessage::SessionReady {
         session_id: "s".into(),
         cwd: None,
+        scratch: false,
         model: None,
         provider: None,
         permission_mode: None,

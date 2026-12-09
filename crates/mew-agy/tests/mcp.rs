@@ -450,7 +450,7 @@ async fn oversized_tool_result_returns_a_recoverable_error() {
     assert_eq!(response.await.unwrap()["result"]["isError"], true);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn pending_tool_outlives_old_fixed_timeout_and_can_be_cancelled() {
     let (server, mut calls, client) = setup().await;
     let sid = initialize(&server, &client).await;
@@ -461,6 +461,7 @@ async fn pending_tool_outlives_old_fixed_timeout_and_can_be_cancelled() {
         client2.post(url).header("mcp-session-id", sid2).json(&json!({"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"echo","arguments":{"text":"wait"}}})).send().await
     });
     let call = calls.recv().await.unwrap();
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(631)).await;
     tokio::task::yield_now().await;
     assert!(

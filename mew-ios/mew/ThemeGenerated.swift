@@ -758,7 +758,7 @@ enum MewThemes {
             mutedForeground: Color(mewHex: 0x93A1A1),
             border: Color(mewHex: 0xDCD5C1),
             primary: Color(mewHex: 0x268BD2),
-            userBubble: Color(mewHex: 0xEEE8D5),
+            userBubble: Color(mewHex: 0xF5EFDC),
             toolBackground: Color(mewHex: 0xEEE8D5),
             toolBorder: Color(mewHex: 0xDCD5C1),
             textAccent: Color(mewHex: 0x268BD2),

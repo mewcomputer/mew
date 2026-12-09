@@ -3044,7 +3044,7 @@ mod tests {
             None,
         );
         parent.set_model_info("parent-model", "parent-provider");
-        let mut runner = SimpleRunner::new(
+        let runner = SimpleRunner::new(
             parent_provider.clone(),
             vec![exit_tool()],
             Arc::new(mew_hooks::NopDispatcher),

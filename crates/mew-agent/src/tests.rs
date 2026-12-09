@@ -1491,22 +1491,40 @@ impl Provider for AgyFixtureProvider {
 fn agy_fixture_provider(directory: &std::path::Path) -> Arc<AgyFixtureProvider> {
     let script = directory.join("agy-fixture.py");
     std::fs::write(&script, r#"import sys,json,urllib.request
-prompt=json.loads(sys.stdin.readline())['message']['content']
-if 'steer now' in prompt:
- print(json.dumps({'event':'step_update','step_update':{'step_type':'agent_response','text_delta':'guidance received'}}),flush=True)
- print(json.dumps({'event':'result','result':{'status':'SUCCESS'}}),flush=True)
- sys.exit()
-with open('.agents/mcp_config.json') as f: url=json.load(f)['mcpServers']['mew']['serverUrl']
-def post(body,sid=None):
- h={'Content-Type':'application/json'}
- if sid: h['mcp-session-id']=sid
- with urllib.request.urlopen(urllib.request.Request(url,data=json.dumps(body).encode(),headers=h)) as r: return r.headers,r.read()
-h,_=post({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}}})
-sid=h['mcp-session-id']
-post({'jsonrpc':'2.0','method':'notifications/initialized'},sid)
-post({'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'blocking','arguments':{'input':'first'}}},sid)
-print(json.dumps({'event':'step_update','step_update':{'step_type':'agent_response','text_delta':'first response'}}),flush=True)
-print(json.dumps({'event':'result','result':{'status':'SUCCESS'}}),flush=True)
+while True:
+ line=sys.stdin.readline()
+ if not line: break
+ msg=json.loads(line)
+ method=msg.get('method')
+ req_id=msg.get('id')
+ if method=='initialize':
+  print(json.dumps({'jsonrpc':'2.0','id':req_id,'result':{'protocolVersion':1}}),flush=True)
+ elif method=='authenticate':
+  print(json.dumps({'jsonrpc':'2.0','id':req_id,'result':{}}),flush=True)
+ elif method=='session/new':
+  print(json.dumps({'jsonrpc':'2.0','id':req_id,'result':{'sessionId':'s-fixture'}}),flush=True)
+ elif method in ('session/set_model','session/close'):
+  if req_id is not None:
+   print(json.dumps({'jsonrpc':'2.0','id':req_id,'result':{}}),flush=True)
+  if method=='session/close':
+   break
+ elif method=='session/prompt':
+  prompt=json.dumps(msg['params']['prompt'])
+  if 'steer now' in prompt:
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s-fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'guidance received'}}}}),flush=True)
+   print(json.dumps({'jsonrpc':'2.0','id':req_id,'result':{'stopReason':'end_turn'}}),flush=True)
+  else:
+   with open('.agents/mcp_config.json') as f: url=json.load(f)['mcpServers']['mew']['serverUrl']
+   def post(body,sid=None):
+    h={'Content-Type':'application/json'}
+    if sid: h['mcp-session-id']=sid
+    with urllib.request.urlopen(urllib.request.Request(url,data=json.dumps(body).encode(),headers=h)) as r: return r.headers,r.read()
+   h,_=post({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}}})
+   sid=h['mcp-session-id']
+   post({'jsonrpc':'2.0','method':'notifications/initialized'},sid)
+   post({'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'blocking','arguments':{'input':'first'}}},sid)
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s-fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'first response'}}}}),flush=True)
+   print(json.dumps({'jsonrpc':'2.0','id':req_id,'result':{'stopReason':'end_turn'}}),flush=True)
 "#).unwrap();
     Arc::new(AgyFixtureProvider(mew_agy::provider::AgyProvider::new(
         mew_agy::provider::Config {

@@ -268,6 +268,7 @@ mod tests {
         transport.push_server_message(ServerMessage::SessionReady {
             session_id: SESSION_ID.into(),
             cwd: Some("/tmp/project".into()),
+            scratch: false,
             model: Some("fake".into()),
             provider: Some("fake".into()),
             permission_mode: Some("standard".into()),
@@ -354,6 +355,7 @@ mod tests {
         engine
             .send(ClientMessage::NewSession {
                 cwd: None,
+                scratch: false,
                 client_kind: ClientKind::Desktop,
             })
             .await
@@ -379,6 +381,7 @@ mod tests {
         transport.push_server_message(ServerMessage::SessionReady {
             session_id: SESSION_ID.into(),
             cwd: Some("/tmp/project".into()),
+            scratch: false,
             model: Some("fake".into()),
             provider: Some("fake".into()),
             permission_mode: Some("standard".into()),
@@ -414,6 +417,7 @@ mod tests {
         transport.push_server_message(ServerMessage::SessionReady {
             session_id: SESSION_ID.into(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,

@@ -23,6 +23,7 @@ fn ready(app: &mut App, state: &mut ClientState, id: &str) {
         ServerMessage::SessionReady {
             session_id: id.into(),
             cwd: Some("/tmp/project".into()),
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
@@ -130,6 +131,7 @@ fn a_new_conversation_without_history_acknowledges_its_first_visible_response() 
         ServerMessage::SessionReady {
             session_id: id.clone(),
             cwd: None,
+            scratch: false,
             model: None,
             provider: None,
             permission_mode: None,
