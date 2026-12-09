@@ -386,6 +386,7 @@ fn parse_models(output: &[u8]) -> io::Result<Vec<mew_protocol::ModelInfo>> {
                             })
                             .collect(),
                         thinking_budget: None,
+                        thinking_always_on: false,
                         context_window: None,
                     });
                     continue;
@@ -400,6 +401,7 @@ fn parse_models(output: &[u8]) -> io::Result<Vec<mew_protocol::ModelInfo>> {
             description: None,
             thinking_variants: Vec::new(),
             thinking_budget: None,
+            thinking_always_on: false,
             context_window: None,
         });
     }

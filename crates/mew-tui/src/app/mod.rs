@@ -151,6 +151,9 @@ pub struct App {
     pub sidebar_max_scroll: u16,
     pub models: Vec<(String, String)>,
     pub thinking_variants: HashMap<String, Vec<String>>,
+    /// Models whose thinking cannot be disabled (keyed by `"provider/model"` or
+    /// bare model id). The picker omits `"Off"` and `/thinking off` is rejected.
+    pub thinking_always_on: HashSet<String>,
     /// Numeric thinking-budget ranges keyed by bare model id, for models
     /// that accept a `thinking_budget` token cap (e.g. qwen3.8-max).
     pub thinking_budget: HashMap<String, mew_protocol::ThinkingBudgetInfo>,
@@ -962,6 +965,7 @@ impl App {
             sidebar_max_scroll: 0,
             models: Vec::new(),
             thinking_variants: HashMap::new(),
+            thinking_always_on: HashSet::new(),
             thinking_budget: HashMap::new(),
             active_thinking_variant: None,
             recent_models: Vec::new(),
@@ -1298,6 +1302,11 @@ impl App {
                                 .collect::<Vec<_>>(),
                         )
                     })
+                    .collect();
+                self.thinking_always_on = models
+                    .iter()
+                    .filter(|m| m.thinking_always_on)
+                    .map(|m| m.id.clone())
                     .collect();
                 self.thinking_budget = models
                     .iter()

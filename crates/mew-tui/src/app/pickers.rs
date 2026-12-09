@@ -549,6 +549,18 @@ impl App {
         self.open_thinking_variant_picker_for(None);
     }
 
+    /// Returns true when the given model (or active model when `None`) cannot
+    /// turn thinking off.
+    pub fn model_thinking_always_on(&self, model: Option<&str>) -> bool {
+        let active_id = format!("{}/{}", self.status.provider, self.status.model);
+        let model_id = model.unwrap_or(&active_id);
+        let bare_model = model_id
+            .split_once('/')
+            .map(|(_, model)| model)
+            .unwrap_or(model_id);
+        self.thinking_always_on.contains(model_id) || self.thinking_always_on.contains(bare_model)
+    }
+
     /// Open the thinking variant picker for a specific model, or the active model.
     pub fn open_thinking_variant_picker_for(&mut self, model: Option<&str>) {
         let active_id = format!("{}/{}", self.status.provider, self.status.model);
@@ -557,12 +569,16 @@ impl App {
             .split_once('/')
             .map(|(_, model)| model)
             .unwrap_or(model_id);
-        let mut items = vec![PickerItem {
-            id: "off".into(),
-            label: "Off".into(),
-            description: "Disable thinking/reasoning".into(),
-            ..Default::default()
-        }];
+        let always_on = self.model_thinking_always_on(model);
+        let mut items = Vec::new();
+        if !always_on {
+            items.push(PickerItem {
+                id: "off".into(),
+                label: "Off".into(),
+                description: "Disable thinking/reasoning".into(),
+                ..Default::default()
+            });
+        }
         // Variant names come from the catalog (populated into
         // `thinking_variants` at startup), keyed by provider and model. This holds the
         // model's actual levels — e.g. codex models expose

@@ -174,7 +174,7 @@ building the system prompt.
 | `has_tool(name)` | True if `name` is in the effective tool list |
 | `has_skill(name)` | True if `name` is an available skill |
 | `has_mcp(name)` | True if `name` is in `mcp_servers` |
-| `is_model_variant(variant)` | True for matching provider or family: `anthropic` (`umans`), `openai` (`opencode-zen`, `opencode-go`, `deepseek`, `z-ai`, `alibaba-token-plan`, `alibaba-token-plan-cn`), `deepseek`, `z-ai`, `umans`, `opencode`, or exact `provider_id` match |
+| `is_model_variant(variant)` | True for matching provider or family: `anthropic` (`umans`, `minimax-coding-plan`, `minimax-cn-coding-plan`), `openai` (`opencode-zen`, `opencode-go`, `deepseek`, `z-ai`, `alibaba-token-plan`, `alibaba-token-plan-cn`), `deepseek`, `z-ai`, `umans`, `minimax`, `opencode`, or exact `provider_id` match |
 | `transclude("mew://path")` | Inline a built-in VFS prompt resource |
 
 Example template:

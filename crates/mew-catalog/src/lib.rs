@@ -268,6 +268,31 @@ impl Catalog {
         Self::builtin_thinking_variants(model_id)
     }
 
+    /// Returns true when the model's thinking cannot be disabled (sending
+    /// `thinking: disabled` or `effort: none` is rejected, and omitting effort
+    /// leaves thinking enabled). UIs omit the "Off" option and the daemon
+    /// rejects explicit disable requests for these models.
+    pub fn thinking_always_on(&self, model_id: &str) -> bool {
+        if let Some(m) = self.models.get(model_id) {
+            if m.thinking_variants
+                .iter()
+                .any(|v| v.name == "off" || v.name == "none")
+            {
+                return false;
+            }
+        }
+        Self::builtin_thinking_always_on(model_id)
+    }
+
+    fn builtin_thinking_always_on(model_id: &str) -> bool {
+        let id = model_id.to_lowercase();
+        Self::is_minimax_effort_model(&id)
+    }
+
+    fn is_minimax_effort_model(id: &str) -> bool {
+        id.contains("minimax") && (id.contains("m4") || id.contains("m3.1") || id.contains("m3-1"))
+    }
+
     /// Returns the numeric thinking-budget range for a model, if it has one.
     ///
     /// If the model has a user-defined budget range (from config), that is
@@ -434,6 +459,22 @@ impl Catalog {
                 name: "thinking".into(),
                 params: serde_json::json!({"thinking": {"type": "enabled"}}),
             }];
+        }
+
+        // MiniMax M4 and M3.1-Flash: always-on adaptive thinking with effort
+        // levels (`low`, `medium`, `high`, `xhigh`, `max`). Disabling thinking
+        // (`thinking: {"type": "disabled"}` or `effort: "none"`) returns HTTP
+        // 400, so there is no `none`/`off` variant. Anthropic-compatible
+        // endpoints take `output_config.effort`; OpenAI-compatible endpoints
+        // derive `reasoning_effort` in `setup::providers::derive_effort_variants`.
+        if Self::is_minimax_effort_model(&id) {
+            return ["low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .map(|effort| ThinkingVariant {
+                    name: (*effort).into(),
+                    params: serde_json::json!({"output_config": {"effort": effort}}),
+                })
+                .collect();
         }
 
         // MiniMax M3: thinking on/off toggle
@@ -2217,6 +2258,44 @@ mod tests {
             variants[1].params["thinking"]["type"].as_str().unwrap(),
             "disabled"
         );
+    }
+
+    #[test]
+    fn test_thinking_variants_minimax_m4_and_m3_1_flash() {
+        let cat = Catalog::empty();
+        for model_id in [
+            "MiniMax-M4",
+            "minimax-m4",
+            "MiniMax-M3.1-Flash",
+            "minimax-m3.1-flash",
+        ] {
+            let variants = cat.thinking_variants(model_id);
+            let names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
+            assert_eq!(
+                names,
+                vec!["low", "medium", "high", "xhigh", "max"],
+                "unexpected variants for {model_id}"
+            );
+            for v in &variants {
+                assert_eq!(
+                    v.params["output_config"]["effort"].as_str(),
+                    Some(v.name.as_str()),
+                    "unexpected params for {model_id} / {}",
+                    v.name
+                );
+                assert!(
+                    v.params.get("thinking").is_none(),
+                    "should not emit thinking block for {model_id}"
+                );
+            }
+            assert!(
+                cat.thinking_always_on(model_id),
+                "{model_id} cannot disable thinking"
+            );
+        }
+        assert!(!cat.thinking_always_on("minimax-m3"));
+        assert!(!cat.thinking_always_on("qwen3.8-max"));
+        assert!(!cat.thinking_always_on("claude-opus-4-7"));
     }
 
     #[test]

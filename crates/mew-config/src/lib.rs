@@ -370,6 +370,29 @@ impl Default for Config {
                 ..Default::default()
             },
         );
+        // MiniMax Token Plan (https://platform.minimax.io/docs/token-plan/intro).
+        // Anthropic-compatible (`/anthropic/v1/messages`); model list and
+        // capabilities come from the models.dev catalog under matching IDs
+        // (`minimax-coding-plan` / `minimax-cn-coding-plan`). Credentials are
+        // separate per region.
+        providers.insert(
+            "minimax-coding-plan".into(),
+            ProviderConfig {
+                shape: "anthropic".into(),
+                base_url: "https://api.minimax.io/anthropic/v1".into(),
+                credential_ref: "minimax-coding-plan".into(),
+                ..Default::default()
+            },
+        );
+        providers.insert(
+            "minimax-cn-coding-plan".into(),
+            ProviderConfig {
+                shape: "anthropic".into(),
+                base_url: "https://api.minimax.cn/anthropic/v1".into(),
+                credential_ref: "minimax-cn-coding-plan".into(),
+                ..Default::default()
+            },
+        );
         Self {
             providers,
             default_model: String::new(),
@@ -1250,6 +1273,8 @@ isolated = false
         assert!(cfg.providers.contains_key("kimi-for-coding"));
         assert!(cfg.providers.contains_key("alibaba-token-plan"));
         assert!(cfg.providers.contains_key("alibaba-token-plan-cn"));
+        assert!(cfg.providers.contains_key("minimax-coding-plan"));
+        assert!(cfg.providers.contains_key("minimax-cn-coding-plan"));
     }
 
     #[test]

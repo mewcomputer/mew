@@ -430,6 +430,9 @@ export interface ModelInfo {
    *  `thinking_budget` token cap (e.g. Qwen3.8-max). Absent when the model
    *  has no configurable budget. */
   thinking_budget?: ThinkingBudgetInfo | null;
+  /** True when thinking is always on for this model and cannot be disabled
+   *  (e.g. MiniMax M4 / M3.1-Flash). UIs omit the "Off" option. */
+  thinking_always_on?: boolean;
   /** Maximum context window in tokens, if known from the catalog. */
   context_window?: number;
 }

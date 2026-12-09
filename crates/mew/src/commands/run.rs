@@ -18,7 +18,9 @@ use mew_session::Writer as SessionWriter;
 use super::run_output::{emit_jsonl, RunMetrics};
 use crate::cli::RunFormat;
 use crate::setup::agent::{build_session_agent, wire_subagents};
-use crate::setup::providers::{build_provider, load_catalog, resolve_model, resolve_reasoning};
+use crate::setup::providers::{
+    build_provider, load_catalog, provider_thinking_always_on, resolve_model, resolve_reasoning,
+};
 
 #[derive(Debug)]
 pub(crate) struct Interrupted(pub(crate) libc::c_int);
@@ -212,6 +214,15 @@ async fn build_and_run(
         }
 
         // Apply reasoning variant from catalog or CLI flag.
+        if variant_flag
+            .as_deref()
+            .is_some_and(|v| matches!(v, "" | "none" | "off"))
+            && cat.is_some_and(|c| provider_thinking_always_on(c, &provider_id, &model_id))
+        {
+            anyhow::bail!(
+                "thinking cannot be turned off for model '{model_id}' (choose a lower effort level instead)"
+            );
+        }
         let reasoning = resolve_reasoning(cat, &provider_id, &model_id, variant_flag.as_deref())
             .map(|(config, _)| config);
         if let Some(r) = reasoning {

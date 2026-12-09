@@ -814,9 +814,15 @@ async fn handle_set_permission_mode<T: CommandTarget>(cx: &mut Ctx<'_, T>, mode:
 /// Handle `SetThinkingVariant` — shared by `Action::SetThinkingVariant` and
 /// `SlashResult::SetThinkingVariant`.
 async fn handle_set_thinking_variant<T: CommandTarget>(cx: &mut Ctx<'_, T>, variant: &str) {
+    let is_off = variant.is_empty() || variant == "off" || variant == "none";
+    if is_off && cx.app.model_thinking_always_on(None) {
+        cx.app
+            .set_alert("thinking cannot be turned off for this model");
+        return;
+    }
     match cx.target.set_thinking(variant).await {
         Ok(()) => {
-            if variant.is_empty() || variant == "off" || variant == "none" {
+            if is_off {
                 cx.app.active_thinking_variant = None;
                 cx.app.set_alert("thinking disabled");
                 // Persist: clear the saved variant.

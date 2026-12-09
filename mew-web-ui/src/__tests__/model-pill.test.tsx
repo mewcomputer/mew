@@ -104,4 +104,29 @@ describe("model picker", () => {
     expect(screen.getByText("Recent")).toBeTruthy();
     expect(JSON.parse(localStorage.getItem("mew.recentModels")!)).toEqual(["test/large"]);
   });
+
+  it("omits the Off step for models whose thinking is always on", async () => {
+    useSessionStore.setState({
+      currentProvider: "minimax-coding-plan",
+      currentModel: "MiniMax-M4",
+      currentThinkingVariant: "high",
+      availableModels: [
+        {
+          id: "minimax-coding-plan/MiniMax-M4",
+          provider: "minimax-coding-plan",
+          model: "MiniMax-M4",
+          thinking_variants: [{ name: "low" }, { name: "high" }, { name: "max" }],
+          thinking_always_on: true,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    setThinkingVariant.mockResolvedValueOnce("low");
+    render(<ModelPill />);
+    await user.click(screen.getByTitle("Switch model"));
+    expect(screen.queryByRole("menuitemradio", { name: "Off" })).toBeNull();
+    expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-checked")).toBe("true");
+    await user.click(screen.getByRole("menuitemradio", { name: "Low" }));
+    expect(setThinkingVariant).toHaveBeenCalledWith("low");
+  });
 });

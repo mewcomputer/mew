@@ -145,9 +145,13 @@ export function ModelPill() {
 
   const displayedThinkingVariant = optimisticVariant !== undefined ? optimisticVariant : currentThinkingVariant;
 
+  const thinkingAlwaysOn = Boolean(current?.thinking_always_on);
   const effortSteps = useMemo(
-    () => [{ name: "", label: "Off" }, ...variants.map((v) => ({ name: v.name, label: capitalize(v.name) }))],
-    [variants],
+    () => [
+      ...(thinkingAlwaysOn ? [] : [{ name: "", label: "Off" }]),
+      ...variants.map((v) => ({ name: v.name, label: capitalize(v.name) })),
+    ],
+    [variants, thinkingAlwaysOn],
   );
   const selectedEffortIdx = Math.max(
     0,

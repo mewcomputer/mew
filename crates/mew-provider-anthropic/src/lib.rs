@@ -933,13 +933,21 @@ fn thinking_mode_active(reasoning: Option<&mew_provider::ReasoningConfig>) -> bo
         return false;
     };
     // Anthropic shape: {"thinking": {"type": "enabled", "budget_tokens": N}}
+    // or adaptive: {"thinking": {"type": "adaptive"}}
     if let Some(t) = cfg.params.get("thinking") {
         if let Some(obj) = t.as_object() {
             if let Some(typ) = obj.get("type").and_then(|v| v.as_str()) {
-                return typ == "enabled";
+                return typ == "enabled" || typ == "adaptive";
             }
         }
         return true;
+    }
+    // Effort-based adaptive thinking (e.g. MiniMax M4 / M3.1-Flash):
+    // {"output_config": {"effort": "low"|"medium"|"high"|"xhigh"|"max"}}
+    if let Some(oc) = cfg.params.get("output_config").and_then(|v| v.as_object()) {
+        if let Some(effort) = oc.get("effort").and_then(|v| v.as_str()) {
+            return !matches!(effort, "none" | "off");
+        }
     }
     false
 }
@@ -1983,5 +1991,21 @@ mod tests {
         let body = adapter.build_request_body(&req).await.unwrap();
         let body_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body_json["tool_choice"], "auto");
+
+        // Effort-based adaptive thinking (MiniMax M4 / M3.1-Flash) forwards
+        // `output_config.effort` and drops `tool_choice: Required`.
+        let mut effort_cfg = mew_provider::ReasoningConfig::default();
+        effort_cfg
+            .params
+            .insert("output_config".into(), json!({"effort": "high"}));
+        let req = tool_choice_request(mew_provider::ToolChoice::Required, Some(effort_cfg));
+        let body = adapter.build_request_body(&req).await.unwrap();
+        let body_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body_json["output_config"]["effort"], "high");
+        assert!(
+            body_json.get("tool_choice").is_none(),
+            "tool_choice must be omitted when output_config.effort thinking is active, got {:?}",
+            body_json.get("tool_choice")
+        );
     }
 }

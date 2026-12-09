@@ -347,6 +347,52 @@ async fn saved_thinking_off_preserves_a_models_explicit_disable_parameters() {
 }
 
 #[tokio::test]
+async fn always_on_thinking_rejects_disable_and_restores_default_on_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let (cfg, cat, _credential) = fixture();
+    let server = build_daemon_server_with_config(
+        Vec::new(),
+        cfg,
+        Some(cat),
+        false,
+        "fixture",
+        None,
+        false,
+        PermissionMode::Standard,
+    )
+    .unwrap();
+    // Saved policy with thinking_variant: None falls back to the default effort
+    // level instead of clearing reasoning or failing session resume.
+    let policy = SessionPolicy {
+        model: Some("MiniMax-M4".into()),
+        thinking_variant: None,
+        persona: None,
+        ..saved()
+    };
+    let (mut agent, _, _) = (server.builder)(params(directory.path(), Some(policy)).await).unwrap();
+    assert_eq!(agent.active_thinking_variant(), Some("high"));
+    assert_eq!(
+        agent.reasoning.as_ref().unwrap().params["output_config"]["effort"],
+        "high"
+    );
+
+    let setter = server.thinking_setter.as_ref().unwrap();
+    for disable in ["", "off", "none"] {
+        assert!(
+            setter(&mut agent, "MiniMax-M4", disable).is_err(),
+            "disabling thinking with {disable:?} must be rejected"
+        );
+    }
+    assert_eq!(agent.active_thinking_variant(), Some("high"));
+    setter(&mut agent, "MiniMax-M4", "low").unwrap();
+    assert_eq!(agent.active_thinking_variant(), Some("low"));
+    assert_eq!(
+        agent.reasoning.as_ref().unwrap().params["output_config"]["effort"],
+        "low"
+    );
+}
+
+#[tokio::test]
 async fn fake_builder_and_manager_restore_policy_and_todos_from_actual_storage() {
     let directory = tempfile::tempdir().unwrap();
     let cfg = mew_config::Config::default();

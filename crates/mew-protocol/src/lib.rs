@@ -688,6 +688,11 @@ pub struct ModelInfo {
     /// model has no configurable budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<ThinkingBudgetInfo>,
+    /// True when thinking is always on for this model and cannot be disabled
+    /// (e.g. MiniMax M4 / M3.1-Flash). UIs omit the "Off" option and the
+    /// daemon rejects disable requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thinking_always_on: bool,
     /// Maximum context window in tokens, if known from the catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<i64>,
@@ -1976,8 +1981,6 @@ mod tests {
         decode_json(&json).unwrap()
     }
 
-    // -- Existing tests (kept verbatim) --------------------------------------
-
     #[test]
     fn test_tagged_enums() {
         // Verify the serde tag produces {"type": "..."} shape.
@@ -2054,8 +2057,6 @@ mod tests {
         }
     }
 
-    // -- ClientMessage: exhaustive variant coverage --------------------------
-
     #[test]
     fn client_message_prompt_with_attachments_roundtrip() {
         let m = ClientMessage::Prompt {
@@ -2097,8 +2098,6 @@ mod tests {
         .unwrap();
         assert!(exited.contains(r#""type":"terminal_exited""#));
     }
-
-    // -- ServerMessage: every variant round-trips ----------------------------
 
     // -- Negative tests: malformed / missing / wrong-type --------------------
 
@@ -2492,6 +2491,7 @@ mod tests {
             description: None,
             thinking_variants: vec![],
             thinking_budget: None,
+            thinking_always_on: false,
             context_window: None,
         };
         let j = encode_json(&m).unwrap();
@@ -2499,8 +2499,32 @@ mod tests {
         assert!(!j.contains(r#""thinking_variants""#));
         // thinking_budget should be skipped when None.
         assert!(!j.contains(r#""thinking_budget""#));
+        // thinking_always_on should be skipped when false.
+        assert!(!j.contains(r#""thinking_always_on""#));
         // context_window should be skipped when None.
         assert!(!j.contains(r#""context_window""#));
+    }
+
+    #[test]
+    fn test_model_info_thinking_always_on_roundtrip() {
+        let m = ModelInfo {
+            id: "minimax-coding-plan/MiniMax-M4".into(),
+            provider: "minimax-coding-plan".into(),
+            model: "MiniMax-M4".into(),
+            display_name: None,
+            description: None,
+            thinking_variants: vec![
+                ThinkingVariantInfo { name: "low".into() },
+                ThinkingVariantInfo { name: "max".into() },
+            ],
+            thinking_budget: None,
+            thinking_always_on: true,
+            context_window: Some(1_000_000),
+        };
+        let j = encode_json(&m).unwrap();
+        assert!(j.contains(r#""thinking_always_on":true"#));
+        let parsed: ModelInfo = serde_json::from_str(&j).unwrap();
+        assert!(parsed.thinking_always_on);
     }
 
     #[test]
@@ -2700,5 +2724,27 @@ mod review_wire_tests {
         assert!(
             matches!(message, ServerMessage::FsChanged { session_id, paths } if session_id.is_empty() && paths == ["old.txt"])
         );
+    }
+
+    #[test]
+    fn legacy_user_message_and_activity_default_optional_flags_to_false() {
+        // Legacy payloads omit optional steered/cancelled booleans and default to false.
+        let legacy_user: ServerMessage =
+            decode_json(r#"{"type":"user_message","text":"hi"}"#).unwrap();
+        assert!(matches!(
+            legacy_user,
+            ServerMessage::UserMessage { steered: false, .. }
+        ));
+        let legacy_activity: ServerMessage = decode_json(
+            r#"{"type":"session_activity_changed","session_id":"s1","activity":"idle"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy_activity,
+            ServerMessage::SessionActivityChanged {
+                cancelled: false,
+                ..
+            }
+        ));
     }
 }

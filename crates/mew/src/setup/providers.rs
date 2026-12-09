@@ -142,6 +142,8 @@ pub(crate) fn resolve_provider(
         "codex",
         "alibaba-token-plan",
         "alibaba-token-plan-cn",
+        "minimax-coding-plan",
+        "minimax-cn-coding-plan",
     ]
     .into_iter()
     .find(|provider| cfg.providers.contains_key(*provider) && provider_available(cfg, provider))
@@ -366,23 +368,36 @@ fn derive_effort_variants(cat: &mut Catalog, cfg: &Config) {
     let builtin_catalog = Catalog::empty();
     let mut updates = Vec::new();
     for (configured, provider) in &cfg.providers {
-        if !matches!(provider.shape.as_str(), "openai" | "responses") {
-            continue;
-        }
         for (catalog_provider, models) in &cat.providers {
             if !catalog_provider_matches(configured, catalog_provider) {
                 continue;
             }
             for model in models.values() {
+                let effective_shape = hardcoded_shape_override(configured, &model.id)
+                    .unwrap_or(provider.shape.as_str());
+                if !matches!(effective_shape, "openai" | "responses") {
+                    continue;
+                }
                 if model.effort_levels.is_empty() {
                     continue;
                 }
                 let known = builtin_catalog.thinking_variants(&model.id);
+                // Only reuse built-in params that speak the OpenAI/Responses wire
+                // shape. Anthropic-shaped built-ins (e.g. MiniMax M4 / M3.1-Flash's
+                // `output_config.effort`) must not leak onto OpenAI-compatible
+                // endpoints — those expect top-level `reasoning_effort`.
+                let compatible_known: Vec<mew_catalog::ThinkingVariant> = known
+                    .into_iter()
+                    .filter(|variant| {
+                        variant.params.get("output_config").is_none()
+                            && variant.params.get("thinking").is_none()
+                    })
+                    .collect();
                 let mut variants: Vec<mew_catalog::ThinkingVariant> = model
                     .effort_levels
                     .iter()
                     .map(|level| {
-                        known
+                        compatible_known
                             .iter()
                             .find(|variant| variant.name.eq_ignore_ascii_case(level))
                             .cloned()
@@ -395,7 +410,7 @@ fn derive_effort_variants(cat: &mut Catalog, cfg: &Config) {
                 // Keep levels mew knows but the provider did not publish (Qwen
                 // has an explicit `off`) so disabling thinking still sends that
                 // family's wire fields.
-                for variant in known {
+                for variant in compatible_known {
                     if !variants
                         .iter()
                         .any(|derived| derived.name.eq_ignore_ascii_case(&variant.name))
@@ -450,6 +465,21 @@ pub(crate) fn provider_thinking_variants(
         return Catalog::empty().thinking_variants(model_id);
     }
     cat.thinking_variants(model_id)
+}
+
+pub(crate) fn provider_thinking_always_on(
+    cat: &Catalog,
+    provider_id: &str,
+    model_id: &str,
+) -> bool {
+    if provider_id == "antigravity" {
+        return false;
+    }
+    let variants = provider_thinking_variants(cat, provider_id, model_id);
+    if variants.is_empty() || variants.iter().any(|v| v.name == "off" || v.name == "none") {
+        return false;
+    }
+    Catalog::empty().thinking_always_on(model_id)
 }
 
 fn provider_thinking_budget(
@@ -2365,5 +2395,96 @@ mod tests {
         assert_eq!(names, vec!["low", "medium", "xhigh", "off"]);
         assert_eq!(variants[0].params["enable_thinking"], true);
         assert_eq!(variants[3].params["enable_thinking"], false);
+    }
+
+    #[test]
+    fn minimax_coding_plan_uses_output_config_effort_and_rejects_off() {
+        let cfg = cfg_with_shape("minimax-coding-plan", "anthropic");
+        let mut cat = Catalog::empty();
+        cat.merge_local(vec![catalog_model(
+            "minimax-coding-plan",
+            "MiniMax-M3.1-Flash",
+            &["low", "medium", "high", "xhigh", "max"],
+        )]);
+
+        derive_effort_variants(&mut cat, &cfg);
+
+        for model_id in ["MiniMax-M3.1-Flash", "MiniMax-M4"] {
+            let variants = provider_thinking_variants(&cat, "minimax-coding-plan", model_id);
+            let names: Vec<&str> = variants.iter().map(|v| v.name.as_str()).collect();
+            assert_eq!(names, vec!["low", "medium", "high", "xhigh", "max"]);
+            let (resolved, name) =
+                resolve_reasoning(Some(&cat), "minimax-coding-plan", model_id, Some("max"))
+                    .expect("max should resolve for MiniMax");
+            assert_eq!(name, "max");
+            assert_eq!(resolved.params["output_config"]["effort"], "max");
+            assert!(
+                resolve_reasoning(Some(&cat), "minimax-coding-plan", model_id, Some("none"))
+                    .is_none(),
+                "MiniMax M4 / M3.1-Flash cannot disable thinking"
+            );
+            assert!(
+                resolve_reasoning(Some(&cat), "minimax-coding-plan", model_id, Some("off"))
+                    .is_none(),
+                "MiniMax M4 / M3.1-Flash cannot disable thinking"
+            );
+            assert!(
+                provider_thinking_always_on(&cat, "minimax-coding-plan", model_id),
+                "{model_id} should report thinking_always_on"
+            );
+        }
+        assert!(!provider_thinking_always_on(
+            &cat,
+            "minimax-coding-plan",
+            "MiniMax-M3"
+        ));
+    }
+
+    #[test]
+    fn derive_effort_variants_uses_protocol_specific_field_for_minimax() {
+        // opencode-go defaults to openai, but overrides minimax-* to anthropic
+        // (wants `output_config.effort`). opencode-zen stays openai (wants
+        // `reasoning_effort`).
+        let mut cfg = Config::default();
+        cfg.providers.clear();
+        cfg.providers.insert(
+            "opencode-go".into(),
+            ProviderConfig {
+                shape: "openai".into(),
+                ..Default::default()
+            },
+        );
+        cfg.providers.insert(
+            "opencode-zen".into(),
+            ProviderConfig {
+                shape: "openai".into(),
+                ..Default::default()
+            },
+        );
+
+        let mut cat = Catalog::empty();
+        cat.merge_local(vec![
+            catalog_model(
+                "opencode-go",
+                "minimax-m4",
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+            catalog_model(
+                "opencode",
+                "minimax-m3.1-flash-free",
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+        ]);
+
+        derive_effort_variants(&mut cat, &cfg);
+
+        let go_variants = provider_thinking_variants(&cat, "opencode-go", "minimax-m4");
+        assert_eq!(go_variants[0].params["output_config"]["effort"], "low");
+        assert!(go_variants[0].params.get("reasoning_effort").is_none());
+
+        let zen_variants =
+            provider_thinking_variants(&cat, "opencode-zen", "minimax-m3.1-flash-free");
+        assert_eq!(zen_variants[0].params["reasoning_effort"], "low");
+        assert!(zen_variants[0].params.get("output_config").is_none());
     }
 }

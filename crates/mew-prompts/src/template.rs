@@ -34,10 +34,11 @@
 //! - `has_skill(name)` — returns true if `name` is an available skill.
 //! - `has_mcp(name)` — returns true if `name` is a connected MCP server.
 //! - `is_model_variant(variant)` — returns true if the active provider matches
-//!   a known variant name. Recognizes: "anthropic" (umans), "openai"
-//!   (opencode-zen, opencode-go, deepseek, z-ai, alibaba-token-plan,
-//!   alibaba-token-plan-cn), "deepseek", "z-ai", "umans",
-//!   "opencode" (any opencode-*). Falls back to exact provider ID match.
+//!   a known variant name. Recognizes: "anthropic" (umans,
+//!   minimax-coding-plan, minimax-cn-coding-plan), "openai" (opencode-zen,
+//!   opencode-go, deepseek, z-ai, alibaba-token-plan, alibaba-token-plan-cn),
+//!   "deepseek", "z-ai", "umans", "minimax" (any minimax-*), "opencode" (any
+//!   opencode-*). Falls back to exact provider ID match.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -311,7 +312,10 @@ pub fn render(body: &str, ctx: &TemplateContext) -> String {
         let v = variant.to_lowercase();
         let p = provider_id.to_lowercase();
         match v.as_str() {
-            "anthropic" => p == "umans",
+            "anthropic" => matches!(
+                p.as_str(),
+                "umans" | "minimax-coding-plan" | "minimax-cn-coding-plan"
+            ),
             "openai" => matches!(
                 p.as_str(),
                 "opencode-zen"
@@ -324,6 +328,7 @@ pub fn render(body: &str, ctx: &TemplateContext) -> String {
             "deepseek" => p == "deepseek",
             "z-ai" => p == "z-ai",
             "umans" => p == "umans",
+            "minimax" => p.starts_with("minimax"),
             "opencode" => p.starts_with("opencode"),
             _ => p == v,
         }
@@ -636,6 +641,44 @@ mod tests {
                 provider_id
             );
             // Exact provider id match still works via the fallback arm.
+            assert_eq!(
+                render(
+                    &format!(
+                        "{{% if is_model_variant(\"{}\") %}}yes{{% endif %}}",
+                        provider_id
+                    ),
+                    &c
+                ),
+                "yes"
+            );
+        }
+    }
+
+    #[test]
+    fn test_render_is_model_variant_anthropic_family_minimax() {
+        for provider_id in ["minimax-coding-plan", "minimax-cn-coding-plan"] {
+            let c = TemplateContext {
+                provider_id: provider_id.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                render("{% if is_model_variant(\"anthropic\") %}yes{% endif %}", &c),
+                "yes",
+                "{} should be recognized as anthropic-shaped",
+                provider_id
+            );
+            assert_eq!(
+                render("{% if is_model_variant(\"minimax\") %}yes{% endif %}", &c),
+                "yes",
+                "{} should match minimax family",
+                provider_id
+            );
+            assert_eq!(
+                render("{% if is_model_variant(\"openai\") %}yes{% endif %}", &c),
+                "",
+                "{} should not be openai",
+                provider_id
+            );
             assert_eq!(
                 render(
                     &format!(

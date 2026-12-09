@@ -2097,6 +2097,7 @@ fn thinking_picker_uses_selected_provider_for_duplicate_model_ids() {
             })
             .collect(),
         thinking_budget: None,
+        thinking_always_on: false,
         context_window: None,
     };
     app.apply_daemon_notification(&mew_protocol::ServerMessage::ModelList {
@@ -2124,6 +2125,42 @@ fn thinking_picker_uses_selected_provider_for_duplicate_model_ids() {
             .collect::<Vec<_>>(),
         vec!["off", "high"]
     );
+}
+
+#[test]
+fn thinking_picker_omits_off_for_thinking_always_on_models() {
+    let mut app = App::new();
+    app.status.provider = "minimax-coding-plan".into();
+    app.status.model = "MiniMax-M4".into();
+    app.apply_daemon_notification(&mew_protocol::ServerMessage::ModelList {
+        models: vec![mew_protocol::ModelInfo {
+            id: "minimax-coding-plan/MiniMax-M4".into(),
+            provider: "minimax-coding-plan".into(),
+            model: "MiniMax-M4".into(),
+            display_name: None,
+            description: None,
+            thinking_variants: ["low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .map(|name| mew_protocol::ThinkingVariantInfo {
+                    name: (*name).into(),
+                })
+                .collect(),
+            thinking_budget: None,
+            thinking_always_on: true,
+            context_window: Some(1_000_000),
+        }],
+    });
+    assert!(app.model_thinking_always_on(None));
+    app.open_thinking_variant_picker();
+    let ids: Vec<&str> = app
+        .picker
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["low", "medium", "high", "xhigh", "max"]);
 }
 
 #[test]
@@ -2373,6 +2410,7 @@ fn test_model_list_populates_picker_state() {
                     mew_protocol::ThinkingVariantInfo { name: "max".into() },
                 ],
                 thinking_budget: None,
+                thinking_always_on: false,
                 context_window: Some(256_000),
             },
             mew_protocol::ModelInfo {
@@ -2383,6 +2421,7 @@ fn test_model_list_populates_picker_state() {
                 description: None,
                 thinking_variants: vec![],
                 thinking_budget: None,
+                thinking_always_on: false,
                 context_window: None,
             },
         ],
@@ -3529,6 +3568,7 @@ fn test_model_list_populates_thinking_budget() {
                 description: None,
                 thinking_variants: vec![],
                 thinking_budget: Some(qwen_budget()),
+                thinking_always_on: false,
                 context_window: None,
             },
             mew_protocol::ModelInfo {
@@ -3539,6 +3579,7 @@ fn test_model_list_populates_thinking_budget() {
                 description: None,
                 thinking_variants: vec![],
                 thinking_budget: None,
+                thinking_always_on: false,
                 context_window: None,
             },
         ],

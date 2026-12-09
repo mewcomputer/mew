@@ -20,9 +20,11 @@ speak. You can use the built-in providers or configure custom endpoints.
 | `kimi-for-coding` | `openai` | `MEW_CRED_KIMI_FOR_CODING` |
 | `alibaba-token-plan` | `openai` | `MEW_CRED_ALIBABA_TOKEN_PLAN` |
 | `alibaba-token-plan-cn` | `openai` | `MEW_CRED_ALIBABA_TOKEN_PLAN_CN` |
+| `minimax-coding-plan` | `anthropic` | `MEW_CRED_MINIMAX_CODING_PLAN` |
+| `minimax-cn-coding-plan` | `anthropic` | `MEW_CRED_MINIMAX_CN_CODING_PLAN` |
 
 OpenCode Zen and Go share `MEW_CRED_OPENCODE_ZEN`. The international and China
-Alibaba Token Plan providers use separate credentials.
+Alibaba Token Plan and MiniMax Token Plan providers use separate credentials.
 
 ## Sign in to Codex
 

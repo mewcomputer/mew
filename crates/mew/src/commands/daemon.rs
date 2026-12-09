@@ -298,10 +298,18 @@ fn build_daemon_server_with_config(
                 params.scratch,
             )?
         };
-        let variant = params
-            .policy
-            .as_ref()
-            .map(|policy| policy.thinking_variant.as_deref().unwrap_or(""));
+        let always_on = cat.as_ref().as_ref().is_some_and(|c| {
+            crate::setup::providers::provider_thinking_always_on(c, &provider_id, &model_id)
+        });
+        let variant = params.policy.as_ref().and_then(|policy| {
+            match policy.thinking_variant.as_deref() {
+                Some(v) => Some(v),
+                // Saved policy with no variant (off) falls back to the model's
+                // default effort level when thinking cannot be disabled.
+                None if always_on => None,
+                None => Some(""),
+            }
+        });
         apply_session_thinking(
             &mut agent,
             cat.as_ref().as_ref(),
@@ -345,6 +353,7 @@ fn build_daemon_server_with_config(
                     description: Some("local test model · standard".into()),
                     thinking_variants: Vec::new(),
                     thinking_budget: None,
+                    thinking_always_on: false,
                     context_window: None,
                 }],
                 None,
@@ -405,6 +414,12 @@ fn build_daemon_server_with_config(
                                 .filter(|v| v.name != "none" && v.name != "off")
                                 .map(|v| mew_protocol::ThinkingVariantInfo { name: v.name })
                                 .collect();
+                            let thinking_always_on =
+                                crate::setup::providers::provider_thinking_always_on(
+                                    cat,
+                                    provider_id,
+                                    &m.id,
+                                );
                             models.push(mew_protocol::ModelInfo {
                                 id: format!("{}/{}", provider_id, m.id),
                                 provider: provider_id.clone(),
@@ -425,6 +440,7 @@ fn build_daemon_server_with_config(
                                         by_effort: b.by_effort,
                                     }
                                 }),
+                                thinking_always_on,
                                 context_window: Some(m.context_window),
                             });
                         }
@@ -554,6 +570,16 @@ fn apply_session_thinking(
     #[cfg(unix)] agy_models: Option<&crate::setup::antigravity::ModelCache>,
 ) -> Result<Option<String>> {
     let off = variant.is_some_and(|name| matches!(name, "" | "none" | "off"));
+    if off
+        && catalog.is_some_and(|cat| {
+            crate::setup::providers::provider_thinking_always_on(cat, &agent.provider_id, model)
+        })
+    {
+        anyhow::bail!(
+            "thinking cannot be turned off for model '{}' (choose a lower effort level instead)",
+            model
+        );
+    }
     #[cfg(unix)]
     let resolved = if agent.provider_id == "antigravity" {
         let mut variants = agy_models

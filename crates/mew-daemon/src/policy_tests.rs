@@ -16,6 +16,7 @@ async fn initial_model_list_returns_other_models_before_delayed_discovery() {
             description: None,
             thinking_variants: Vec::new(),
             thinking_budget: None,
+            thinking_always_on: false,
             context_window: None,
         };
         let current = vec![immediate.clone()];
@@ -31,6 +32,7 @@ async fn initial_model_list_returns_other_models_before_delayed_discovery() {
                     description: None,
                     thinking_variants: Vec::new(),
                     thinking_budget: None,
+                    thinking_always_on: false,
                     context_window: None,
                 },
             ]
@@ -126,6 +128,7 @@ async fn newer_model_list_request_cancels_stale_update() {
                             description: None,
                             thinking_variants: Vec::new(),
                             thinking_budget: None,
+                            thinking_always_on: false,
                             context_window: None,
                         }]
                     })),
@@ -140,6 +143,7 @@ async fn newer_model_list_request_cancels_stale_update() {
                         description: None,
                         thinking_variants: Vec::new(),
                         thinking_budget: None,
+                        thinking_always_on: false,
                         context_window: None,
                     }],
                     None,
