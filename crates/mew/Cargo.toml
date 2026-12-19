@@ -65,7 +65,7 @@ qrcode = { workspace = true, optional = true }
 mew-agy = { path = "../mew-agy" }
 
 [features]
-default = []
+default = ["iroh"]
 iroh = ["dep:iroh", "dep:qrcode", "mew-daemon/iroh"]
 
 [dev-dependencies]
