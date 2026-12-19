@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::{
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd},

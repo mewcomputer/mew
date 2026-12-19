@@ -6416,3 +6416,19 @@ Resolved all remaining compilation errors and test failures blocking `main`:
 
 Verified: `cargo test --locked --all` (isolated temp `MEW_*_DIR`), `just ci` (`@mew/web-client` build, `mew-web-ui` build, `cargo fmt --all -- --check`, `cargo clippy --locked --all -- -D warnings`, `just arch-check`, `just theme-codegen-check`, `cargo test --all`, `@mew/web-client` 64/64, `mew-web-ui` vitest 48 files / 395 tests, `@mew/electron` `test:unit` 36 passed / 1 env-gated skip, `evals/tests` 14/14, `site` build 40 pages), and `site/tests/*.test.mjs` (12/12) all exited 0.
 
+
+
+# 2026-12-10 — Reduce dev/test debuginfo and consolidate integration test binaries
+
+Added `[profile.dev]` (`debug = "line-tables-only"`) and `[profile.dev.package."*"]` (`debug = 0`) in `Cargo.toml` so external dependencies omit DWARF/unpacked `.rcgu.o` debuginfo while workspace crates retain file/line backtraces across `dev` and `test` builds.
+
+Consolidated 45 top-level integration test files into 7 `tests/integration/main.rs` binaries:
+- `mew-agy` (8 modules)
+- `mew-client-core` (3 modules)
+- `mew-daemon` (8 modules, including `#[cfg(feature = "iroh")] mod iroh;`)
+- `mew-hooks-runtime` (2 modules + shared `common`)
+- `mew-protocol` (2 modules)
+- `mew-tui` (19 modules; updated `surfaces.rs` `include_str!` paths and `window_golden.rs` doc comment)
+- `mew` (3 modules)
+
+Verified: consolidated `--test integration` targets (`mew-client-core` 27/27, `mew-hooks-runtime` 4/4, `mew-protocol` 2/2, `mew-tui` 262/262, `mew` 13 passed / 1 ignored, `mew-agy` 89 passed / 5 ignored, `mew-daemon` 60/60), `cargo check --locked -p mew-daemon --features iroh --tests`, `cargo clippy --locked --all -- -D warnings`, `cargo clippy --locked` (`--tests` on all 7 modified crates, `-D warnings`), `cargo fmt --check`, and `arch-check` invariants all passed.

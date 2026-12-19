@@ -1,6 +1,6 @@
 //! Pin the window-scoped navigation separately from global conversation history.
 //! Regenerate after inspecting the rendered frames:
-//! `MEW_UPDATE_GOLDEN=1 cargo test -p mew-tui --test window_golden`
+//! `MEW_UPDATE_GOLDEN=1 cargo test -p mew-tui --test integration window_golden`
 
 use mew_client_core::ClientState;
 use mew_protocol::{AlertKind, ServerMessage, SessionInfo};

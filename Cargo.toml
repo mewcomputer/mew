@@ -182,3 +182,9 @@ qrcode = "0.14"
 
 # UniFFI for generating Swift/Kotlin bindings from mew-mobile-core.
 uniffi = "0.32"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0

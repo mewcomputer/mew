@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use mew_hooks_runtime::PluginSlot;
 
-mod common;
-use common::{make_plugin_dir_with_binary, test_host};
+use crate::common::{self, make_plugin_dir_with_binary, test_host};
 
 /// Wait for a slot to become healthy, polling with a timeout.
 async fn wait_until_healthy(slot: &PluginSlot, timeout: Duration) -> bool {

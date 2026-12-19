@@ -6,8 +6,6 @@
 //! The client connects, does a WebSocket upgrade over the QUIC stream, and
 //! exchanges `ClientMessage` / `ServerMessage` just like the TCP/Unix e2e tests.
 
-#![cfg(feature = "iroh")]
-
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use mew_agy::{
     mcp::{McpServer, Tool},
     process::{IsolationBoundary, LaunchSpec, ManagedProcess},

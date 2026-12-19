@@ -5,8 +5,7 @@
 use mew_hooks::{Dispatcher, PermissionDecision, ToolCall, ToolOutput};
 use mew_hooks_runtime::SubprocessDispatcher;
 
-mod common;
-use common::{make_plugin_dir_with_binary, test_host};
+use crate::common::{make_plugin_dir_with_binary, test_host};
 
 #[tokio::test]
 async fn test_plugin_lifecycle_and_hooks() {

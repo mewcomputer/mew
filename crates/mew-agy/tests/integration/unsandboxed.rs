@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use mew_agy::process::{LaunchSpec, ManagedProcess, ProcessOutcome, UnsandboxedBoundary};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;

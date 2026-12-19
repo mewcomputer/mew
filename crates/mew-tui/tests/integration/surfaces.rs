@@ -141,7 +141,7 @@ fn builtin_user_surfaces_are_distinct_and_readable() {
             .sum()
     }
     let manifest: serde_json::Value =
-        serde_json::from_str(include_str!("../resources/theme_manifest.json")).unwrap();
+        serde_json::from_str(include_str!("../../resources/theme_manifest.json")).unwrap();
     for name in manifest["themes"].as_object().unwrap().keys() {
         let theme = Theme::load(name);
         let user_bg = theme.resolve("chat.user.background");
@@ -317,7 +317,7 @@ fn inline_autocomplete_has_a_distinct_opaque_surface() {
 #[test]
 fn builtin_popovers_are_distinct_from_the_canvas() {
     let manifest: serde_json::Value =
-        serde_json::from_str(include_str!("../resources/theme_manifest.json")).unwrap();
+        serde_json::from_str(include_str!("../../resources/theme_manifest.json")).unwrap();
     for name in manifest["themes"].as_object().unwrap().keys() {
         let theme = Theme::load(name);
         assert_ne!(

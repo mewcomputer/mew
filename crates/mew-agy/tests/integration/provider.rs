@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use futures::StreamExt;
 use mew_agy::{
     process::{IsolationBoundary, LaunchSpec},
