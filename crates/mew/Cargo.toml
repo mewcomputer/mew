@@ -70,6 +70,7 @@ tikv-jemallocator = "0.6"
 [features]
 default = ["iroh"]
 iroh = ["dep:iroh", "dep:qrcode", "mew-daemon/iroh", "mew-client-core/iroh"]
+jemalloc-prof = ["tikv-jemallocator/profiling"]
 
 [dev-dependencies]
 serde_yaml = "0.9"

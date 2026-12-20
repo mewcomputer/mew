@@ -6524,3 +6524,19 @@ Not run in sandbox (requires network / non-sandboxed execution):
 - Added `tikv-jemallocator = "0.6"` under `[target.'cfg(target_os = "linux")'.dependencies]` in `crates/mew/Cargo.toml` and registered `#[global_allocator]` under `#[cfg(target_os = "linux")]` in `crates/mew/src/main.rs` so the Linux `mew` daemon replaces glibc `ptmalloc2` without changing macOS/desktop builds.
 - Resolved and fetched `tikv-jemallocator 0.6.1` / `tikv-jemalloc-sys 0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7` into `Cargo.lock` (`cargo fetch` also deduplicated pre-existing `windows-*`, `syn`, and `getrandom` entries already in the lockfile).
 - Verified `cargo check --locked -p mew --bins` and `cargo fmt -- --check crates/mew/src/main.rs` passed on macOS. Full Linux compile/link of `tikv-jemalloc-sys` still needs to be run on Linux (note: `tikv-jemalloc-sys` requires `cc`/`make` and a C toolchain when building on Linux).
+
+### Include nightly version and git hash in `mew --version` (2026-12-20)
+- Updated `crates/mew/build.rs` to compute `MEW_DISPLAY_VERSION` from optional `MEW_BUILD_VERSION` (falling back to `CARGO_PKG_VERSION`) plus `MEW_GIT_HASH` when available, with `cargo:rerun-if-env-changed=MEW_BUILD_VERSION`.
+- Added `version::display()` in `crates/mew/src/version.rs`, switched `Cli` in `crates/mew/src/cli.rs` to use it, and passed `MEW_BUILD_VERSION="${BASE_VERSION}-pre.${DATE}.${{ github.run_number }}"` in `.github/workflows/nightly.yml`.
+- Verified `cargo test --locked -p mew --bin mew cli_version_matches_build_display_version` (1/1 passed), `MEW_BUILD_VERSION=0.2.0-pre.20261220.42 cargo run --locked -p mew -- --version` (`mew 0.2.0-pre.20261220.42 (21ad851-dirty)`), and `cargo fmt -- --check crates/mew/build.rs crates/mew/src/version.rs crates/mew/src/cli.rs`.
+
+### Docker jemalloc profiling & `mew-catalog` DOM removal (2026-12-20)
+- Added optional `jemalloc-prof = ["tikv-jemallocator/profiling"]` feature to `crates/mew/Cargo.toml` for Linux `jeprof` heap profiling.
+- Profiled a cold Linux daemon (`linux/aarch64` in Docker, `rust:bookworm`) with `--features jemalloc-prof`:
+  - `--fake-provider --remote` (skips `load_catalog`): `VmRSS 38.3 MB`, `RssAnon 12.8 MB`, `RssFile 25.6 MB`.
+  - `--remote` (loads 7.0 MB `models.dev/api.json`): `VmRSS 156.8 MB`, `RssAnon 125.1 MB`, `RssFile 31.7 MB` (+112.3 MB `RssAnon` from `load_catalog` alone).
+- Replaced `mew-catalog`'s double parse (`Payload` + full `serde_json::Value` DOM tree) in `crates/mew-catalog/src/lib.rs` with typed `ModelsDevProvider`/`ModelsDevModel` serde structs so unused fields are skipped without allocation.
+- Re-profiled live `--remote` against the real 7.0 MB `models.dev/api.json` in Docker (no parse errors/warnings):
+  - `VmRSS 81.7–83.7 MB`, `RssAnon 52.4–54.1 MB` (**-71 to -73 MB `RssAnon`**, -57%).
+  - `jeprof --inuse_space` showed 13.4 MB live (remaining ~40 MB is mostly `reqwest`/TLS + jemalloc dirty pages at t=6s before the 10s decay window, plus `Catalog` cloning every `Model` into both `models` and `providers`).
+- Verified `cargo test --locked -p mew-catalog --lib` (54/54 passed) and `cargo clippy --locked -p mew-catalog --lib -- -D warnings`.

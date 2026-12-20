@@ -763,189 +763,165 @@ async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogErr
 ///   - `modalities.input` contains "image" → `vision = true`
 ///   - `cost` → `pricing`
 ///   - `provider` is the top-level key, not a field on the model
-fn parse_models_dev_model(val: &serde_json::Value, provider_id: &str) -> Option<Model> {
-    let id = val
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+#[derive(Deserialize)]
+struct ModelsDevProvider {
+    #[serde(default)]
+    models: HashMap<String, ModelsDevModel>,
+}
 
-    let context_window = val
-        .get("limit")
-        .and_then(|l| l.get("context"))
-        .and_then(|c| c.as_i64())
-        .unwrap_or(0);
+/// Typed models.dev entry so serde skips unused fields without allocating a
+/// `serde_json::Value` DOM tree for the multi-megabyte catalog.
+#[derive(Deserialize)]
+struct ModelsDevModel {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    limit: Option<ModelsDevLimit>,
+    #[serde(default)]
+    tool_call: bool,
+    #[serde(default)]
+    reasoning: bool,
+    #[serde(default)]
+    modalities: Option<ModelsDevModalities>,
+    #[serde(default)]
+    cost: Option<Pricing>,
+    #[serde(default)]
+    reasoning_options: Vec<ModelsDevReasoningOption>,
+}
 
-    let max_output = val
-        .get("limit")
-        .and_then(|l| l.get("output"))
-        .and_then(|o| o.as_i64())
-        .unwrap_or(0);
+#[derive(Deserialize)]
+struct ModelsDevLimit {
+    #[serde(default)]
+    context: i64,
+    #[serde(default)]
+    output: i64,
+}
 
-    let tool_call = val
-        .get("tool_call")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+#[derive(Deserialize)]
+struct ModelsDevModalities {
+    #[serde(default)]
+    input: Vec<String>,
+    #[serde(default)]
+    output: Option<Vec<String>>,
+}
 
-    let reasoning = val
-        .get("reasoning")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+#[derive(Deserialize)]
+struct ModelsDevReasoningOption {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    values: Vec<String>,
+}
 
-    let vision = val
-        .get("modalities")
-        .and_then(|m| m.get("input"))
-        .and_then(|i| i.as_array())
-        .map(|arr| arr.iter().any(|v| v.as_str() == Some("image")))
-        .unwrap_or(false);
+impl ModelsDevModel {
+    fn into_model(self, provider_id: &str) -> Model {
+        let (context_window, max_output) = self
+            .limit
+            .map(|limit| (limit.context, limit.output))
+            .unwrap_or((0, 0));
+        let (vision, text_output) = match self.modalities {
+            Some(modalities) => (
+                modalities.input.iter().any(|item| item == "image"),
+                modalities
+                    .output
+                    .map(|output| output.iter().any(|item| item == "text"))
+                    .unwrap_or(true),
+            ),
+            None => (false, true),
+        };
+        let effort_levels = if self.reasoning {
+            self.reasoning_options
+                .into_iter()
+                .find(|option| option.kind == "effort")
+                .map(|option| option.values)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
-    let text_output = val
-        .get("modalities")
-        .and_then(|m| m.get("output"))
-        .and_then(|o| o.as_array())
-        .map(|arr| arr.iter().any(|v| v.as_str() == Some("text")))
-        .unwrap_or(true);
-
-    let pricing = val
-        .get("cost")
-        .map(|c| Pricing {
-            input: c.get("input").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            output: c.get("output").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            cache_read: c.get("cache_read").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            cache_write: c.get("cache_write").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            reasoning: c.get("reasoning").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        })
-        .unwrap_or_default();
-
-    // The effort levels the provider publishes. The wire field is
-    // adapter-specific (`reasoning_effort` for OpenAI-compatible providers,
-    // `thinking`/`output_config` for others), so they stay raw levels here and
-    // `mew::setup::providers` encodes the ones its adapter can send.
-    let effort_levels = if reasoning {
-        val.get("reasoning_options")
-            .and_then(|options| options.as_array())
-            .and_then(|options| {
-                options
-                    .iter()
-                    .find(|option| option.get("type").and_then(|v| v.as_str()) == Some("effort"))
-            })
-            .and_then(|option| option.get("values"))
-            .and_then(|values| values.as_array())
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|value| value.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    Some(Model {
-        id,
-        provider: provider_id.to_string(),
-        display_name: val.get("name").and_then(|v| v.as_str()).map(str::to_owned),
-        context_window,
-        max_output,
-        tool_call,
-        reasoning,
-        vision,
-        text_output,
-        shape: String::new(),
-        pricing,
-        thinking_variants: Vec::new(),
-        effort_levels,
-        responses_lite: false,
-        prompt_cache_retention_secs: None,
-        multi_agent_version: None,
-        codex_code_mode_only: false,
-        thinking_budget: None,
-    })
+        Model {
+            id: self.id,
+            provider: provider_id.to_string(),
+            display_name: self.name,
+            context_window,
+            max_output,
+            tool_call: self.tool_call,
+            reasoning: self.reasoning,
+            vision,
+            text_output,
+            shape: String::new(),
+            pricing: self.cost.unwrap_or_default(),
+            thinking_variants: Vec::new(),
+            effort_levels,
+            responses_lite: false,
+            prompt_cache_retention_secs: None,
+            multi_agent_version: None,
+            codex_code_mode_only: false,
+            thinking_budget: None,
+        }
+    }
 }
 
 fn parse(data: &[u8]) -> Result<Catalog, CatalogError> {
-    // Try object format first: {"models": [...]}
+    // Array format: [...]
+    if data.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'[') {
+        let models_vec: Vec<Model> = serde_json::from_slice(data)?;
+        let mut models = HashMap::with_capacity(models_vec.len());
+        let mut providers: HashMap<String, HashMap<String, Model>> = HashMap::new();
+        for m in models_vec {
+            let provider_id = m.provider.clone();
+            models.insert(m.id.clone(), m.clone());
+            providers
+                .entry(provider_id)
+                .or_default()
+                .insert(m.id.clone(), m);
+        }
+        debug!(count = models.len(), "parsed catalog (array format)");
+        return Ok(Catalog { models, providers });
+    }
+
+    // models.dev nested format: { "provider_id": { "models": { "model_id": {...} } } }
+    if let Ok(raw_providers) = serde_json::from_slice::<HashMap<String, ModelsDevProvider>>(data) {
+        if raw_providers.is_empty() {
+            return Ok(Catalog::empty());
+        }
+        let mut models = HashMap::new();
+        let mut providers = HashMap::new();
+        for (provider_id, raw_provider) in raw_providers {
+            if raw_provider.models.is_empty() {
+                continue;
+            }
+            let mut provider_map = HashMap::with_capacity(raw_provider.models.len());
+            for (_model_key, raw_model) in raw_provider.models {
+                let model = raw_model.into_model(&provider_id);
+                models.insert(model.id.clone(), model.clone());
+                provider_map.insert(model.id.clone(), model);
+            }
+            providers.insert(provider_id, provider_map);
+        }
+        if !models.is_empty() {
+            debug!(
+                count = models.len(),
+                providers = providers.len(),
+                "parsed catalog (models.dev nested format)"
+            );
+            return Ok(Catalog { models, providers });
+        }
+    }
+
+    // Object format: {"models": [...]}
     #[derive(Deserialize)]
     struct Payload {
         #[serde(default)]
         models: Vec<Model>,
     }
 
-    if let Ok(payload) = serde_json::from_slice::<Payload>(data) {
-        // Only accept the object format if it actually has models.
-        // The models.dev catalog is `{ "provider": { "models": {...} } }`
-        // which deserializes to an empty `models` Vec via `#[serde(default)]`
-        // — we must fall through to the nested parser in that case.
-        if !payload.models.is_empty() {
-            let mut models = HashMap::with_capacity(payload.models.len());
-            let mut providers: HashMap<String, HashMap<String, Model>> = HashMap::new();
-            for m in payload.models {
-                let provider_id = m.provider.clone();
-                models.insert(m.id.clone(), m.clone());
-                providers
-                    .entry(provider_id)
-                    .or_default()
-                    .insert(m.id.clone(), m);
-            }
-            debug!(count = models.len(), "parsed catalog (object format)");
-            return Ok(Catalog { models, providers });
-        }
-    }
-
-    // Try models.dev nested format: { "provider_id": { "models": { "model_id": {...} } } }
-    if let Ok(providers) = serde_json::from_slice::<serde_json::Value>(data) {
-        if let Some(obj) = providers.as_object() {
-            // Only treat it as the nested format if at least one key has a
-            // nested "models" object — this distinguishes it from other shapes.
-            let is_nested = obj.values().any(|v| {
-                v.get("models")
-                    .and_then(|m| m.as_object())
-                    .map(|m| !m.is_empty())
-                    .unwrap_or(false)
-            });
-            if is_nested {
-                let mut models = HashMap::new();
-                let mut providers = HashMap::new();
-                for (provider_id, provider_val) in obj {
-                    if let Some(provider_models) =
-                        provider_val.get("models").and_then(|m| m.as_object())
-                    {
-                        let mut provider_map = HashMap::new();
-                        for (_model_key, model_val) in provider_models {
-                            if let Some(m) = parse_models_dev_model(model_val, provider_id) {
-                                models.insert(m.id.clone(), m.clone());
-                                provider_map.insert(m.id.clone(), m);
-                            }
-                        }
-                        if !provider_map.is_empty() {
-                            providers.insert(provider_id.clone(), provider_map);
-                        }
-                    }
-                }
-                if !models.is_empty() {
-                    debug!(
-                        count = models.len(),
-                        providers = providers.len(),
-                        "parsed catalog (models.dev nested format)"
-                    );
-                    return Ok(Catalog { models, providers });
-                }
-            } else if obj.is_empty() {
-                // Empty object {} — return empty catalog.
-                return Ok(Catalog {
-                    models: HashMap::new(),
-                    providers: HashMap::new(),
-                });
-            }
-        }
-    }
-
-    // Fall back to array format: [...]
-    let models_vec: Vec<Model> = serde_json::from_slice(data)?;
-    let mut models = HashMap::with_capacity(models_vec.len());
+    let payload: Payload = serde_json::from_slice(data)?;
+    let mut models = HashMap::with_capacity(payload.models.len());
     let mut providers: HashMap<String, HashMap<String, Model>> = HashMap::new();
-    for m in models_vec {
+    for m in payload.models {
         let provider_id = m.provider.clone();
         models.insert(m.id.clone(), m.clone());
         providers
@@ -953,7 +929,7 @@ fn parse(data: &[u8]) -> Result<Catalog, CatalogError> {
             .or_default()
             .insert(m.id.clone(), m);
     }
-    debug!(count = models.len(), "parsed catalog (array format)");
+    debug!(count = models.len(), "parsed catalog (object format)");
     Ok(Catalog { models, providers })
 }
 

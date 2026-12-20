@@ -15,7 +15,7 @@ pub enum RunFormat {
 #[derive(Parser)]
 #[command(name = "mew")]
 #[command(about = "A terminal agent harness")]
-#[command(version = env!("CARGO_PKG_VERSION"))]
+#[command(version = crate::version::display())]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -25,6 +25,21 @@ pub struct Cli {
 mod tests {
     use super::{Cli, Commands, RunFormat};
     use clap::Parser;
+
+    #[test]
+    fn cli_version_matches_build_display_version() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let version = cmd.get_version().expect("version should be set");
+        assert_eq!(version, crate::version::display());
+        let rev = crate::version::git_rev();
+        if rev != "unknown" {
+            assert!(
+                version.contains(rev),
+                "expected version {version:?} to include git rev {rev:?}"
+            );
+        }
+    }
 
     #[test]
     fn run_format_defaults_to_text_and_accepts_jsonl() {

@@ -63,7 +63,11 @@ jobs:
           pnpm --filter mew-web-ui build
 
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }} -p mew
+        run: |
+          BASE_VERSION=$(awk '/^\[workspace\.package\]$/ { package=1; next } package && /^version = / { gsub(/"/, "", $3); print $3; exit }' Cargo.toml)
+          DATE=$(date -u +%Y%m%d)
+          MEW_BUILD_VERSION="${BASE_VERSION}-pre.${DATE}.${{ github.run_number }}" \
+            cargo build --locked --release --target ${{ matrix.target }} -p mew
 
       - name: Package binary
         run: |
