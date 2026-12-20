@@ -378,6 +378,7 @@ pub use reasoning_truncator::{
 };
 pub use subagent_registry::SubagentTaskRecord;
 pub use todos::{Todo, TodoList, TodoStatus};
+pub use turn::is_context_cleared_marker;
 
 #[cfg(test)]
 mod tests;

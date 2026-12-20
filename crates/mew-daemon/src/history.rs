@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
-use std::io::SeekFrom;
+use std::io::{self, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
@@ -89,6 +89,20 @@ impl FileVersion {
     }
 }
 
+#[derive(Default)]
+struct ByteCount(usize);
+
+impl Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct HistoryIndex {
     version: Option<FileVersion>,
@@ -101,18 +115,59 @@ impl HistoryIndex {
     pub(crate) async fn load(file: &mut File) -> Result<(Self, Vec<Message>, HashSet<String>)> {
         let metadata = file.metadata().await?;
         let mut index = Self::default();
-        let mut messages = Vec::new();
+        let mut messages: Vec<Message> = Vec::new();
+        let mut retained_base = 0usize;
         let mut accepted_requests = HashSet::new();
         index
             .scan(file, &metadata, |position, mut stored| {
                 if let Some(request_id) = stored.prompt_request_id {
                     accepted_requests.insert(request_id);
                 }
-                if position == messages.len() {
+                if let Some(manifest) = stored
+                    .message
+                    .assistant
+                    .as_mut()
+                    .and_then(|meta| meta.manifest.as_mut())
+                {
+                    mew_agent::manifest::compact_manifest(manifest);
+                }
+                if position < retained_base {
+                    return;
+                }
+                let local_position = position - retained_base;
+                if local_position == messages.len() {
                     messages.push(stored.message);
                 } else {
-                    mew_session::preserve_manifest(&messages[position], &mut stored.message);
-                    messages[position] = stored.message;
+                    mew_session::preserve_manifest(&messages[local_position], &mut stored.message);
+                    messages[local_position] = stored.message;
+                }
+                // Discard messages strictly before the latest clear or compaction
+                // boundary while keeping all disk byte offsets in `index.rows`.
+                if mew_agent::is_context_cleared_marker(&messages[local_position]) {
+                    messages.drain(..=local_position);
+                    retained_base = position + 1;
+                } else if let Some(tail_start_id) =
+                    messages[local_position]
+                        .parts
+                        .iter()
+                        .find_map(|part| match part {
+                            mew_message::Part::Compaction(compaction) => {
+                                Some(compaction.tail_start_id)
+                            }
+                            _ => None,
+                        })
+                {
+                    let keep_local = tail_start_id
+                        .and_then(|id| {
+                            messages[..local_position]
+                                .iter()
+                                .position(|message| message.id == id)
+                        })
+                        .unwrap_or(local_position);
+                    if keep_local > 0 {
+                        messages.drain(..keep_local);
+                        retained_base += keep_local;
+                    }
                 }
             })
             .await?;
@@ -304,7 +359,11 @@ impl HistorySnapshot {
                     None => Some(&self.pending[position - self.index.rows.len()]),
                 };
                 let len = match revision {
-                    Some(message) => serde_json::to_vec(message)?.len(),
+                    Some(message) => {
+                        let mut counter = ByteCount::default();
+                        serde_json::to_writer(&mut counter, message)?;
+                        counter.0
+                    }
                     None => row.expect("missing disk row").len,
                 };
                 // The byte cap is the only thing that can still cut a turn, and
@@ -362,5 +421,127 @@ impl HistorySnapshot {
             messages.push(message);
         }
         Ok((messages, (start > 0).then_some(start)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mew_message::{CompactionPart, Part, PartBase, Role, TextPart, Time};
+
+    fn text_message(session_id: mew_message::SessionId, role: Role, text: &str) -> Message {
+        let id = MessageId::new();
+        Message {
+            id,
+            session_id,
+            role,
+            parts: vec![Part::Text(TextPart {
+                base: PartBase {
+                    id: mew_message::PartId::new(),
+                    message_id: id,
+                    session_id,
+                },
+                text: text.into(),
+                synthetic: false,
+            })],
+            time: Time {
+                created: 1,
+                completed: Some(2),
+            },
+            assistant: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn load_trims_pre_compaction_messages_and_compacts_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let session_id = mew_message::SessionId::new();
+        let old = text_message(session_id, Role::User, "old");
+        let kept = text_message(session_id, Role::User, "kept");
+        let marker_id = MessageId::new();
+        let marker = Message {
+            id: marker_id,
+            session_id,
+            role: Role::User,
+            parts: vec![Part::Compaction(CompactionPart {
+                base: PartBase {
+                    id: mew_message::PartId::new(),
+                    message_id: marker_id,
+                    session_id,
+                },
+                auto: true,
+                overflow: false,
+                removed_count: Some(1),
+                summary: Some("summary".into()),
+                tail_start_id: Some(kept.id),
+                preserved_context: vec![],
+            })],
+            time: Time {
+                created: 3,
+                completed: None,
+            },
+            assistant: None,
+        };
+        let mut after = text_message(session_id, Role::Assistant, "after");
+        after.assistant = Some(mew_message::AssistantMeta {
+            model_id: "m".into(),
+            manifest: Some(mew_message::TurnManifest {
+                model: "m".into(),
+                context_window: 1000,
+                input_tokens: Some(10),
+                output_tokens: Some(2),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+                segments: vec![mew_message::Segment {
+                    label: "history (3 messages)".into(),
+                    kind: mew_message::SegmentKind::Message,
+                    source_id: None,
+                    tokens: 10,
+                    tokens_scaled: 10,
+                    children: vec![mew_message::Segment {
+                        label: "old".into(),
+                        kind: mew_message::SegmentKind::Message,
+                        source_id: Some(old.id),
+                        tokens: 5,
+                        tokens_scaled: 5,
+                        children: vec![],
+                    }],
+                }],
+            }),
+            ..Default::default()
+        });
+        let mut content = String::new();
+        for msg in [&old, &kept, &marker, &after] {
+            content.push_str(&serde_json::to_string(msg).unwrap());
+            content.push('\n');
+        }
+        std::fs::write(&path, content).unwrap();
+
+        let mut file = File::open(&path).await.unwrap();
+        let (index, messages, _) = HistoryIndex::load(&mut file).await.unwrap();
+        assert_eq!(index.rows.len(), 4);
+        assert_eq!(
+            messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![kept.id, marker.id, after.id]
+        );
+        let manifest = messages[2]
+            .assistant
+            .as_ref()
+            .unwrap()
+            .manifest
+            .as_ref()
+            .unwrap();
+        assert!(manifest.segments[0].children.is_empty());
+    }
+
+    #[test]
+    fn byte_count_matches_serialized_len() {
+        let session_id = mew_message::SessionId::new();
+        let msg = text_message(session_id, Role::User, "hello world");
+        let mut counter = ByteCount::default();
+        serde_json::to_writer(&mut counter, &msg).unwrap();
+        assert_eq!(counter.0, serde_json::to_vec(&msg).unwrap().len());
     }
 }

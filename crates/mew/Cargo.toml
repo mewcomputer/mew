@@ -64,6 +64,9 @@ qrcode = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 mew-agy = { path = "../mew-agy" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator = "0.6"
+
 [features]
 default = ["iroh"]
 iroh = ["dep:iroh", "dep:qrcode", "mew-daemon/iroh", "mew-client-core/iroh"]

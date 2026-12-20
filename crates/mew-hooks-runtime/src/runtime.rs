@@ -332,6 +332,13 @@ impl SubprocessDispatcher {
         }
     }
 
+    /// True if any healthy plugin wants `hook` for the given `subject`.
+    fn has_eligible_slot(&self, hook: mew_hooks::HookId, subject: Option<&str>) -> bool {
+        self.slots.iter().any(|slot| {
+            slot.is_healthy() && self.should_fire(slot.name(), hook.as_config(), subject)
+        })
+    }
+
     /// Fire-and-forget notification to plugins that should receive `hook`.
     /// `subject` is the tool name for tool hooks, or `None` for non-tool hooks.
     async fn notify_all_filtered(
@@ -548,6 +555,9 @@ impl Dispatcher for SubprocessDispatcher {
     }
 
     async fn on_turn_end(&self, messages: &[Message]) {
+        if !self.has_eligible_slot(mew_hooks::HookId::TurnEnd, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
@@ -557,6 +567,9 @@ impl Dispatcher for SubprocessDispatcher {
     }
 
     async fn on_pre_model_turn(&self, messages: &[Message], system: &str) {
+        if !self.has_eligible_slot(mew_hooks::HookId::PreModelTurn, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
@@ -572,6 +585,9 @@ impl Dispatcher for SubprocessDispatcher {
     }
 
     async fn on_pre_compaction(&self, messages: &[Message]) {
+        if !self.has_eligible_slot(mew_hooks::HookId::PreCompaction, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
@@ -581,6 +597,9 @@ impl Dispatcher for SubprocessDispatcher {
     }
 
     async fn on_post_compaction(&self, messages: &[Message]) {
+        if !self.has_eligible_slot(mew_hooks::HookId::PostCompaction, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),

@@ -2001,12 +2001,15 @@ pub(crate) fn repair_orphaned_tool_calls(
 /// marker's `tail_start_id` identifies the first surviving message, so resume
 /// can keep the complete JSONL log while presenting the same compacted prefix
 /// that was used before shutdown.
+/// True if `message` is a persisted context-reset marker.
+pub fn is_context_cleared_marker(message: &Message) -> bool {
+    message.role == Role::User
+        && matches!(message.parts.as_slice(), [Part::Text(text)]
+            if text.synthetic && text.text == CONTEXT_CLEARED_TEXT)
+}
+
 pub(crate) fn context_from_history(mut history: Vec<Message>) -> Vec<Message> {
-    if let Some(cleared) = history.iter().rposition(|message| {
-        message.role == Role::User
-            && matches!(message.parts.as_slice(), [Part::Text(text)]
-                if text.synthetic && text.text == CONTEXT_CLEARED_TEXT)
-    }) {
+    if let Some(cleared) = history.iter().rposition(is_context_cleared_marker) {
         history.drain(..=cleared);
     }
     let Some((marker_index, tail_start_id)) =

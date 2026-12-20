@@ -6508,3 +6508,19 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - `cargo test --locked -p mew-daemon --lib history` (10 passed; 1 failed from loopback `connect` EPERM inside the sandbox)
   - `cargo clippy --locked -p mew-session -p mew-agent -p mew-daemon --lib -- -D warnings` (passed)
   - Note: `cargo clippy --all-targets` fails on two pre-existing `cloned_ref_to_slice_refs` lints in untouched `crates/mew-session/tests/roundtrip.rs`.
+
+### Additional daemon memory reductions (2026-12-20)
+- Added `has_eligible_slot` guards in `crates/mew-hooks-runtime/src/runtime.rs` and `crates/mew-ext-broker/src/broker.rs` before serializing `messages` in `on_turn_end`, `on_pre_model_turn`, `on_pre_compaction`, and `on_post_compaction`, avoiding full-history JSON allocations when no healthy plugin/extension subscribes.
+- Exported `mew_agent::is_context_cleared_marker` and `mew_agent::manifest::compact_manifest`. Updated `HistoryIndex::load` in `crates/mew-daemon/src/history.rs` to compact manifests and discard messages strictly before the latest clear or compaction boundary while retaining all disk byte offsets in `index.rows`.
+- Replaced `serde_json::to_vec(message)?.len()` in `HistorySnapshot::page_with_manifests` with a zero-allocation `ByteCount` writer.
+- Added unit tests `load_trims_pre_compaction_messages_and_compacts_manifests` and `byte_count_matches_serialized_len` in `crates/mew-daemon/src/history.rs`.
+- Verified (sandboxed with `RUSTC_WRAPPER=""`):
+  - `cargo test --locked -p mew-ext-broker --lib` (72/72 passed)
+  - `cargo test --locked -p mew-hooks-runtime --lib` (0 unit tests; compiled cleanly)
+  - `cargo test --locked -p mew-daemon --lib history` (12 passed; 1 failed from loopback `connect` EPERM inside the sandbox)
+  - `cargo clippy --locked -p mew-hooks-runtime -p mew-ext-broker -p mew-agent -p mew-daemon --lib -- -D warnings` (passed)
+
+### Linux jemalloc allocator (2026-12-20)
+- Added `tikv-jemallocator = "0.6"` under `[target.'cfg(target_os = "linux")'.dependencies]` in `crates/mew/Cargo.toml` and registered `#[global_allocator]` under `#[cfg(target_os = "linux")]` in `crates/mew/src/main.rs` so the Linux `mew` daemon replaces glibc `ptmalloc2` without changing macOS/desktop builds.
+- Resolved and fetched `tikv-jemallocator 0.6.1` / `tikv-jemalloc-sys 0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7` into `Cargo.lock` (`cargo fetch` also deduplicated pre-existing `windows-*`, `syn`, and `getrandom` entries already in the lockfile).
+- Verified `cargo check --locked -p mew --bins` and `cargo fmt -- --check crates/mew/src/main.rs` passed on macOS. Full Linux compile/link of `tikv-jemalloc-sys` still needs to be run on Linux (note: `tikv-jemalloc-sys` requires `cc`/`make` and a C toolchain when building on Linux).

@@ -107,7 +107,7 @@ fn classify_prefix(text: &str, model_id: &str) -> Vec<Segment> {
 /// The top-level `history (N messages)` segment keeps its `tokens` and
 /// `tokens_scaled` totals so the inspector summary and stacked bar stay intact
 /// while persisted transcripts remain O(1) per turn instead of O(n²).
-pub(crate) fn compact_manifest(manifest: &mut TurnManifest) {
+pub fn compact_manifest(manifest: &mut TurnManifest) {
     for segment in &mut manifest.segments {
         if segment.kind == SegmentKind::Message {
             segment.children.clear();

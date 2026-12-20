@@ -337,6 +337,11 @@ impl ExtensionBroker {
         }
     }
 
+    /// True if any healthy extension is enabled and capable for `hook`.
+    fn has_eligible_slot(&self, hook: HookId, subject: Option<&str>) -> bool {
+        (0..self.slots.len()).any(|idx| self.check_capability(idx, hook, subject))
+    }
+
     /// Fire-and-forget notification to all eligible extensions.
     /// Extensions are notified concurrently (join_all) so a single
     /// slow/dead extension can't stall the turn loop.
@@ -538,6 +543,9 @@ impl Dispatcher for ExtensionBroker {
     }
 
     async fn on_turn_end(&self, messages: &[Message]) {
+        if !self.has_eligible_slot(HookId::TurnEnd, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
@@ -547,6 +555,9 @@ impl Dispatcher for ExtensionBroker {
     }
 
     async fn on_pre_model_turn(&self, messages: &[Message], system: &str) {
+        if !self.has_eligible_slot(HookId::PreModelTurn, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
@@ -562,6 +573,9 @@ impl Dispatcher for ExtensionBroker {
     }
 
     async fn on_pre_compaction(&self, messages: &[Message]) {
+        if !self.has_eligible_slot(HookId::PreCompaction, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
@@ -571,6 +585,9 @@ impl Dispatcher for ExtensionBroker {
     }
 
     async fn on_post_compaction(&self, messages: &[Message]) {
+        if !self.has_eligible_slot(HookId::PostCompaction, None) {
+            return;
+        }
         let json = serde_json::to_string(messages).unwrap_or_default();
         let params = serde_json::json!({
             "messages": Value::String(json),
