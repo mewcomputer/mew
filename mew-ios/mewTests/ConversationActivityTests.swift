@@ -7,14 +7,14 @@ final class ConversationActivityTests: XCTestCase {
         MessagePart(id: id, kind: .toolCall, text: nil, toolName: name, toolState: state,
             toolInput: input, toolOutput: "done", toolError: state == "error" ? "failed" : nil,
             toolCallId: id, toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-            fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+            fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
     }
 
     private func text(_ id: String, _ value: String, kind: PartKind = .text) -> MessagePart {
         MessagePart(id: id, kind: kind, text: value, toolName: nil, toolState: nil,
             toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
             toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-            fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+            fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
     }
 
     private func message(_ id: String, _ parts: [MessagePart], role: String = "assistant", steered: Bool = false, cancelled: Bool = false) -> ChatMessage {
@@ -155,7 +155,9 @@ final class ConversationActivityTests: XCTestCase {
             toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
             toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: 6,
             fileName: nil, fileMime: nil,
-            artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil
+            fileUrl: nil,
+            artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil,
+            nestedCalls: []
         )
         let items = ConversationItem.grouped(messages: [
             message("u-1", [text("u1", "hi")], role: "user", steered: true),

@@ -79,6 +79,18 @@ pub enum CoreEvent {
         error: String,
     },
 
+    /// Binary workspace file payload (response to read_file_bytes).
+    FileBytesLoaded {
+        daemon: String,
+        request_id: String,
+        session_id: String,
+        path: String,
+        mime: String,
+        data_base64: String,
+        size: u64,
+        error: Option<String>,
+    },
+
     /// A staged artifact file finished loading from the daemon.
     ArtifactFileLoaded {
         daemon: String,
@@ -361,6 +373,104 @@ pub enum CoreEvent {
         session_id: String,
         items: Vec<MobileQueuedMessage>,
     },
+
+    /// Full list of session groups for a daemon (from `GroupList` or `GroupsChanged`).
+    GroupsUpdated {
+        daemon: String,
+        groups: Vec<GroupInfo>,
+    },
+
+    /// Session archive/pin/group metadata changed.
+    SessionMetaChanged {
+        daemon: String,
+        session_id: String,
+        archived: bool,
+        pinned: bool,
+        group_id: Option<String>,
+    },
+
+    /// A Python cell started a nested tool call.
+    NestedToolStarted {
+        daemon: String,
+        session_id: String,
+        parent_call_id: String,
+        call_id: String,
+        tool_name: String,
+        input: String,
+    },
+
+    /// A Python cell finished a nested tool call.
+    NestedToolEnded {
+        daemon: String,
+        session_id: String,
+        parent_call_id: String,
+        call_id: String,
+        success: bool,
+        error: Option<String>,
+        output_bytes: Option<u64>,
+    },
+
+    /// Flagged files changed for a session.
+    FlaggedFilesUpdated {
+        daemon: String,
+        session_id: String,
+        files: Vec<FlaggedFileInfo>,
+    },
+
+    /// Native PTY terminal opened for this daemon connection.
+    TerminalOpened {
+        daemon: String,
+        terminal_id: String,
+    },
+
+    /// Raw UTF-8/ANSI bytes emitted by a terminal shell.
+    TerminalOutput {
+        daemon: String,
+        terminal_id: String,
+        bytes: Vec<u8>,
+    },
+
+    /// Terminal shell exited.
+    TerminalExited {
+        daemon: String,
+        terminal_id: String,
+        status: String,
+    },
+
+    /// Terminal operation error.
+    TerminalError {
+        daemon: String,
+        terminal_id: Option<String>,
+        message: String,
+    },
+}
+
+/// A session organization group on the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GroupInfo {
+    pub id: String,
+    pub name: String,
+    pub color: Option<String>,
+    pub order: u32,
+}
+
+/// A file flagged by the agent for review.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FlaggedFileInfo {
+    pub path: String,
+    pub reason: Option<String>,
+}
+
+/// A nested tool call executed inside a Python tool cell.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NestedToolCallInfo {
+    pub parent_call_id: String,
+    pub call_id: String,
+    pub tool_name: String,
+    pub input: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub output_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

@@ -471,6 +471,22 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
+    typealias FfiType = UInt16
+    typealias SwiftType = UInt16
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt16 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
     typealias FfiType = UInt32
     typealias SwiftType = UInt32
@@ -850,6 +866,11 @@ public protocol MobileCoreProtocol: AnyObject, Sendable {
     func archiveSession(id: DaemonId, sessionId: String, archived: Bool) 
     
     /**
+     * Assign or remove a session from a group.
+     */
+    func assignSessionGroup(id: DaemonId, sessionId: String, groupId: String?, position: UInt32?) 
+    
+    /**
      * Attach to a session on a daemon.
      */
     func attach(id: DaemonId, sessionId: String) 
@@ -868,6 +889,16 @@ public protocol MobileCoreProtocol: AnyObject, Sendable {
      * Connect to a daemon. Connection progress is reported via events.
      */
     func connect(id: DaemonId) 
+    
+    /**
+     * Create a session organization group on the daemon.
+     */
+    func createGroup(id: DaemonId, name: String, color: String?) 
+    
+    /**
+     * Delete a session organization group (sessions become ungrouped).
+     */
+    func deleteGroup(id: DaemonId, groupId: String) 
     
     /**
      * Delete a session from disk.
@@ -971,6 +1002,12 @@ public protocol MobileCoreProtocol: AnyObject, Sendable {
     func readDaemonSettings(id: DaemonId, requestId: String)  -> Bool
     
     /**
+     * Read a workspace file (image, video, zip, etc.) as base64 bytes.
+     * Response arrives as `CoreEvent::FileBytesLoaded`.
+     */
+    func readFileBytes(id: DaemonId, sessionId: String, path: String, requestId: String)  -> Bool
+    
+    /**
      * Read a bounded file preview in a session's workspace. Results arrive as
      * `CoreEvent::FilePreviewLoaded` or `CoreEvent::FilePreviewFailed`.
      */
@@ -981,6 +1018,11 @@ public protocol MobileCoreProtocol: AnyObject, Sendable {
      * Returns false when the attachment cannot accept the request.
      */
     func readSessionDiff(id: DaemonId, sessionId: String, requestId: String)  -> Bool
+    
+    /**
+     * Ask the daemon to regenerate a session's title.
+     */
+    func regenerateTitle(id: DaemonId, sessionId: String) 
     
     /**
      * Remove a daemon from the registry and disconnect.
@@ -1080,6 +1122,36 @@ public protocol MobileCoreProtocol: AnyObject, Sendable {
      * Confirmation arrives as `PersonaSwitched` event.
      */
     func switchPersona(id: DaemonId, name: String) 
+    
+    /**
+     * Close an active PTY terminal shell.
+     */
+    func terminalClose(id: DaemonId, terminalId: String)  -> Bool
+    
+    /**
+     * Write raw bytes to an active PTY terminal's stdin.
+     */
+    func terminalInput(id: DaemonId, terminalId: String, bytes: Data)  -> Bool
+    
+    /**
+     * Open a native PTY terminal shell on the daemon.
+     */
+    func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16)  -> Bool
+    
+    /**
+     * Resize an active PTY terminal grid.
+     */
+    func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16)  -> Bool
+    
+    /**
+     * Remove a flagged file from the session's review list.
+     */
+    func unflagFile(id: DaemonId, sessionId: String, path: String) 
+    
+    /**
+     * Rename, recolor, or reorder a session organization group.
+     */
+    func updateGroup(id: DaemonId, groupId: String, name: String?, color: String?, order: UInt32?) 
     
     func readJobOutput(id: DaemonId, sessionId: String, jobId: String, requestId: String, offset: UInt64)  -> Bool
     
@@ -1209,6 +1281,21 @@ open func archiveSession(id: DaemonId, sessionId: String, archived: Bool)  {try!
 }
     
     /**
+     * Assign or remove a session from a group.
+     */
+open func assignSessionGroup(id: DaemonId, sessionId: String, groupId: String?, position: UInt32?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_assign_session_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(sessionId),
+        FfiConverterOptionString.lower(groupId),
+        FfiConverterOptionUInt32.lower(position),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Attach to a session on a daemon.
      */
 open func attach(id: DaemonId, sessionId: String)  {try! rustCall() {
@@ -1254,6 +1341,33 @@ open func connect(id: DaemonId)  {try! rustCall() {
     uniffi_mew_mobile_core_fn_method_mobilecore_connect(
             self.uniffiCloneHandle(),
         FfiConverterTypeDaemonId_lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Create a session organization group on the daemon.
+     */
+open func createGroup(id: DaemonId, name: String, color: String?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_create_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(name),
+        FfiConverterOptionString.lower(color),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Delete a session organization group (sessions become ungrouped).
+     */
+open func deleteGroup(id: DaemonId, groupId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_delete_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(groupId),uniffiCallStatus
     )
 }
 }
@@ -1518,6 +1632,23 @@ open func readDaemonSettings(id: DaemonId, requestId: String) -> Bool  {
 }
     
     /**
+     * Read a workspace file (image, video, zip, etc.) as base64 bytes.
+     * Response arrives as `CoreEvent::FileBytesLoaded`.
+     */
+open func readFileBytes(id: DaemonId, sessionId: String, path: String, requestId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_read_file_bytes(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(sessionId),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(requestId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Read a bounded file preview in a session's workspace. Results arrive as
      * `CoreEvent::FilePreviewLoaded` or `CoreEvent::FilePreviewFailed`.
      */
@@ -1547,6 +1678,19 @@ open func readSessionDiff(id: DaemonId, sessionId: String, requestId: String) ->
         FfiConverterString.lower(requestId),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Ask the daemon to regenerate a session's title.
+     */
+open func regenerateTitle(id: DaemonId, sessionId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_regenerate_title(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(sessionId),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -1827,6 +1971,96 @@ open func switchPersona(id: DaemonId, name: String)  {try! rustCall() {
             self.uniffiCloneHandle(),
         FfiConverterTypeDaemonId_lower(id),
         FfiConverterString.lower(name),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Close an active PTY terminal shell.
+     */
+open func terminalClose(id: DaemonId, terminalId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_close(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(terminalId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Write raw bytes to an active PTY terminal's stdin.
+     */
+open func terminalInput(id: DaemonId, terminalId: String, bytes: Data) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_input(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(terminalId),
+        FfiConverterData.lower(bytes),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Open a native PTY terminal shell on the daemon.
+     */
+open func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_open(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterUInt16.lower(rows),
+        FfiConverterUInt16.lower(cols),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resize an active PTY terminal grid.
+     */
+open func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_resize(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(terminalId),
+        FfiConverterUInt16.lower(rows),
+        FfiConverterUInt16.lower(cols),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Remove a flagged file from the session's review list.
+     */
+open func unflagFile(id: DaemonId, sessionId: String, path: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_unflag_file(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(sessionId),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Rename, recolor, or reorder a session organization group.
+     */
+open func updateGroup(id: DaemonId, groupId: String, name: String?, color: String?, order: UInt32?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_update_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(groupId),
+        FfiConverterOptionString.lower(name),
+        FfiConverterOptionString.lower(color),
+        FfiConverterOptionUInt32.lower(order),uniffiCallStatus
     )
 }
 }
@@ -2347,10 +2581,12 @@ public struct DaemonSnapshot: Equatable, Hashable {
     public var currentPersona: String?
     public var availablePersonas: [PersonaInfo]
     public var automationSettings: AutomationSettings?
+    public var groups: [GroupInfo]
+    public var flaggedFiles: [FlaggedFileInfo]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sessions: [SessionInfo], attachedSession: String?, pendingPermissions: [PendingPermission], pendingAskUser: [PendingAskUser], models: [ModelInfo], daemonVersion: String?, permissionMode: String?, currentModel: String?, currentProvider: String?, thinkingVariant: String?, currentPersona: String?, availablePersonas: [PersonaInfo], automationSettings: AutomationSettings?) {
+    public init(sessions: [SessionInfo], attachedSession: String?, pendingPermissions: [PendingPermission], pendingAskUser: [PendingAskUser], models: [ModelInfo], daemonVersion: String?, permissionMode: String?, currentModel: String?, currentProvider: String?, thinkingVariant: String?, currentPersona: String?, availablePersonas: [PersonaInfo], automationSettings: AutomationSettings?, groups: [GroupInfo], flaggedFiles: [FlaggedFileInfo]) {
         self.sessions = sessions
         self.attachedSession = attachedSession
         self.pendingPermissions = pendingPermissions
@@ -2364,6 +2600,8 @@ public struct DaemonSnapshot: Equatable, Hashable {
         self.currentPersona = currentPersona
         self.availablePersonas = availablePersonas
         self.automationSettings = automationSettings
+        self.groups = groups
+        self.flaggedFiles = flaggedFiles
     }
 
     
@@ -2394,7 +2632,9 @@ public struct FfiConverterTypeDaemonSnapshot: FfiConverterRustBuffer {
                 thinkingVariant: FfiConverterOptionString.read(from: &buf), 
                 currentPersona: FfiConverterOptionString.read(from: &buf), 
                 availablePersonas: FfiConverterSequenceTypePersonaInfo.read(from: &buf), 
-                automationSettings: FfiConverterOptionTypeAutomationSettings.read(from: &buf)
+                automationSettings: FfiConverterOptionTypeAutomationSettings.read(from: &buf), 
+                groups: FfiConverterSequenceTypeGroupInfo.read(from: &buf), 
+                flaggedFiles: FfiConverterSequenceTypeFlaggedFileInfo.read(from: &buf)
         )
     }
 
@@ -2412,6 +2652,8 @@ public struct FfiConverterTypeDaemonSnapshot: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.currentPersona, into: &buf)
         FfiConverterSequenceTypePersonaInfo.write(value.availablePersonas, into: &buf)
         FfiConverterOptionTypeAutomationSettings.write(value.automationSettings, into: &buf)
+        FfiConverterSequenceTypeGroupInfo.write(value.groups, into: &buf)
+        FfiConverterSequenceTypeFlaggedFileInfo.write(value.flaggedFiles, into: &buf)
     }
 }
 
@@ -2563,6 +2805,128 @@ public func FfiConverterTypeDirEntry_lower(_ value: DirEntry) -> RustBuffer {
 
 
 /**
+ * A file flagged by the agent for review.
+ */
+public struct FlaggedFileInfo: Equatable, Hashable {
+    public var path: String
+    public var reason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, reason: String?) {
+        self.path = path
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FlaggedFileInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFlaggedFileInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FlaggedFileInfo {
+        return
+            try FlaggedFileInfo(
+                path: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FlaggedFileInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFlaggedFileInfo_lift(_ buf: RustBuffer) throws -> FlaggedFileInfo {
+    return try FfiConverterTypeFlaggedFileInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFlaggedFileInfo_lower(_ value: FlaggedFileInfo) -> RustBuffer {
+    return FfiConverterTypeFlaggedFileInfo.lower(value)
+}
+
+
+/**
+ * A session organization group on the daemon.
+ */
+public struct GroupInfo: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var color: String?
+    public var order: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, color: String?, order: UInt32) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.order = order
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GroupInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGroupInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GroupInfo {
+        return
+            try GroupInfo(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                color: FfiConverterOptionString.read(from: &buf), 
+                order: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GroupInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.color, into: &buf)
+        FfiConverterUInt32.write(value.order, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGroupInfo_lift(_ buf: RustBuffer) throws -> GroupInfo {
+    return try FfiConverterTypeGroupInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGroupInfo_lower(_ value: GroupInfo) -> RustBuffer {
+    return FfiConverterTypeGroupInfo.lower(value)
+}
+
+
+/**
  * A skill or subagent definition offered by the inline @ picker.
  */
 public struct MentionCandidate: Equatable, Hashable {
@@ -2652,6 +3016,10 @@ public struct MessagePart: Equatable, Hashable {
      */
     public var fileMime: String?
     /**
+     * URL or path for `PartKind::File` (`mew-blob://`, `/artifacts/...`, or workspace path).
+     */
+    public var fileUrl: String?
+    /**
      * Artifact ID for `PartKind::Artifact`.
      */
     public var artifactId: String?
@@ -2667,6 +3035,10 @@ public struct MessagePart: Equatable, Hashable {
      * Optional initial height in pixels for `PartKind::Artifact` inline mode.
      */
     public var artifactHeight: UInt32?
+    /**
+     * Nested tool calls executed inside this tool call (for example Python cells).
+     */
+    public var nestedCalls: [NestedToolCallInfo]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -2685,6 +3057,9 @@ public struct MessagePart: Equatable, Hashable {
          * MIME type for `PartKind::File`, if known.
          */fileMime: String?, 
         /**
+         * URL or path for `PartKind::File` (`mew-blob://`, `/artifacts/...`, or workspace path).
+         */fileUrl: String?, 
+        /**
          * Artifact ID for `PartKind::Artifact`.
          */artifactId: String?, 
         /**
@@ -2695,7 +3070,10 @@ public struct MessagePart: Equatable, Hashable {
          */artifactMode: String?, 
         /**
          * Optional initial height in pixels for `PartKind::Artifact` inline mode.
-         */artifactHeight: UInt32?) {
+         */artifactHeight: UInt32?, 
+        /**
+         * Nested tool calls executed inside this tool call (for example Python cells).
+         */nestedCalls: [NestedToolCallInfo]) {
         self.id = id
         self.kind = kind
         self.text = text
@@ -2711,10 +3089,12 @@ public struct MessagePart: Equatable, Hashable {
         self.compactionRemoved = compactionRemoved
         self.fileName = fileName
         self.fileMime = fileMime
+        self.fileUrl = fileUrl
         self.artifactId = artifactId
         self.artifactUrl = artifactUrl
         self.artifactMode = artifactMode
         self.artifactHeight = artifactHeight
+        self.nestedCalls = nestedCalls
     }
 
     
@@ -2748,10 +3128,12 @@ public struct FfiConverterTypeMessagePart: FfiConverterRustBuffer {
                 compactionRemoved: FfiConverterOptionUInt32.read(from: &buf), 
                 fileName: FfiConverterOptionString.read(from: &buf), 
                 fileMime: FfiConverterOptionString.read(from: &buf), 
+                fileUrl: FfiConverterOptionString.read(from: &buf), 
                 artifactId: FfiConverterOptionString.read(from: &buf), 
                 artifactUrl: FfiConverterOptionString.read(from: &buf), 
                 artifactMode: FfiConverterOptionString.read(from: &buf), 
-                artifactHeight: FfiConverterOptionUInt32.read(from: &buf)
+                artifactHeight: FfiConverterOptionUInt32.read(from: &buf), 
+                nestedCalls: FfiConverterSequenceTypeNestedToolCallInfo.read(from: &buf)
         )
     }
 
@@ -2771,10 +3153,12 @@ public struct FfiConverterTypeMessagePart: FfiConverterRustBuffer {
         FfiConverterOptionUInt32.write(value.compactionRemoved, into: &buf)
         FfiConverterOptionString.write(value.fileName, into: &buf)
         FfiConverterOptionString.write(value.fileMime, into: &buf)
+        FfiConverterOptionString.write(value.fileUrl, into: &buf)
         FfiConverterOptionString.write(value.artifactId, into: &buf)
         FfiConverterOptionString.write(value.artifactUrl, into: &buf)
         FfiConverterOptionString.write(value.artifactMode, into: &buf)
         FfiConverterOptionUInt32.write(value.artifactHeight, into: &buf)
+        FfiConverterSequenceTypeNestedToolCallInfo.write(value.nestedCalls, into: &buf)
     }
 }
 
@@ -3215,6 +3599,83 @@ public func FfiConverterTypeModelSummary_lift(_ buf: RustBuffer) throws -> Model
 #endif
 public func FfiConverterTypeModelSummary_lower(_ value: ModelSummary) -> RustBuffer {
     return FfiConverterTypeModelSummary.lower(value)
+}
+
+
+/**
+ * A nested tool call executed inside a Python tool cell.
+ */
+public struct NestedToolCallInfo: Equatable, Hashable {
+    public var parentCallId: String
+    public var callId: String
+    public var toolName: String
+    public var input: String
+    public var state: String
+    public var error: String?
+    public var outputBytes: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(parentCallId: String, callId: String, toolName: String, input: String, state: String, error: String?, outputBytes: UInt64?) {
+        self.parentCallId = parentCallId
+        self.callId = callId
+        self.toolName = toolName
+        self.input = input
+        self.state = state
+        self.error = error
+        self.outputBytes = outputBytes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NestedToolCallInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNestedToolCallInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NestedToolCallInfo {
+        return
+            try NestedToolCallInfo(
+                parentCallId: FfiConverterString.read(from: &buf), 
+                callId: FfiConverterString.read(from: &buf), 
+                toolName: FfiConverterString.read(from: &buf), 
+                input: FfiConverterString.read(from: &buf), 
+                state: FfiConverterString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                outputBytes: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NestedToolCallInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.parentCallId, into: &buf)
+        FfiConverterString.write(value.callId, into: &buf)
+        FfiConverterString.write(value.toolName, into: &buf)
+        FfiConverterString.write(value.input, into: &buf)
+        FfiConverterString.write(value.state, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionUInt64.write(value.outputBytes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNestedToolCallInfo_lift(_ buf: RustBuffer) throws -> NestedToolCallInfo {
+    return try FfiConverterTypeNestedToolCallInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNestedToolCallInfo_lower(_ value: NestedToolCallInfo) -> RustBuffer {
+    return FfiConverterTypeNestedToolCallInfo.lower(value)
 }
 
 
@@ -4484,6 +4945,11 @@ public enum CoreEvent: Equatable, Hashable {
     case filePreviewFailed(daemon: String, sessionId: String, path: String, error: String
     )
     /**
+     * Binary workspace file payload (response to read_file_bytes).
+     */
+    case fileBytesLoaded(daemon: String, requestId: String, sessionId: String, path: String, mime: String, dataBase64: String, size: UInt64, error: String?
+    )
+    /**
      * A staged artifact file finished loading from the daemon.
      */
     case artifactFileLoaded(daemon: String, requestId: String, mime: String, dataBase64: String, error: String?
@@ -4649,6 +5115,51 @@ public enum CoreEvent: Equatable, Hashable {
      */
     case queueChanged(daemon: String, sessionId: String, items: [MobileQueuedMessage]
     )
+    /**
+     * Full list of session groups for a daemon (from `GroupList` or `GroupsChanged`).
+     */
+    case groupsUpdated(daemon: String, groups: [GroupInfo]
+    )
+    /**
+     * Session archive/pin/group metadata changed.
+     */
+    case sessionMetaChanged(daemon: String, sessionId: String, archived: Bool, pinned: Bool, groupId: String?
+    )
+    /**
+     * A Python cell started a nested tool call.
+     */
+    case nestedToolStarted(daemon: String, sessionId: String, parentCallId: String, callId: String, toolName: String, input: String
+    )
+    /**
+     * A Python cell finished a nested tool call.
+     */
+    case nestedToolEnded(daemon: String, sessionId: String, parentCallId: String, callId: String, success: Bool, error: String?, outputBytes: UInt64?
+    )
+    /**
+     * Flagged files changed for a session.
+     */
+    case flaggedFilesUpdated(daemon: String, sessionId: String, files: [FlaggedFileInfo]
+    )
+    /**
+     * Native PTY terminal opened for this daemon connection.
+     */
+    case terminalOpened(daemon: String, terminalId: String
+    )
+    /**
+     * Raw UTF-8/ANSI bytes emitted by a terminal shell.
+     */
+    case terminalOutput(daemon: String, terminalId: String, bytes: Data
+    )
+    /**
+     * Terminal shell exited.
+     */
+    case terminalExited(daemon: String, terminalId: String, status: String
+    )
+    /**
+     * Terminal operation error.
+     */
+    case terminalError(daemon: String, terminalId: String?, message: String
+    )
 
 
 
@@ -4700,115 +5211,145 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
         case 10: return .filePreviewFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), error: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .artifactFileLoaded(daemon: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), mime: try FfiConverterString.read(from: &buf), dataBase64: try FfiConverterString.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
+        case 11: return .fileBytesLoaded(daemon: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), mime: try FfiConverterString.read(from: &buf), dataBase64: try FfiConverterString.read(from: &buf), size: try FfiConverterUInt64.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 12: return .reviewLoaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), files: try FfiConverterSequenceTypeReviewFile.read(from: &buf)
+        case 12: return .artifactFileLoaded(daemon: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), mime: try FfiConverterString.read(from: &buf), dataBase64: try FfiConverterString.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 13: return .reviewFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
+        case 13: return .reviewLoaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), files: try FfiConverterSequenceTypeReviewFile.read(from: &buf)
         )
         
-        case 14: return .sessionCreated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
+        case 14: return .reviewFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .sessionCreationFailed(daemon: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
+        case 15: return .sessionCreated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 16: return .sessionAttachmentFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
+        case 16: return .sessionCreationFailed(daemon: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
-        case 17: return .sessionReady(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
+        case 17: return .sessionAttachmentFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
-        case 18: return .sessionReloaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
+        case 18: return .sessionReady(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 19: return .historyExtended(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
+        case 19: return .sessionReloaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 20: return .activityUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), subagents: try FfiConverterSequenceTypeWorkerInfo.read(from: &buf), jobs: try FfiConverterSequenceTypeBackgroundJob.read(from: &buf)
+        case 20: return .historyExtended(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 21: return .workerHistoryLoaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), childSessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), messages: try FfiConverterSequenceTypeChatMessage.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
+        case 21: return .activityUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), subagents: try FfiConverterSequenceTypeWorkerInfo.read(from: &buf), jobs: try FfiConverterSequenceTypeBackgroundJob.read(from: &buf)
         )
         
-        case 22: return .jobOutputLoaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), jobId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), offset: try FfiConverterUInt64.read(from: &buf), nextOffset: try FfiConverterUInt64.read(from: &buf), output: try FfiConverterString.read(from: &buf), done: try FfiConverterBool.read(from: &buf), incomplete: try FfiConverterBool.read(from: &buf)
+        case 22: return .workerHistoryLoaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), childSessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), messages: try FfiConverterSequenceTypeChatMessage.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 23: return .jobOutputFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), jobId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
+        case 23: return .jobOutputLoaded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), jobId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), offset: try FfiConverterUInt64.read(from: &buf), nextOffset: try FfiConverterUInt64.read(from: &buf), output: try FfiConverterString.read(from: &buf), done: try FfiConverterBool.read(from: &buf), incomplete: try FfiConverterBool.read(from: &buf)
         )
         
-        case 24: return .textDelta(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), partId: try FfiConverterString.read(from: &buf), delta: try FfiConverterString.read(from: &buf)
+        case 24: return .jobOutputFailed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), jobId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
-        case 25: return .partUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), partId: try FfiConverterString.read(from: &buf), partKind: try FfiConverterString.read(from: &buf), state: try FfiConverterOptionString.read(from: &buf)
+        case 25: return .textDelta(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), partId: try FfiConverterString.read(from: &buf), delta: try FfiConverterString.read(from: &buf)
         )
         
-        case 26: return .sessionActivityChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), cancelled: try FfiConverterBool.read(from: &buf)
+        case 26: return .partUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), partId: try FfiConverterString.read(from: &buf), partKind: try FfiConverterString.read(from: &buf), state: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 27: return .sessionCompacting(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), active: try FfiConverterBool.read(from: &buf), removed: try FfiConverterOptionUInt32.read(from: &buf), summary: try FfiConverterOptionString.read(from: &buf)
+        case 27: return .sessionActivityChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), cancelled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 28: return .retryWait(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), attempt: try FfiConverterUInt32.read(from: &buf), maxAttempts: try FfiConverterUInt32.read(from: &buf), delaySecs: try FfiConverterUInt64.read(from: &buf), reason: try FfiConverterString.read(from: &buf)
+        case 28: return .sessionCompacting(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), active: try FfiConverterBool.read(from: &buf), removed: try FfiConverterOptionUInt32.read(from: &buf), summary: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 29: return .providerMessageEnded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), inputTokens: try FfiConverterUInt64.read(from: &buf), outputTokens: try FfiConverterUInt64.read(from: &buf), cost: try FfiConverterDouble.read(from: &buf), failed: try FfiConverterBool.read(from: &buf), manifest: try FfiConverterOptionTypeMobileTurnManifest.read(from: &buf)
+        case 29: return .retryWait(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), attempt: try FfiConverterUInt32.read(from: &buf), maxAttempts: try FfiConverterUInt32.read(from: &buf), delaySecs: try FfiConverterUInt64.read(from: &buf), reason: try FfiConverterString.read(from: &buf)
         )
         
-        case 30: return .subagentEnd(daemon: try FfiConverterString.read(from: &buf), parentCallId: try FfiConverterString.read(from: &buf), childSessionId: try FfiConverterString.read(from: &buf), outcome: try FfiConverterString.read(from: &buf), manifests: try FfiConverterSequenceTypeMobileTurnManifest.read(from: &buf)
+        case 30: return .providerMessageEnded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), inputTokens: try FfiConverterUInt64.read(from: &buf), outputTokens: try FfiConverterUInt64.read(from: &buf), cost: try FfiConverterDouble.read(from: &buf), failed: try FfiConverterBool.read(from: &buf), manifest: try FfiConverterOptionTypeMobileTurnManifest.read(from: &buf)
         )
         
-        case 31: return .permissionRequested(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), toolName: try FfiConverterString.read(from: &buf), input: try FfiConverterString.read(from: &buf)
+        case 31: return .subagentEnd(daemon: try FfiConverterString.read(from: &buf), parentCallId: try FfiConverterString.read(from: &buf), childSessionId: try FfiConverterString.read(from: &buf), outcome: try FfiConverterString.read(from: &buf), manifests: try FfiConverterSequenceTypeMobileTurnManifest.read(from: &buf)
         )
         
-        case 32: return .askUserRequested(subagent: try FfiConverterOptionTypeSubagentQuestionSource.read(from: &buf), daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), callId: try FfiConverterString.read(from: &buf), questions: try FfiConverterSequenceString.read(from: &buf)
+        case 32: return .permissionRequested(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), toolName: try FfiConverterString.read(from: &buf), input: try FfiConverterString.read(from: &buf)
         )
         
-        case 33: return .goalProposed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), callId: try FfiConverterString.read(from: &buf), objective: try FfiConverterString.read(from: &buf)
+        case 33: return .askUserRequested(subagent: try FfiConverterOptionTypeSubagentQuestionSource.read(from: &buf), daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), callId: try FfiConverterString.read(from: &buf), questions: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 34: return .requestResolved(daemon: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf)
+        case 34: return .goalProposed(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), callId: try FfiConverterString.read(from: &buf), objective: try FfiConverterString.read(from: &buf)
         )
         
-        case 35: return .alert(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), kind: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf), detail: try FfiConverterOptionString.read(from: &buf)
+        case 35: return .requestResolved(daemon: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf)
         )
         
-        case 36: return .attentionChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), pendingPermissions: try FfiConverterUInt32.read(from: &buf), pendingQuestions: try FfiConverterUInt32.read(from: &buf)
+        case 36: return .alert(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), kind: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf), detail: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 37: return .todosUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), todos: try FfiConverterSequenceTypeTodoItem.read(from: &buf)
+        case 37: return .attentionChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), pendingPermissions: try FfiConverterUInt32.read(from: &buf), pendingQuestions: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 38: return .permissionModeChanged(daemon: try FfiConverterString.read(from: &buf), mode: try FfiConverterString.read(from: &buf)
+        case 38: return .todosUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), todos: try FfiConverterSequenceTypeTodoItem.read(from: &buf)
         )
         
-        case 39: return .modelSwitched(daemon: try FfiConverterString.read(from: &buf), provider: try FfiConverterString.read(from: &buf), model: try FfiConverterString.read(from: &buf)
+        case 39: return .permissionModeChanged(daemon: try FfiConverterString.read(from: &buf), mode: try FfiConverterString.read(from: &buf)
         )
         
-        case 40: return .thinkingVariantChanged(daemon: try FfiConverterString.read(from: &buf), variant: try FfiConverterOptionString.read(from: &buf)
+        case 40: return .modelSwitched(daemon: try FfiConverterString.read(from: &buf), provider: try FfiConverterString.read(from: &buf), model: try FfiConverterString.read(from: &buf)
         )
         
-        case 41: return .modelList(daemon: try FfiConverterString.read(from: &buf), models: try FfiConverterSequenceTypeModelSummary.read(from: &buf)
+        case 41: return .thinkingVariantChanged(daemon: try FfiConverterString.read(from: &buf), variant: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 42: return .slashResult(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 42: return .modelList(daemon: try FfiConverterString.read(from: &buf), models: try FfiConverterSequenceTypeModelSummary.read(from: &buf)
         )
         
-        case 43: return .daemonVersion(daemon: try FfiConverterString.read(from: &buf), version: try FfiConverterString.read(from: &buf)
+        case 43: return .slashResult(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 44: return .personaList(daemon: try FfiConverterString.read(from: &buf), personas: try FfiConverterSequenceTypePersonaInfo.read(from: &buf)
+        case 44: return .daemonVersion(daemon: try FfiConverterString.read(from: &buf), version: try FfiConverterString.read(from: &buf)
         )
         
-        case 45: return .mentionCandidates(daemon: try FfiConverterString.read(from: &buf), skills: try FfiConverterSequenceTypeMentionCandidate.read(from: &buf), subagents: try FfiConverterSequenceTypeMentionCandidate.read(from: &buf)
+        case 45: return .personaList(daemon: try FfiConverterString.read(from: &buf), personas: try FfiConverterSequenceTypePersonaInfo.read(from: &buf)
         )
         
-        case 46: return .personaSwitched(daemon: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        case 46: return .mentionCandidates(daemon: try FfiConverterString.read(from: &buf), skills: try FfiConverterSequenceTypeMentionCandidate.read(from: &buf), subagents: try FfiConverterSequenceTypeMentionCandidate.read(from: &buf)
         )
         
-        case 47: return .queueChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), items: try FfiConverterSequenceTypeMobileQueuedMessage.read(from: &buf)
+        case 47: return .personaSwitched(daemon: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 48: return .queueChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), items: try FfiConverterSequenceTypeMobileQueuedMessage.read(from: &buf)
+        )
+        
+        case 49: return .groupsUpdated(daemon: try FfiConverterString.read(from: &buf), groups: try FfiConverterSequenceTypeGroupInfo.read(from: &buf)
+        )
+        
+        case 50: return .sessionMetaChanged(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), archived: try FfiConverterBool.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf), groupId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 51: return .nestedToolStarted(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), parentCallId: try FfiConverterString.read(from: &buf), callId: try FfiConverterString.read(from: &buf), toolName: try FfiConverterString.read(from: &buf), input: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 52: return .nestedToolEnded(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), parentCallId: try FfiConverterString.read(from: &buf), callId: try FfiConverterString.read(from: &buf), success: try FfiConverterBool.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf), outputBytes: try FfiConverterOptionUInt64.read(from: &buf)
+        )
+        
+        case 53: return .flaggedFilesUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), files: try FfiConverterSequenceTypeFlaggedFileInfo.read(from: &buf)
+        )
+        
+        case 54: return .terminalOpened(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 55: return .terminalOutput(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf), bytes: try FfiConverterData.read(from: &buf)
+        )
+        
+        case 56: return .terminalExited(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 57: return .terminalError(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterOptionString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -4889,8 +5430,20 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             FfiConverterString.write(error, into: &buf)
             
         
-        case let .artifactFileLoaded(daemon,requestId,mime,dataBase64,error):
+        case let .fileBytesLoaded(daemon,requestId,sessionId,path,mime,dataBase64,size,error):
             writeInt(&buf, Int32(11))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(requestId, into: &buf)
+            FfiConverterString.write(sessionId, into: &buf)
+            FfiConverterString.write(path, into: &buf)
+            FfiConverterString.write(mime, into: &buf)
+            FfiConverterString.write(dataBase64, into: &buf)
+            FfiConverterUInt64.write(size, into: &buf)
+            FfiConverterOptionString.write(error, into: &buf)
+            
+        
+        case let .artifactFileLoaded(daemon,requestId,mime,dataBase64,error):
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterString.write(mime, into: &buf)
@@ -4899,7 +5452,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .reviewLoaded(daemon,sessionId,requestId,files):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
@@ -4907,7 +5460,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .reviewFailed(daemon,sessionId,requestId,message):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
@@ -4915,44 +5468,44 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .sessionCreated(daemon,sessionId):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             
         
         case let .sessionCreationFailed(daemon,message):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(message, into: &buf)
             
         
         case let .sessionAttachmentFailed(daemon,sessionId,message):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(message, into: &buf)
             
         
         case let .sessionReady(daemon,sessionId):
-            writeInt(&buf, Int32(17))
-            FfiConverterString.write(daemon, into: &buf)
-            FfiConverterString.write(sessionId, into: &buf)
-            
-        
-        case let .sessionReloaded(daemon,sessionId):
             writeInt(&buf, Int32(18))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             
         
-        case let .historyExtended(daemon,sessionId):
+        case let .sessionReloaded(daemon,sessionId):
             writeInt(&buf, Int32(19))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             
         
-        case let .activityUpdated(daemon,sessionId,subagents,jobs):
+        case let .historyExtended(daemon,sessionId):
             writeInt(&buf, Int32(20))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(sessionId, into: &buf)
+            
+        
+        case let .activityUpdated(daemon,sessionId,subagents,jobs):
+            writeInt(&buf, Int32(21))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterSequenceTypeWorkerInfo.write(subagents, into: &buf)
@@ -4960,7 +5513,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .workerHistoryLoaded(daemon,sessionId,childSessionId,requestId,messages,error):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(childSessionId, into: &buf)
@@ -4970,7 +5523,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .jobOutputLoaded(daemon,sessionId,jobId,requestId,offset,nextOffset,output,done,incomplete):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(jobId, into: &buf)
@@ -4983,7 +5536,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .jobOutputFailed(daemon,sessionId,jobId,requestId,message):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(24))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(jobId, into: &buf)
@@ -4992,7 +5545,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .textDelta(daemon,sessionId,partId,delta):
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(25))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(partId, into: &buf)
@@ -5000,7 +5553,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .partUpdated(daemon,sessionId,partId,partKind,state):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(partId, into: &buf)
@@ -5009,7 +5562,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .sessionActivityChanged(daemon,sessionId,running,cancelled):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterBool.write(running, into: &buf)
@@ -5017,7 +5570,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .sessionCompacting(daemon,sessionId,active,removed,summary):
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(28))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterBool.write(active, into: &buf)
@@ -5026,7 +5579,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .retryWait(daemon,sessionId,attempt,maxAttempts,delaySecs,reason):
-            writeInt(&buf, Int32(28))
+            writeInt(&buf, Int32(29))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterUInt32.write(attempt, into: &buf)
@@ -5036,7 +5589,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .providerMessageEnded(daemon,sessionId,inputTokens,outputTokens,cost,failed,manifest):
-            writeInt(&buf, Int32(29))
+            writeInt(&buf, Int32(30))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterUInt64.write(inputTokens, into: &buf)
@@ -5047,7 +5600,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .subagentEnd(daemon,parentCallId,childSessionId,outcome,manifests):
-            writeInt(&buf, Int32(30))
+            writeInt(&buf, Int32(31))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(parentCallId, into: &buf)
             FfiConverterString.write(childSessionId, into: &buf)
@@ -5056,7 +5609,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .permissionRequested(daemon,sessionId,requestId,toolName,input):
-            writeInt(&buf, Int32(31))
+            writeInt(&buf, Int32(32))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
@@ -5065,7 +5618,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .askUserRequested(subagent,daemon,sessionId,requestId,callId,questions):
-            writeInt(&buf, Int32(32))
+            writeInt(&buf, Int32(33))
             FfiConverterOptionTypeSubagentQuestionSource.write(subagent, into: &buf)
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
@@ -5075,7 +5628,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .goalProposed(daemon,sessionId,requestId,callId,objective):
-            writeInt(&buf, Int32(33))
+            writeInt(&buf, Int32(34))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
@@ -5084,13 +5637,13 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .requestResolved(daemon,requestId):
-            writeInt(&buf, Int32(34))
+            writeInt(&buf, Int32(35))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             
         
         case let .alert(daemon,sessionId,kind,title,detail):
-            writeInt(&buf, Int32(35))
+            writeInt(&buf, Int32(36))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(kind, into: &buf)
@@ -5099,7 +5652,7 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .attentionChanged(daemon,sessionId,pendingPermissions,pendingQuestions):
-            writeInt(&buf, Int32(36))
+            writeInt(&buf, Int32(37))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterUInt32.write(pendingPermissions, into: &buf)
@@ -5107,74 +5660,144 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             
         
         case let .todosUpdated(daemon,sessionId,todos):
-            writeInt(&buf, Int32(37))
+            writeInt(&buf, Int32(38))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterSequenceTypeTodoItem.write(todos, into: &buf)
             
         
         case let .permissionModeChanged(daemon,mode):
-            writeInt(&buf, Int32(38))
+            writeInt(&buf, Int32(39))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(mode, into: &buf)
             
         
         case let .modelSwitched(daemon,provider,model):
-            writeInt(&buf, Int32(39))
+            writeInt(&buf, Int32(40))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(provider, into: &buf)
             FfiConverterString.write(model, into: &buf)
             
         
         case let .thinkingVariantChanged(daemon,variant):
-            writeInt(&buf, Int32(40))
+            writeInt(&buf, Int32(41))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterOptionString.write(variant, into: &buf)
             
         
         case let .modelList(daemon,models):
-            writeInt(&buf, Int32(41))
+            writeInt(&buf, Int32(42))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterSequenceTypeModelSummary.write(models, into: &buf)
             
         
         case let .slashResult(daemon,sessionId,text):
-            writeInt(&buf, Int32(42))
+            writeInt(&buf, Int32(43))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .daemonVersion(daemon,version):
-            writeInt(&buf, Int32(43))
+            writeInt(&buf, Int32(44))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(version, into: &buf)
             
         
         case let .personaList(daemon,personas):
-            writeInt(&buf, Int32(44))
+            writeInt(&buf, Int32(45))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterSequenceTypePersonaInfo.write(personas, into: &buf)
             
         
         case let .mentionCandidates(daemon,skills,subagents):
-            writeInt(&buf, Int32(45))
+            writeInt(&buf, Int32(46))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterSequenceTypeMentionCandidate.write(skills, into: &buf)
             FfiConverterSequenceTypeMentionCandidate.write(subagents, into: &buf)
             
         
         case let .personaSwitched(daemon,name):
-            writeInt(&buf, Int32(46))
+            writeInt(&buf, Int32(47))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(name, into: &buf)
             
         
         case let .queueChanged(daemon,sessionId,items):
-            writeInt(&buf, Int32(47))
+            writeInt(&buf, Int32(48))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(sessionId, into: &buf)
             FfiConverterSequenceTypeMobileQueuedMessage.write(items, into: &buf)
+            
+        
+        case let .groupsUpdated(daemon,groups):
+            writeInt(&buf, Int32(49))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterSequenceTypeGroupInfo.write(groups, into: &buf)
+            
+        
+        case let .sessionMetaChanged(daemon,sessionId,archived,pinned,groupId):
+            writeInt(&buf, Int32(50))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(sessionId, into: &buf)
+            FfiConverterBool.write(archived, into: &buf)
+            FfiConverterBool.write(pinned, into: &buf)
+            FfiConverterOptionString.write(groupId, into: &buf)
+            
+        
+        case let .nestedToolStarted(daemon,sessionId,parentCallId,callId,toolName,input):
+            writeInt(&buf, Int32(51))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(sessionId, into: &buf)
+            FfiConverterString.write(parentCallId, into: &buf)
+            FfiConverterString.write(callId, into: &buf)
+            FfiConverterString.write(toolName, into: &buf)
+            FfiConverterString.write(input, into: &buf)
+            
+        
+        case let .nestedToolEnded(daemon,sessionId,parentCallId,callId,success,error,outputBytes):
+            writeInt(&buf, Int32(52))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(sessionId, into: &buf)
+            FfiConverterString.write(parentCallId, into: &buf)
+            FfiConverterString.write(callId, into: &buf)
+            FfiConverterBool.write(success, into: &buf)
+            FfiConverterOptionString.write(error, into: &buf)
+            FfiConverterOptionUInt64.write(outputBytes, into: &buf)
+            
+        
+        case let .flaggedFilesUpdated(daemon,sessionId,files):
+            writeInt(&buf, Int32(53))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(sessionId, into: &buf)
+            FfiConverterSequenceTypeFlaggedFileInfo.write(files, into: &buf)
+            
+        
+        case let .terminalOpened(daemon,terminalId):
+            writeInt(&buf, Int32(54))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(terminalId, into: &buf)
+            
+        
+        case let .terminalOutput(daemon,terminalId,bytes):
+            writeInt(&buf, Int32(55))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(terminalId, into: &buf)
+            FfiConverterData.write(bytes, into: &buf)
+            
+        
+        case let .terminalExited(daemon,terminalId,status):
+            writeInt(&buf, Int32(56))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterString.write(terminalId, into: &buf)
+            FfiConverterString.write(status, into: &buf)
+            
+        
+        case let .terminalError(daemon,terminalId,message):
+            writeInt(&buf, Int32(57))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterOptionString.write(terminalId, into: &buf)
+            FfiConverterString.write(message, into: &buf)
             
         }
     }
@@ -6168,6 +6791,56 @@ fileprivate struct FfiConverterSequenceTypeDirEntry: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFlaggedFileInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [FlaggedFileInfo]
+
+    public static func write(_ value: [FlaggedFileInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFlaggedFileInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FlaggedFileInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FlaggedFileInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFlaggedFileInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGroupInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [GroupInfo]
+
+    public static func write(_ value: [GroupInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGroupInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GroupInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GroupInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGroupInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeMentionCandidate: FfiConverterRustBuffer {
     typealias SwiftType = [MentionCandidate]
 
@@ -6335,6 +7008,31 @@ fileprivate struct FfiConverterSequenceTypeModelSummary: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeModelSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeNestedToolCallInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [NestedToolCallInfo]
+
+    public static func write(_ value: [NestedToolCallInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNestedToolCallInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NestedToolCallInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NestedToolCallInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNestedToolCallInfo.read(from: &buf))
         }
         return seq
     }
@@ -6752,6 +7450,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_archive_session() != 3212) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_assign_session_group() != 44904) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_attach() != 45048) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -6762,6 +7463,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_connect() != 24074) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_create_group() != 46650) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_delete_group() != 10078) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_delete_session() != 36915) {
@@ -6821,10 +7528,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_read_daemon_settings() != 38957) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_read_file_bytes() != 52995) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_read_file_preview() != 47607) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_read_session_diff() != 23773) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_regenerate_title() != 6236) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_remove_daemon() != 48368) {
@@ -6888,6 +7601,24 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_switch_persona() != 3069) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_close() != 7777) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_input() != 38405) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_open() != 36580) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_resize() != 56236) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_unflag_file() != 58991) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_update_group() != 19301) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_read_job_output() != 46219) {

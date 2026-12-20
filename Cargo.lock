@@ -3292,15 +3292,20 @@ dependencies = [
 name = "mew-client-core"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "async-trait",
+ "futures",
+ "iroh",
  "mew-diff",
  "mew-message",
  "mew-protocol",
  "mew-session",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "ulid",
 ]

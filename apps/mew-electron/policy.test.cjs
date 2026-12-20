@@ -6,7 +6,25 @@ test('host requests reject malformed, oversized and ambiguous input', () => {
   for (const value of [null, '{}', 'null', '{', JSON.stringify({ type: 'bootstrap', extra: true }), ' '.repeat(16385)]) {
     assert.throws(() => parseRequest(value));
   }
-  assert.deepEqual(parseRequest('{"type":"bootstrap"}'), { type: 'bootstrap' });
+  assert.equal(parseRequest('{"type":"bootstrap"}').type, 'bootstrap');
+  assert.deepEqual(parseRequest('{"type":"list_nodes"}'), { type: 'list_nodes' });
+  assert.deepEqual(parseRequest('{"type":"add_node","payload":"computer.mew.mew://node","name":"Mac"}'), {
+    type: 'add_node', payload: 'computer.mew.mew://node', name: 'Mac',
+  });
+  assert.deepEqual(parseRequest('{"type":"rename_node","nodeId":"n1","name":"Studio"}'), {
+    type: 'rename_node', nodeId: 'n1', name: 'Studio',
+  });
+  assert.deepEqual(parseRequest('{"type":"remove_node","nodeId":"n1"}'), {
+    type: 'remove_node', nodeId: 'n1',
+  });
+  assert.throws(() => parseRequest('{"type":"add_node","payload":""}'));
+  assert.throws(() => parseRequest('{"type":"remove_node","nodeId":""}'));
+  assert.equal(hostRequestAllowed('ws://127.0.0.1:41002/p1/p2/node/abc', {
+    appUrl: 'mew://app/', daemonUrl: 'ws://127.0.0.1:41002/p1/p2',
+  }), true);
+  assert.equal(hostRequestAllowed('ws://127.0.0.1:41002/other/node/abc', {
+    appUrl: 'mew://app/', daemonUrl: 'ws://127.0.0.1:41002/p1/p2',
+  }), false);
 });
 
 test('browser updates validate identities, navigation and finite bounds', () => {

@@ -241,6 +241,67 @@ pub async fn handle_read_preview(
     })
 }
 
+/// Upper bound for binary workspace file transfers (images, videos, zips) over the wire.
+pub const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Handle `ReadFileBytes` — reads a scoped workspace file as base64 with MIME type.
+pub async fn handle_read_file_bytes(
+    sm: &SessionManager,
+    request_id: String,
+    session_id: &str,
+    path: &str,
+) -> ServerMessage {
+    use base64::Engine;
+
+    let fail = |message: String| ServerMessage::FileBytes {
+        request_id: request_id.clone(),
+        session_id: session_id.to_owned(),
+        path: path.to_owned(),
+        mime: String::new(),
+        data_base64: String::new(),
+        size: 0,
+        error: Some(message),
+    };
+
+    let Some(cwd) = sm.session_cwd(session_id).await else {
+        return fail("session has no cwd".into());
+    };
+    let requested = path.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        let target = resolve_scoped(&cwd, Some(&requested))?;
+        let meta = std::fs::metadata(&target).map_err(|e| format!("file metadata: {e}"))?;
+        if !meta.is_file() {
+            return Err("not a regular file".to_string());
+        }
+        let size = meta.len();
+        if size > MAX_MEDIA_BYTES {
+            return Err(format!(
+                "file exceeds {} MiB limit",
+                MAX_MEDIA_BYTES / (1024 * 1024)
+            ));
+        }
+        let bytes = std::fs::read(&target).map_err(|e| format!("read file: {e}"))?;
+        let mime = crate::attachments::mime_type_for_path(&target.to_string_lossy()).to_string();
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok::<_, String>((mime, data_base64, size))
+    })
+    .await;
+
+    match result {
+        Ok(Ok((mime, data_base64, size))) => ServerMessage::FileBytes {
+            request_id,
+            session_id: session_id.to_owned(),
+            path: path.to_owned(),
+            mime,
+            data_base64,
+            size,
+            error: None,
+        },
+        Ok(Err(message)) => fail(message),
+        Err(error) => fail(format!("read file task failed: {error}")),
+    }
+}
+
 /// Handle `GitStatus` — shell out to `git status --porcelain=v2 -z`.
 pub async fn handle_git_status(
     sm: &SessionManager,

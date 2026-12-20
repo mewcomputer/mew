@@ -20,8 +20,16 @@ enum FileDirective {
     private static let regex = try! NSRegularExpression(
         pattern: #":file\[([^\]\n]+)\]\{path=(?:"([^"\n]+)"|“([^”\n]+)”|([^\s}\n]+))\}"#
     )
+    private static let localLinkRegex = try! NSRegularExpression(
+        pattern: #"!?\[([^\]\n]+)\]\(([^)\s\n]+)\)"#
+    )
 
     static func markdown(_ text: String) -> String {
+        let withDirectives = rewriteDirectives(text)
+        return rewriteLocalLinks(withDirectives)
+    }
+
+    private static func rewriteDirectives(_ text: String) -> String {
         let ns = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         var result = ""
@@ -31,6 +39,31 @@ enum FileDirective {
             let label = ns.substring(with: match.range(at: 1))
             let pathGroup = [2, 3, 4].first { match.range(at: $0).location != NSNotFound } ?? 4
             result += citationLink(label: label, path: ns.substring(with: match.range(at: pathGroup)))
+            cursor = match.range.location + match.range.length
+        }
+        result += ns.substring(from: cursor)
+        return result
+    }
+
+    /// Rewrite standard markdown links/images pointing at local workspace or artifact
+    /// files (e.g. `[demo.mp4](demo.mp4)`, `![shot](shot.png)`, `[bundle](out.zip)`)
+    /// into tappable `mew-file://open?path=...` pills while leaving external URLs intact.
+    private static func rewriteLocalLinks(_ text: String) -> String {
+        let ns = text as NSString
+        let matches = localLinkRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var result = ""
+        var cursor = 0
+        for match in matches {
+            result += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            let full = ns.substring(with: match.range)
+            let label = ns.substring(with: match.range(at: 1))
+            let target = ns.substring(with: match.range(at: 2))
+            if MediaKind.isLocalReference(target) && MediaKind.classify(path: target) != .text {
+                result += citationLink(label: label, path: target)
+            } else {
+                result += full
+            }
             cursor = match.range.location + match.range.length
         }
         result += ns.substring(from: cursor)

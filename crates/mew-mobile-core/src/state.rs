@@ -30,6 +30,8 @@ pub struct DaemonSnapshot {
     pub current_persona: Option<String>,
     pub available_personas: Vec<crate::events::PersonaInfo>,
     pub automation_settings: Option<AutomationSettings>,
+    pub groups: Vec<crate::events::GroupInfo>,
+    pub flagged_files: Vec<crate::events::FlaggedFileInfo>,
 }
 
 /// A session in the snapshot.
@@ -85,6 +87,8 @@ pub struct MessagePart {
     pub file_name: Option<String>,
     /// MIME type for `PartKind::File`, if known.
     pub file_mime: Option<String>,
+    /// URL or path for `PartKind::File` (`mew-blob://`, `/artifacts/...`, or workspace path).
+    pub file_url: Option<String>,
     /// Artifact ID for `PartKind::Artifact`.
     pub artifact_id: Option<String>,
     /// Artifact URL (`/artifacts/<session>/<id>/...`) for `PartKind::Artifact`.
@@ -93,6 +97,8 @@ pub struct MessagePart {
     pub artifact_mode: Option<String>,
     /// Optional initial height in pixels for `PartKind::Artifact` inline mode.
     pub artifact_height: Option<u32>,
+    /// Nested tool calls executed inside this tool call (for example Python cells).
+    pub nested_calls: Vec<crate::events::NestedToolCallInfo>,
 }
 
 /// What kind of part this is.
@@ -346,10 +352,12 @@ impl SessionState {
                                 compaction_removed: None,
                                 file_name: None,
                                 file_mime: None,
+                                file_url: None,
                                 artifact_id: None,
                                 artifact_url: None,
                                 artifact_mode: None,
                                 artifact_height: None,
+                                nested_calls: Vec::new(),
                             },
                         )
                     }
@@ -371,10 +379,12 @@ impl SessionState {
                             compaction_removed: None,
                             file_name: None,
                             file_mime: None,
+                            file_url: None,
                             artifact_id: None,
                             artifact_url: None,
                             artifact_mode: None,
                             artifact_height: None,
+                            nested_calls: Vec::new(),
                         },
                     ),
                     Part::File(fp) => (
@@ -395,10 +405,12 @@ impl SessionState {
                             compaction_removed: None,
                             file_name: fp.filename.clone(),
                             file_mime: (!fp.mime.is_empty()).then(|| fp.mime.clone()),
+                            file_url: None,
                             artifact_id: None,
                             artifact_url: None,
                             artifact_mode: None,
                             artifact_height: None,
+                            nested_calls: Vec::new(),
                         },
                     ),
                     Part::Artifact(ap) => (
@@ -419,6 +431,7 @@ impl SessionState {
                             compaction_removed: None,
                             file_name: None,
                             file_mime: None,
+                            file_url: None,
                             artifact_id: Some(ap.artifact_id.clone()),
                             artifact_url: Some(ap.url.clone()),
                             artifact_mode: Some(match ap.mode {
@@ -426,6 +439,7 @@ impl SessionState {
                                 mew_message::ArtifactMode::Panel => "panel".into(),
                             }),
                             artifact_height: ap.height,
+                            nested_calls: Vec::new(),
                         },
                     ),
                     Part::ToolCall(tcp) => {
@@ -449,10 +463,12 @@ impl SessionState {
                                 compaction_removed: None,
                                 file_name: None,
                                 file_mime: None,
+                                file_url: None,
                                 artifact_id: None,
                                 artifact_url: None,
                                 artifact_mode: None,
                                 artifact_height: None,
+                                nested_calls: Vec::new(),
                             },
                         )
                     }
@@ -589,10 +605,15 @@ pub(crate) fn to_mobile_message(message: &mew_message::Message) -> Option<ChatMe
         mew_message::Role::Assistant => "assistant",
         mew_message::Role::System => "system",
     };
+    let nested_all = message
+        .assistant
+        .as_ref()
+        .map(|meta| &meta.nested_tool_calls[..])
+        .unwrap_or(&[]);
     let parts = message
         .parts
         .iter()
-        .filter_map(to_mobile_part)
+        .filter_map(|part| to_mobile_part(part, nested_all))
         .collect::<Vec<_>>();
     let assistant_meta = message.assistant.as_ref().map(|meta| {
         let model_id = meta
@@ -616,7 +637,27 @@ pub(crate) fn to_mobile_message(message: &mew_message::Message) -> Option<ChatMe
     })
 }
 
-fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
+fn to_mobile_nested_call(call: &mew_message::NestedToolCall) -> crate::events::NestedToolCallInfo {
+    let state = match call.status {
+        mew_message::NestedToolStatus::Running => "running",
+        mew_message::NestedToolStatus::Completed => "completed",
+        mew_message::NestedToolStatus::Error => "error",
+    };
+    crate::events::NestedToolCallInfo {
+        parent_call_id: call.parent_call_id.clone(),
+        call_id: call.call_id.clone(),
+        tool_name: call.tool_name.clone(),
+        input: serde_json::to_string(&call.input).unwrap_or_else(|_| "{}".into()),
+        state: state.into(),
+        error: call.error.clone(),
+        output_bytes: call.output_bytes.map(|n| n as u64),
+    }
+}
+
+fn to_mobile_part(
+    part: &mew_message::Part,
+    nested_all: &[mew_message::NestedToolCall],
+) -> Option<MessagePart> {
     let base = match part {
         mew_message::Part::Text(part) => {
             return Some(MessagePart {
@@ -635,10 +676,12 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
                 compaction_removed: None,
                 file_name: None,
                 file_mime: None,
+                file_url: None,
                 artifact_id: None,
                 artifact_url: None,
                 artifact_mode: None,
                 artifact_height: None,
+                nested_calls: Vec::new(),
             });
         }
         mew_message::Part::Reasoning(part) => {
@@ -658,10 +701,12 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
                 compaction_removed: None,
                 file_name: None,
                 file_mime: None,
+                file_url: None,
                 artifact_id: None,
                 artifact_url: None,
                 artifact_mode: None,
                 artifact_height: None,
+                nested_calls: Vec::new(),
             });
         }
         mew_message::Part::Compaction(part) => {
@@ -681,10 +726,12 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
                 compaction_removed: part.removed_count,
                 file_name: None,
                 file_mime: None,
+                file_url: None,
                 artifact_id: None,
                 artifact_url: None,
                 artifact_mode: None,
                 artifact_height: None,
+                nested_calls: Vec::new(),
             });
         }
         mew_message::Part::File(part) => {
@@ -704,10 +751,12 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
                 compaction_removed: None,
                 file_name: part.filename.clone(),
                 file_mime: (!part.mime.is_empty()).then(|| part.mime.clone()),
+                file_url: (!part.url.is_empty()).then(|| part.url.clone()),
                 artifact_id: None,
                 artifact_url: None,
                 artifact_mode: None,
                 artifact_height: None,
+                nested_calls: Vec::new(),
             });
         }
         mew_message::Part::Artifact(part) => {
@@ -727,6 +776,7 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
                 compaction_removed: None,
                 file_name: None,
                 file_mime: None,
+                file_url: None,
                 artifact_id: Some(part.artifact_id.clone()),
                 artifact_url: Some(part.url.clone()),
                 artifact_mode: Some(match part.mode {
@@ -734,6 +784,7 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
                     mew_message::ArtifactMode::Panel => "panel".into(),
                 }),
                 artifact_height: part.height,
+                nested_calls: Vec::new(),
             });
         }
         mew_message::Part::ToolCall(part) => part,
@@ -757,10 +808,16 @@ fn to_mobile_part(part: &mew_message::Part) -> Option<MessagePart> {
         compaction_removed: None,
         file_name: None,
         file_mime: None,
+        file_url: None,
         artifact_id: None,
         artifact_url: None,
         artifact_mode: None,
         artifact_height: None,
+        nested_calls: nested_all
+            .iter()
+            .filter(|call| call.parent_call_id == base.call_id)
+            .map(to_mobile_nested_call)
+            .collect(),
     })
 }
 

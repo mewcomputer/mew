@@ -339,6 +339,13 @@ pub enum ClientMessage {
         #[serde(default)]
         scoped_errors: bool,
     },
+    /// Read a workspace file (image, video, zip, etc.) as base64 bytes for
+    /// inline rendering or download on remote/mobile clients.
+    ReadFileBytes {
+        session_id: String,
+        path: String,
+        request_id: String,
+    },
     GitStatus {
         session_id: String,
         #[serde(default)]
@@ -1355,6 +1362,17 @@ pub enum ServerMessage {
         truncated: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
+    },
+    /// Binary workspace file response for inline media or download.
+    FileBytes {
+        request_id: String,
+        session_id: String,
+        path: String,
+        mime: String,
+        data_base64: String,
+        size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     FilePreviewError {
         session_id: String,

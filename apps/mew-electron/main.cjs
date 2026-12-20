@@ -137,7 +137,12 @@ async function start() {
     const request = parseRequest(value);
     switch (request.type) {
       case 'bootstrap': return { ...await support.request(request), browserMode: 'electron' };
-      case 'set_theme': return support.request(request);
+      case 'set_theme':
+      case 'list_nodes':
+      case 'add_node':
+      case 'rename_node':
+      case 'remove_node':
+        return support.request(request);
       case 'browser_update': return browsers.update(request);
       case 'browser_bind': return browsers.bind(request);
       case 'browser_close': return browsers.close(request);

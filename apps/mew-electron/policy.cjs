@@ -28,6 +28,22 @@ function parseRequest(value) {
         && ['system', 'light', 'dark'].includes(request.themeMode)
         && identity(request.lightTheme) && identity(request.darkTheme);
       break;
+    case 'list_nodes':
+      valid = object(request, ['type']);
+      break;
+    case 'add_node':
+      valid = object(request, ['type', 'payload', 'name'])
+        && typeof request.payload === 'string' && request.payload.trim().length > 0
+        && Buffer.byteLength(request.payload) <= 4096
+        && (request.name === undefined || (typeof request.name === 'string' && Buffer.byteLength(request.name) <= 256));
+      break;
+    case 'rename_node':
+      valid = object(request, ['type', 'nodeId', 'name'])
+        && identity(request.nodeId) && identity(request.name);
+      break;
+    case 'remove_node':
+      valid = object(request, ['type', 'nodeId']) && identity(request.nodeId);
+      break;
     case 'browser_close':
       valid = object(request, ['type', 'sessionId', 'tabId']) && identity(request.sessionId) && identity(request.tabId);
       break;
@@ -65,10 +81,20 @@ function isArtifactUrl(value, appUrl) {
   } catch { return false; }
 }
 
-function hostRequestAllowed(value, { appUrl, daemonUrl, frameUrl = '', isMainFrame = true, protectedPorts = new Set() }) {
+function isRelayUrl(value, daemonUrl) {
   try {
     const url = new URL(value);
-    if (isAppUrl(value, appUrl) || url.href === daemonUrl || ['data:', 'blob:', 'devtools:'].includes(url.protocol)) {
+    const base = new URL(daemonUrl);
+    if (url.protocol !== base.protocol || url.host !== base.host || url.username || url.password) {
+      return false;
+    }
+    return url.pathname === base.pathname || url.pathname.startsWith(`${base.pathname}/`);
+  } catch { return false; }
+}
+
+function hostRequestAllowed(value, { appUrl, daemonUrl, frameUrl = '', isMainFrame = true, protectedPorts = new Set() }) {
+  try {
+    if (isAppUrl(value, appUrl) || isRelayUrl(value, daemonUrl) || ['data:', 'blob:', 'devtools:'].includes(new URL(value).protocol)) {
       return true;
     }
     if (!isMainFrame && isArtifactUrl(frameUrl, appUrl)) {

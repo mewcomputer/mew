@@ -153,6 +153,7 @@ final class MockMobileCore: @preconcurrency MobileCoreProtocol {
     func readFilePreview(id: DaemonId, sessionId: String, path: String, maxBytes: UInt64?) {
         readFilePreviewCalls.append((id.nodeId, sessionId, path, maxBytes))
     }
+    func readFileBytes(id: DaemonId, sessionId: String, path: String, requestId: String) -> Bool { true }
     func listMentionCandidates(id: DaemonId) {
         listMentionCandidatesCalls.append(id.nodeId)
     }
@@ -243,6 +244,28 @@ final class MockMobileCore: @preconcurrency MobileCoreProtocol {
     func renameSession(id: DaemonId, sessionId: String, title: String) {
         sessionMutationCalls.append((id.nodeId, sessionId, "rename:\(title)"))
     }
+    func regenerateTitle(id: DaemonId, sessionId: String) {
+        sessionMutationCalls.append((id.nodeId, sessionId, "regenerate_title"))
+    }
+    func createGroup(id: DaemonId, name: String, color: String?) {
+        sessionMutationCalls.append((id.nodeId, "", "create_group:\(name)"))
+    }
+    func updateGroup(id: DaemonId, groupId: String, name: String?, color: String?, order: UInt32?) {
+        sessionMutationCalls.append((id.nodeId, groupId, "update_group"))
+    }
+    func deleteGroup(id: DaemonId, groupId: String) {
+        sessionMutationCalls.append((id.nodeId, groupId, "delete_group"))
+    }
+    func assignSessionGroup(id: DaemonId, sessionId: String, groupId: String?, position: UInt32?) {
+        sessionMutationCalls.append((id.nodeId, sessionId, "assign_group:\(groupId ?? "none")"))
+    }
+    func unflagFile(id: DaemonId, sessionId: String, path: String) {
+        sessionMutationCalls.append((id.nodeId, sessionId, "unflag:\(path)"))
+    }
+    func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16) -> Bool { true }
+    func terminalInput(id: DaemonId, terminalId: String, bytes: Data) -> Bool { true }
+    func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16) -> Bool { true }
+    func terminalClose(id: DaemonId, terminalId: String) -> Bool { true }
 
     func nodeId() -> String { nodeIdResult }
 

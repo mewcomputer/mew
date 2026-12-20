@@ -8,7 +8,10 @@ use tokio::task::JoinSet;
 use tracing::warn;
 
 mod desktop;
-pub use desktop::DesktopRelay;
+pub use desktop::{
+    pump_ws, send_error_and_close, DesktopRelay, DesktopRelayRoutes, DesktopRelayStream,
+    UpstreamHandler,
+};
 
 /// The built React app, or an empty directory when its assets are unavailable.
 static UI_DIST: Dir<'static> = include_dir!("$MEW_WEB_UI_DIST");

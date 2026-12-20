@@ -60,9 +60,81 @@ import {
   CircleAlert,
   ChevronUp,
   ArrowUp,
+  Laptop,
+  Server,
 } from "lucide-react";
 import { getClient } from "../lib/client-ref";
 import { createAndOpenSession } from "../lib/session-actions";
+import { useNodesStore } from "../lib/nodes";
+import { isDesktopHost } from "../lib/host";
+
+function MachineSwitcher() {
+  const nodes = useNodesStore((s) => s.nodes);
+  const activeNodeId = useNodesStore((s) => s.activeNodeId);
+  const switchNode = useNodesStore((s) => s.switchNode);
+  const hydrate = useNodesStore((s) => s.hydrate);
+  const router = useRouter();
+
+  useEffect(() => {
+    hydrate();
+  }, [hydrate]);
+
+  if (nodes.length <= 1) return null;
+  const active = nodes.find((n) => n.id === activeNodeId) ?? nodes[0];
+  const isLocal = active?.kind === "local";
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 w-full justify-between gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          aria-label="Switch machine"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            {isLocal ? <Laptop className="h-3.5 w-3.5 shrink-0" /> : <Server className="h-3.5 w-3.5 shrink-0" />}
+            <span className="truncate">{active?.name ?? "This computer"}</span>
+          </span>
+          <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-56">
+        <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+          Machines
+        </DropdownMenuLabel>
+        {nodes.map((node) => {
+          const selected = node.id === activeNodeId;
+          return (
+            <DropdownMenuItem
+              key={node.id}
+              onClick={() => void switchNode(node.id)}
+              className="flex items-center justify-between gap-2 text-xs"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {node.kind === "local" ? (
+                  <Laptop className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                ) : (
+                  <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                )}
+                <span className="truncate">{node.name}</span>
+              </span>
+              {selected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
+            </DropdownMenuItem>
+          );
+        })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => router.navigate({ to: "/settings" })}
+          className="text-xs text-muted-foreground"
+        >
+          <Settings className="mr-2 h-3.5 w-3.5" />
+          Manage machines…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 interface SessionRailProps {
   client: MewClient | null;
@@ -246,6 +318,7 @@ export function SessionRail({ client }: SessionRailProps) {
           }}><Search className="h-3.5 w-3.5" /></Button>
         </div>
         <Button onClick={() => handleNewSession(null, { scratch: true })} disabled={!client || connectionState !== "connected"} variant="ghost" size="sm" className="h-8 w-full justify-start gap-2 rounded-lg border border-sidebar-border/80 bg-sidebar-accent/40 px-2.5 text-xs font-medium text-sidebar-foreground shadow-2xs hover:bg-sidebar-accent"><Plus className="h-3.5 w-3.5 text-muted-foreground" />New chat</Button>
+        {isDesktopHost() && <MachineSwitcher />}
         {searchOpen && <Input ref={searchInput} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
           if (event.key !== "Escape") return;
           event.preventDefault();

@@ -1,5 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import { AutomationSettings } from "@/components/automation-settings";
+import { MachinesSettings } from "@/components/machines-settings";
 import { RemoteSettings } from "@/components/remote-settings";
 import { RouterSettings } from "@/components/router-settings";
 import { WebSearchSettings } from "@/components/web-search-settings";
@@ -255,7 +256,10 @@ export function SettingsPanel({
               {activeSection === "permissions" && <PermissionModeSection />}
 
               {activeSection === "remote" && (
-                <RemoteSettings client={getClient()} connected={connected} />
+                <div className="space-y-6">
+                  <MachinesSettings />
+                  <RemoteSettings client={getClient()} connected={connected} />
+                </div>
               )}
 
               {activeSection === "appearance" && (

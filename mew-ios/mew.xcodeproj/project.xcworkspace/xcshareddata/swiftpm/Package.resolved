@@ -49,7 +49,16 @@
       "location" : "https://github.com/espeon/SwiftStreamingMarkdown.git",
       "state" : {
         "branch" : "fix/remove-equatable-macro",
-        "revision" : "3ab43429a251863899fb3d00f5083c2ff1f8910c"
+        "revision" : "986825dfd9bc6350a644cd09359671eeeeefc49b"
+      }
+    },
+    {
+      "identity" : "swiftui-shimmer",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/markiv/SwiftUI-Shimmer",
+      "state" : {
+        "revision" : "0226e21f9bf355d40e07e5f5e1c33679d50e167f",
+        "version" : "1.5.1"
       }
     }
   ],

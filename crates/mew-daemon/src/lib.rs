@@ -553,6 +553,7 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
                 | ClientMessage::ListDir { .. }
                 | ClientMessage::ListFilesystemDir { .. }
                 | ClientMessage::ReadFilePreview { .. }
+                | ClientMessage::ReadFileBytes { .. }
                 | ClientMessage::GitStatus { .. }
                 | ClientMessage::ReadSessionDiff { .. }
                 | ClientMessage::ReadSessionFileDiff { .. }
@@ -606,6 +607,7 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
             | ClientMessage::ListDir { .. }
             | ClientMessage::ListFilesystemDir { .. }
             | ClientMessage::ReadFilePreview { .. }
+            | ClientMessage::ReadFileBytes { .. }
             | ClientMessage::GitStatus { .. }
             | ClientMessage::ReadSessionDiff { .. }
             | ClientMessage::ReadSessionFileDiff { .. }
@@ -3732,6 +3734,20 @@ where
                         }
                     }
                 }
+            }
+            ClientMessage::ReadFileBytes {
+                session_id,
+                path,
+                request_id,
+            } => {
+                let msg = crate::files::handle_read_file_bytes(
+                    &session_manager,
+                    request_id,
+                    &session_id,
+                    &path,
+                )
+                .await;
+                reply(msg);
             }
             ClientMessage::GitStatus {
                 session_id,

@@ -289,6 +289,11 @@ RustBuffer uniffi_mew_mobile_core_fn_method_mobilecore_add_daemon_with_token(uin
 void uniffi_mew_mobile_core_fn_method_mobilecore_archive_session(uint64_t ptr, RustBuffer id, RustBuffer session_id, int8_t archived, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_ASSIGN_SESSION_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_ASSIGN_SESSION_GROUP
+void uniffi_mew_mobile_core_fn_method_mobilecore_assign_session_group(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustBuffer group_id, RustBuffer position, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_ATTACH
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_ATTACH
 void uniffi_mew_mobile_core_fn_method_mobilecore_attach(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustCallStatus *_Nonnull out_status
@@ -307,6 +312,16 @@ void uniffi_mew_mobile_core_fn_method_mobilecore_cancel_ask_user(uint64_t ptr, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_CONNECT
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_CONNECT
 void uniffi_mew_mobile_core_fn_method_mobilecore_connect(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_CREATE_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_CREATE_GROUP
+void uniffi_mew_mobile_core_fn_method_mobilecore_create_group(uint64_t ptr, RustBuffer id, RustBuffer name, RustBuffer color, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_DELETE_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_DELETE_GROUP
+void uniffi_mew_mobile_core_fn_method_mobilecore_delete_group(uint64_t ptr, RustBuffer id, RustBuffer group_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_DELETE_SESSION
@@ -404,6 +419,11 @@ int8_t uniffi_mew_mobile_core_fn_method_mobilecore_read_automation_settings(uint
 int8_t uniffi_mew_mobile_core_fn_method_mobilecore_read_daemon_settings(uint64_t ptr, RustBuffer id, RustBuffer request_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_FILE_BYTES
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_FILE_BYTES
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_read_file_bytes(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustBuffer path, RustBuffer request_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_FILE_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_FILE_PREVIEW
 void uniffi_mew_mobile_core_fn_method_mobilecore_read_file_preview(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustBuffer path, RustBuffer max_bytes, RustCallStatus *_Nonnull out_status
@@ -412,6 +432,11 @@ void uniffi_mew_mobile_core_fn_method_mobilecore_read_file_preview(uint64_t ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_SESSION_DIFF
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_SESSION_DIFF
 int8_t uniffi_mew_mobile_core_fn_method_mobilecore_read_session_diff(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustBuffer request_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_REGENERATE_TITLE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_REGENERATE_TITLE
+void uniffi_mew_mobile_core_fn_method_mobilecore_regenerate_title(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_REMOVE_DAEMON
@@ -517,6 +542,36 @@ void uniffi_mew_mobile_core_fn_method_mobilecore_switch_model(uint64_t ptr, Rust
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_SWITCH_PERSONA
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_SWITCH_PERSONA
 void uniffi_mew_mobile_core_fn_method_mobilecore_switch_persona(uint64_t ptr, RustBuffer id, RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_CLOSE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_CLOSE
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_close(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_INPUT
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_INPUT
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_input(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, RustBuffer bytes, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_OPEN
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_open(uint64_t ptr, RustBuffer id, uint16_t rows, uint16_t cols, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_RESIZE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_RESIZE
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_resize(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, uint16_t rows, uint16_t cols, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_UNFLAG_FILE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_UNFLAG_FILE
+void uniffi_mew_mobile_core_fn_method_mobilecore_unflag_file(uint64_t ptr, RustBuffer id, RustBuffer session_id, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_UPDATE_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_UPDATE_GROUP
+void uniffi_mew_mobile_core_fn_method_mobilecore_update_group(uint64_t ptr, RustBuffer id, RustBuffer group_id, RustBuffer name, RustBuffer color, RustBuffer order, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_READ_JOB_OUTPUT
@@ -838,6 +893,12 @@ uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_archive_session(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_ASSIGN_SESSION_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_ASSIGN_SESSION_GROUP
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_assign_session_group(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_ATTACH
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_ATTACH
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_attach(void
@@ -859,6 +920,18 @@ uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_cancel_ask_user(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_CONNECT
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_CONNECT
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_connect(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_CREATE_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_CREATE_GROUP
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_create_group(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_DELETE_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_DELETE_GROUP
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_delete_group(void
     
 );
 #endif
@@ -976,6 +1049,12 @@ uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_read_daemon_settings(
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_READ_FILE_BYTES
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_READ_FILE_BYTES
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_read_file_bytes(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_READ_FILE_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_READ_FILE_PREVIEW
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_read_file_preview(void
@@ -985,6 +1064,12 @@ uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_read_file_preview(voi
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_READ_SESSION_DIFF
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_READ_SESSION_DIFF
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_read_session_diff(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_REGENERATE_TITLE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_REGENERATE_TITLE
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_regenerate_title(void
     
 );
 #endif
@@ -1111,6 +1196,42 @@ uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_switch_model(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_SWITCH_PERSONA
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_SWITCH_PERSONA
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_switch_persona(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_CLOSE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_CLOSE
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_close(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_INPUT
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_INPUT
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_input(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_OPEN
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_open(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_RESIZE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_RESIZE
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_resize(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_UNFLAG_FILE
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_UNFLAG_FILE
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_unflag_file(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_UPDATE_GROUP
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_UPDATE_GROUP
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_update_group(void
     
 );
 #endif

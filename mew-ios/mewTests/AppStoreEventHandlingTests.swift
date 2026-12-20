@@ -202,7 +202,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
         let part = MessagePart(id: "tool", kind: .toolCall, text: nil, toolName: "read", toolState: "completed",
             toolInput: "{}", toolOutput: "file contents", toolError: nil, toolCallId: "call",
             toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-            fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+            fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         let message = ChatMessage(id: "assistant", role: "assistant", parts: [part], assistantMeta: nil, steered: false, cancelled: false)
         let controller = UIHostingController(rootView: MessageItemView(message: message, fontChoice: .system, disclosures: .constant(ToolDisclosures()))
             .environment(\.dynamicTypeSize, .large))
@@ -217,7 +217,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
                 toolInput: name == "write" ? "{\"path\":\"main.rs\"}" : "{\"command\":\"cargo test\"}",
                 toolOutput: "done", toolError: nil, toolCallId: "call-\(index)",
                 toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-                fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+                fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         }
         let message = ChatMessage(id: "assistant", role: "assistant", parts: parts, assistantMeta: nil, steered: false, cancelled: false)
         let controller = UIHostingController(rootView: MessageItemView(message: message, fontChoice: .system, disclosures: .constant(ToolDisclosures()))
@@ -230,7 +230,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             MessagePart(id: "tool-\(index)", kind: .toolCall, text: nil, toolName: "bash", toolState: "completed",
                 toolInput: "{\"command\":\"cargo test\"}", toolOutput: "tests passed", toolError: nil,
                 toolCallId: "call-\(index)", toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-                fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+                fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         }
         let rounds = parts.enumerated().flatMap { index, part -> [ChatMessage] in
             [ChatMessage(id: "round-\(index)", role: "assistant", parts: [part], assistantMeta: nil, steered: false, cancelled: false),
@@ -255,7 +255,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
         let part = MessagePart(id: "one", kind: .toolCall, text: nil, toolName: "bash", toolState: "completed",
             toolInput: "{}", toolOutput: nil, toolError: nil, toolCallId: "one",
             toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-            fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+            fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         var second = part
         second.id = "two"
         store.messages = [ChatMessage(id: "first", role: "assistant", parts: [part], assistantMeta: nil, steered: false, cancelled: false),
@@ -271,7 +271,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             MessagePart(id: "tool-\(index)", kind: .toolCall, text: nil, toolName: "bash", toolState: "completed",
                 toolInput: "{\"command\":\"cargo test\"}", toolOutput: "tests passed", toolError: nil,
                 toolCallId: "call-\(index)", toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-                fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+                fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         }
         var disclosures = ToolDisclosures()
         disclosures.setGroupExpanded(true, parts: Array(parts.suffix(2)))
@@ -381,7 +381,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             ChatMessage(id: text, role: "user", parts: [MessagePart(id: text, kind: .text, text: text,
                 toolName: nil, toolState: nil, toolInput: nil, toolOutput: nil, toolError: nil,
                 toolCallId: nil, toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-                fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)],
+                fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])],
                 assistantMeta: nil, steered: false, cancelled: false)
         }
         return DaemonSnapshot(sessions: [SessionInfo(sessionId: "sess-1", title: "History", messages: messages,
@@ -389,7 +389,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             inputTokens: 0, outputTokens: 0, turns: 0, todos: [], historyBefore: before, subagents: [], jobs: [])],
             attachedSession: "sess-1", pendingPermissions: [], pendingAskUser: [], models: [],
             daemonVersion: nil, permissionMode: nil, currentModel: nil, currentProvider: nil,
-            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
     }
 
     func testOlderHistoryKeepsMessagesUntilTheSelectedPageArrives() {
@@ -445,7 +445,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             MessagePart(id: id, kind: .text, text: text, toolName: nil, toolState: nil,
                 toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
                 toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-                fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+                fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         }
         snapshot.sessions[0].messages.append(ChatMessage(id: "assistant", role: "assistant", parts: parts, assistantMeta: nil, steered: false, cancelled: false))
         mock.snapshotResult = snapshot
@@ -635,7 +635,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
         mock.snapshotResult = DaemonSnapshot(sessions: [], attachedSession: "sess-1", pendingPermissions: [],
             pendingAskUser: [], models: [], daemonVersion: nil, permissionMode: nil,
             currentModel: nil, currentProvider: nil, thinkingVariant: nil,
-            currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
         store.daemonStatuses["daemon-1"] = .connected
         mock.promptAccepted = false
         store.lastPrompt["sess-1"] = "previous"
@@ -659,7 +659,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
         mock.snapshotResult = DaemonSnapshot(sessions: [], attachedSession: "sess-1", pendingPermissions: [],
             pendingAskUser: [], models: [], daemonVersion: nil, permissionMode: nil,
             currentModel: nil, currentProvider: nil, thinkingVariant: nil,
-            currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
         store.daemonStatuses["daemon-1"] = .connected
         XCTAssertTrue(store.sendPrompt("first"))
         XCTAssertFalse(store.isStreaming)
@@ -753,7 +753,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
         mock.snapshotResult = DaemonSnapshot(sessions: [other, selected], attachedSession: "sess-1",
             pendingPermissions: [], pendingAskUser: [], models: [], daemonVersion: nil,
             permissionMode: nil, currentModel: nil, currentProvider: nil, thinkingVariant: nil,
-            currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
         store.handleEvent(.sessionReloaded(daemon: "daemon-2", sessionId: "sess-1"))
         XCTAssertFalse(store.isStreaming)
         store.handleEvent(.sessionReloaded(daemon: "daemon-1", sessionId: "sess-1"))
@@ -1128,7 +1128,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             models: [], daemonVersion: nil,
             permissionMode: "standard",
             currentModel: nil, currentProvider: nil, thinkingVariant: nil,
-            currentPersona: nil, availablePersonas: [], automationSettings: nil
+            currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: []
         )
         mock.snapshotResult = snap
         store.handleEvent(.sessionReloaded(daemon: "daemon-1", sessionId: "sess-1"))
@@ -1265,7 +1265,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             permissionMode: "standard",
             currentModel: "gpt-4", currentProvider: "openai",
             thinkingVariant: "high", currentPersona: nil,
-            availablePersonas: [], automationSettings: nil
+            availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: []
         )
         mock.snapshotResult = snap
         store.handleEvent(.sessionReloaded(daemon: "daemon-1", sessionId: "sess-1"))
@@ -1284,7 +1284,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
             sessions: [], attachedSession: "sess-1", pendingPermissions: [],
             pendingAskUser: [], models: [], daemonVersion: nil, permissionMode: nil,
             currentModel: nil, currentProvider: nil, thinkingVariant: nil,
-            currentPersona: nil, availablePersonas: [], automationSettings: nil
+            currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: []
         )
         store.daemonStatuses["daemon-1"] = .connected
 
@@ -1363,7 +1363,7 @@ final class AppStoreEventHandlingTests: XCTestCase {
                 parts: [MessagePart(id: "up-1", kind: .text, text: "hello", toolName: nil, toolState: nil,
                     toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
                     toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-                    fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)],
+                    fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])],
                 assistantMeta: nil, steered: false, cancelled: false
             )
         ]
@@ -1441,7 +1441,9 @@ final class AppStoreEventHandlingTests: XCTestCase {
             toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
             toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
             fileName: "shot.png", fileMime: "image/png",
-            artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil
+            fileUrl: nil,
+            artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil,
+            nestedCalls: []
         )
         let grouped = ConversationItem.grouped(messages: [
             ChatMessage(id: "u-img", role: "user", parts: [filePart], assistantMeta: nil, steered: false, cancelled: false)
@@ -1492,5 +1494,121 @@ final class FileDirectiveTests: XCTestCase {
 
         XCTAssertNotNil(content)
         XCTAssertTrue(content?.containsAttachments(in: NSRange(location: 0, length: content?.length ?? 0)) == true)
+    }
+}
+
+@MainActor
+final class MultinodeParityTests: XCTestCase {
+    func testGroupsSessionMetaAndRegenerateTitle() {
+        let mock = MockMobileCore()
+        let store = AppStore()
+        store.injectCore(mock)
+        let daemonId = "node-1"
+        store.daemons = [
+            DaemonEntry(nodeId: daemonId, name: "Mac", addedAt: 0, lastConnectedAt: nil,
+                        lastKnownVersion: nil, keepConnected: true, pairingToken: nil)
+        ]
+        store.daemonStatuses[daemonId] = .connected
+        store.sessionLists[daemonId] = [
+            SessionSummary(sessionId: "s1", title: "Old", state: "idle", archived: false,
+                           pinned: false, pendingPermissions: 0, pendingQuestions: 0, usageCost: 0,
+                           cwd: "/tmp", scratch: false, model: nil, provider: nil, createdAt: 0,
+                           lastMessageAt: nil, lastTurnFailed: false, groupId: nil,
+                           inputTokens: 0, outputTokens: 0, turns: 0, contextTokens: nil)
+        ]
+
+        store.handleEvent(.groupsUpdated(
+            daemon: daemonId,
+            groups: [GroupInfo(id: "g1", name: "Work", color: "#3366ff", order: 0)]
+        ))
+        XCTAssertEqual(store.groupsByDaemon[daemonId]?.map(\.name), ["Work"])
+
+        store.handleEvent(.sessionMetaChanged(
+            daemon: daemonId, sessionId: "s1", archived: false, pinned: true, groupId: "g1"
+        ))
+        XCTAssertEqual(store.sessionLists[daemonId]?.first?.pinned, true)
+        XCTAssertEqual(store.sessionLists[daemonId]?.first?.groupId, "g1")
+
+        store.createGroup(daemonNodeId: daemonId, name: "  Personal  ")
+        store.assignSessionGroup("s1", daemonNodeId: daemonId, groupId: "g1")
+        store.regenerateTitle("s1", daemonNodeId: daemonId)
+        XCTAssertEqual(mock.sessionMutationCalls.map(\.action), [
+            "create_group:Personal",
+            "assign_group:g1",
+            "regenerate_title",
+        ])
+    }
+
+    func testNestedToolsFlaggedFilesAndTerminalEvents() {
+        let mock = MockMobileCore()
+        let store = AppStore()
+        store.injectCore(mock)
+        let daemonId = "node-1"
+        store.selectedDaemonId = DaemonId(nodeId: daemonId)
+        store.selectedSessionId = "s1"
+        store.daemonStatuses[daemonId] = .connected
+
+        store.handleEvent(.nestedToolStarted(
+            daemon: daemonId, sessionId: "s1", parentCallId: "py1",
+            callId: "n1", toolName: "read", input: "{\"path\":\"a.rs\"}"
+        ))
+        store.handleEvent(.nestedToolEnded(
+            daemon: daemonId, sessionId: "s1", parentCallId: "py1",
+            callId: "n1", success: true, error: nil, outputBytes: 42
+        ))
+        let parentPart = MessagePart(
+            id: "p1", kind: .toolCall, text: nil, toolName: "python", toolState: "running",
+            toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: "py1",
+            toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
+            fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil,
+            artifactMode: nil, artifactHeight: nil, nestedCalls: []
+        )
+        let merged = store.mergedNestedCalls(for: parentPart)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].state, "completed")
+        XCTAssertEqual(merged[0].outputBytes, 42)
+
+        store.handleEvent(.flaggedFilesUpdated(
+            daemon: daemonId, sessionId: "s1",
+            files: [FlaggedFileInfo(path: "src/lib.rs", reason: "check")]
+        ))
+        XCTAssertEqual(store.flaggedFilesBySession["s1"]?.map(\.path), ["src/lib.rs"])
+        store.unflagFile(sessionId: "s1", path: "src/lib.rs")
+        XCTAssertTrue(mock.sessionMutationCalls.contains { $0.action == "unflag:src/lib.rs" })
+
+        store.openTerminal(daemonNodeId: daemonId)
+        store.handleEvent(.terminalOpened(daemon: daemonId, terminalId: "t1"))
+        XCTAssertEqual(store.activeTerminalId, "t1")
+        let ansiBytes = Data("\u{1B}[32mhello\u{1B}[0m\r\n".utf8)
+        store.handleEvent(.terminalOutput(daemon: daemonId, terminalId: "t1", bytes: ansiBytes))
+        XCTAssertEqual(store.terminalOutput, "hello\n")
+        store.handleEvent(.terminalExited(daemon: daemonId, terminalId: "t1", status: "exit 0"))
+        XCTAssertNil(store.activeTerminalId)
+        XCTAssertEqual(store.terminalStatus, "exit 0")
+    }
+
+    func testMediaClassificationExtractionAndLinkRewriting() {
+        XCTAssertEqual(MediaKind.classify(path: "shot.png"), .image)
+        XCTAssertEqual(MediaKind.classify(path: "demo.mp4"), .video)
+        XCTAssertEqual(MediaKind.classify(path: "clip.mov"), .video)
+        XCTAssertEqual(MediaKind.classify(path: "bundle.zip"), .downloadable)
+        XCTAssertEqual(MediaKind.classify(path: "main.rs"), .text)
+
+        let text = """
+        Here is the screenshot ![preview](out/shot.png) and [recording](out/demo.mp4) and [archive](dist/app.zip).
+        See also :file[clip]{path="clip.mov"} and [web](https://example.com/video.mp4).
+        ```md
+        ![ignored](inside/fence.png)
+        ```
+        """
+        let refs = MarkdownMediaExtractor.extract(from: text)
+        XCTAssertEqual(refs.map(\.path), ["out/shot.png", "out/demo.mp4", "dist/app.zip", "clip.mov"])
+        XCTAssertEqual(refs.map(\.kind), [.image, .video, .downloadable, .video])
+
+        let rewritten = FileDirective.markdown(text)
+        XCTAssertTrue(rewritten.contains("mew-file://open?"))
+        XCTAssertTrue(rewritten.contains("https://example.com/video.mp4"))
+        XCTAssertFalse(rewritten.contains("](out/demo.mp4)"))
+        XCTAssertFalse(rewritten.contains("](dist/app.zip)"))
     }
 }

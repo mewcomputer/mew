@@ -66,7 +66,7 @@ mew-agy = { path = "../mew-agy" }
 
 [features]
 default = ["iroh"]
-iroh = ["dep:iroh", "dep:qrcode", "mew-daemon/iroh"]
+iroh = ["dep:iroh", "dep:qrcode", "mew-daemon/iroh", "mew-client-core/iroh"]
 
 [dev-dependencies]
 serde_yaml = "0.9"

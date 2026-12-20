@@ -14,10 +14,7 @@ use anyhow::{Context, Result};
 use futures::{SinkExt, StreamExt};
 use iroh::{Endpoint, SecretKey};
 use tokio::sync::{mpsc, Notify};
-use tokio_tungstenite::client_async_with_config;
-use tokio_tungstenite::tungstenite::{
-    client::ClientRequestBuilder, protocol::WebSocketConfig, Message,
-};
+use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
 use mew_message::{Part, ProviderEventWire};
@@ -35,7 +32,7 @@ pub use registry::{DaemonEntry, DaemonId, DaemonRegistry};
 pub use state::{AutomationSettings, DaemonSnapshot, SessionState};
 
 /// The ALPN used by the mew daemon's iroh listener.
-pub const MEW_ALPN: &[u8] = b"mew/wire/0";
+pub const MEW_ALPN: &[u8] = mew_client_core::MEW_ALPN;
 
 uniffi::setup_scaffolding!();
 
@@ -92,60 +89,16 @@ pub struct DialInfo {
 /// function since it's the most likely thing to change post-stage-1.
 #[uniffi::export]
 pub fn parse_dial_info(payload: String) -> Result<DialInfo, CoreError> {
-    parse_dial_info_impl(&payload)
-        .map(|(node_id, name, pairing_token)| DialInfo {
-            node_id,
-            name,
-            pairing_token,
+    mew_client_core::parse_dial_info(&payload)
+        .map(|info| DialInfo {
+            node_id: info.node_id,
+            name: info.name,
+            pairing_token: info.pairing_token,
         })
         .map_err(|e| CoreError::ParseFailed {
             reason: e.to_string(),
         })
 }
-
-fn parse_dial_info_impl(payload: &str) -> Result<(String, Option<String>, Option<String>)> {
-    let payload = payload.trim();
-
-    // URL-scheme format: computer.mew.mew://<node_id>
-    // This is what `mew pair` puts in the QR code.
-    if let Some(rest) = payload.strip_prefix("computer.mew.mew://") {
-        if rest.is_empty() {
-            return Err(anyhow::anyhow!("computer.mew.mew:// payload is empty"));
-        }
-        let (node_id, pairing_token) = rest
-            .split_once("?token=")
-            .map(|(node_id, token)| (node_id, Some(token.to_string())))
-            .unwrap_or((rest, None));
-        // Validate it's a real NodeId.
-        iroh::PublicKey::from_str(node_id)
-            .map_err(|e| anyhow::anyhow!("invalid NodeId in URL scheme: {e}"))?;
-        return Ok((node_id.to_string(), None, pairing_token));
-    }
-
-    // Legacy versioned format: mew001:<node_id> or mew001:{json}
-    if let Some(rest) = payload.strip_prefix("mew001:") {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(rest) {
-            let node_id = json
-                .get("node_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("mew001 payload missing node_id field"))?;
-            let name = json.get("name").and_then(|v| v.as_str()).map(String::from);
-            let token = json.get("token").and_then(|v| v.as_str()).map(String::from);
-            return Ok((node_id.to_string(), name, token));
-        }
-        if rest.is_empty() {
-            return Err(anyhow::anyhow!("mew001 payload is empty"));
-        }
-        return Ok((rest.to_string(), None, None));
-    }
-
-    // Raw NodeId — validate it parses as a PublicKey.
-    iroh::PublicKey::from_str(payload)
-        .map_err(|e| anyhow::anyhow!("invalid NodeId '{payload}': {e}"))?;
-    Ok((payload.to_string(), None, None))
-}
-
-use std::str::FromStr;
 
 /// One instance per app launch. Owns the iroh endpoint and manages
 /// connections to multiple daemons.
@@ -404,6 +357,7 @@ impl DaemonConnection {
                 | ClientMessage::ListMentionCandidates
                 | ClientMessage::SwitchPersona { .. }
                 | ClientMessage::ReadFilePreview { .. }
+                | ClientMessage::ReadFileBytes { .. }
                 | ClientMessage::ReadSessionDiff { .. }
                 | ClientMessage::LoadSessionHistory { .. }
                 | ClientMessage::ReadSubagentHistory { .. }
@@ -423,6 +377,7 @@ impl DaemonConnection {
                 || session_id != *self.state.requested_session.lock().unwrap()
                 || matches!(&message, ClientMessage::ReadSessionDiff { session_id: requested, .. }
                     | ClientMessage::ReadFilePreview { session_id: requested, .. }
+                    | ClientMessage::ReadFileBytes { session_id: requested, .. }
                     | ClientMessage::LoadSessionHistory { session_id: requested, .. }
                     | ClientMessage::ReadSubagentHistory { session_id: requested, .. }
                     | ClientMessage::ReadJobOutput { session_id: requested, .. }
@@ -1047,6 +1002,28 @@ impl MobileCore {
         }
     }
 
+    /// Read a workspace file (image, video, zip, etc.) as base64 bytes.
+    /// Response arrives as `CoreEvent::FileBytesLoaded`.
+    pub fn read_file_bytes(
+        &self,
+        id: DaemonId,
+        session_id: String,
+        path: String,
+        request_id: String,
+    ) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| {
+                conn.send(ClientMessage::ReadFileBytes {
+                    session_id,
+                    path,
+                    request_id,
+                })
+            })
+    }
+
     /// List available skills and subagents for the attached session.
     /// Response arrives as `CoreEvent::MentionCandidates`.
     pub fn list_mention_candidates(&self, id: DaemonId) {
@@ -1270,6 +1247,118 @@ impl MobileCore {
         }
     }
 
+    /// Create a session organization group on the daemon.
+    pub fn create_group(&self, id: DaemonId, name: String, color: Option<String>) {
+        let conns = self.connections.lock().unwrap();
+        if let Some(conn) = conns.get(&id.node_id) {
+            let _ = conn.send(ClientMessage::CreateGroup { name, color });
+        }
+    }
+
+    /// Rename, recolor, or reorder a session organization group.
+    pub fn update_group(
+        &self,
+        id: DaemonId,
+        group_id: String,
+        name: Option<String>,
+        color: Option<String>,
+        order: Option<u32>,
+    ) {
+        let conns = self.connections.lock().unwrap();
+        if let Some(conn) = conns.get(&id.node_id) {
+            let _ = conn.send(ClientMessage::UpdateGroup {
+                group_id,
+                name,
+                color,
+                order,
+            });
+        }
+    }
+
+    /// Delete a session organization group (sessions become ungrouped).
+    pub fn delete_group(&self, id: DaemonId, group_id: String) {
+        let conns = self.connections.lock().unwrap();
+        if let Some(conn) = conns.get(&id.node_id) {
+            let _ = conn.send(ClientMessage::DeleteGroup { group_id });
+        }
+    }
+
+    /// Assign or remove a session from a group.
+    pub fn assign_session_group(
+        &self,
+        id: DaemonId,
+        session_id: String,
+        group_id: Option<String>,
+        position: Option<u32>,
+    ) {
+        let conns = self.connections.lock().unwrap();
+        if let Some(conn) = conns.get(&id.node_id) {
+            let _ = conn.send(ClientMessage::AssignSessionGroup {
+                session_id,
+                group_id,
+                position,
+            });
+        }
+    }
+
+    /// Ask the daemon to regenerate a session's title.
+    pub fn regenerate_title(&self, id: DaemonId, session_id: String) {
+        let conns = self.connections.lock().unwrap();
+        if let Some(conn) = conns.get(&id.node_id) {
+            let _ = conn.send(ClientMessage::RegenerateTitle { session_id });
+        }
+    }
+
+    /// Remove a flagged file from the session's review list.
+    pub fn unflag_file(&self, id: DaemonId, session_id: String, path: String) {
+        let conns = self.connections.lock().unwrap();
+        if let Some(conn) = conns.get(&id.node_id) {
+            let _ = conn.send(ClientMessage::UnflagFile { session_id, path });
+        }
+    }
+
+    /// Open a native PTY terminal shell on the daemon.
+    pub fn terminal_open(&self, id: DaemonId, rows: u16, cols: u16) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| conn.send(ClientMessage::TerminalOpen { rows, cols }))
+    }
+
+    /// Write raw bytes to an active PTY terminal's stdin.
+    pub fn terminal_input(&self, id: DaemonId, terminal_id: String, bytes: Vec<u8>) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| conn.send(ClientMessage::TerminalInput { terminal_id, bytes }))
+    }
+
+    /// Resize an active PTY terminal grid.
+    pub fn terminal_resize(&self, id: DaemonId, terminal_id: String, rows: u16, cols: u16) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| {
+                conn.send(ClientMessage::TerminalResize {
+                    terminal_id,
+                    rows,
+                    cols,
+                })
+            })
+    }
+
+    /// Close an active PTY terminal shell.
+    pub fn terminal_close(&self, id: DaemonId, terminal_id: String) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| conn.send(ClientMessage::TerminalClose { terminal_id }))
+    }
+
     /// Set the event listener. Events are delivered on the tokio runtime.
     /// Also updates existing connections so set_listener works after connect.
     pub fn set_listener(&self, listener: Arc<dyn CoreListener>) {
@@ -1304,6 +1393,34 @@ impl MobileCore {
         let current_persona = conn.state.current_persona.lock().unwrap().clone();
         let available_personas = conn.state.available_personas.lock().unwrap().clone();
 
+        let (groups, flagged_files) = {
+            let client = conn.state.client_state.lock().unwrap();
+            let groups = client
+                .groups
+                .iter()
+                .map(|g| crate::events::GroupInfo {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    color: g.color.clone(),
+                    order: g.order,
+                })
+                .collect();
+            let flagged_files = attached
+                .as_deref()
+                .and_then(|sid| client.session(sid))
+                .map(|s| {
+                    s.flagged_files
+                        .iter()
+                        .map(|f| crate::events::FlaggedFileInfo {
+                            path: f.path.clone(),
+                            reason: f.reason.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (groups, flagged_files)
+        };
+
         let mut snap = DaemonSnapshot {
             attached_session: attached.clone(),
             models,
@@ -1315,6 +1432,8 @@ impl MobileCore {
             current_persona,
             available_personas,
             automation_settings: *conn.state.automation_settings.lock().unwrap(),
+            groups,
+            flagged_files,
             ..Default::default()
         };
         if let Some(ss) = session_state.as_ref() {
@@ -1533,35 +1652,7 @@ async fn connect_and_run(
         status: DaemonStatus::Connecting,
     });
 
-    // Parse the node_id into a PublicKey for connecting.
-    let public_key: iroh::PublicKey = node_id
-        .parse()
-        .context("parse daemon NodeId as PublicKey")?;
-    let endpoint_addr = iroh::EndpointAddr::new(public_key);
-
-    let conn = endpoint
-        .connect(endpoint_addr, MEW_ALPN)
-        .await
-        .context("connect to daemon over iroh")?;
-
-    // Open a bidirectional stream. Must write immediately (spec note #3).
-    let (send_stream, recv_stream) = conn.open_bi().await.context("open bi stream")?;
-    let iroh_stream = IrohStreamWrapper::new(send_stream, recv_stream);
-
-    // WebSocket upgrade over the QUIC stream.
-    let req = ClientRequestBuilder::new("ws://daemon.mew/".parse().unwrap())
-        .with_header("Host", "daemon.mew")
-        .with_header("Connection", "Upgrade")
-        .with_header("Upgrade", "websocket")
-        .with_header("Sec-WebSocket-Version", "13")
-        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
-    let config = WebSocketConfig {
-        max_frame_size: None,
-        ..WebSocketConfig::default()
-    };
-    let (mut ws, _resp) = client_async_with_config(req, iroh_stream, Some(config))
-        .await
-        .context("websocket handshake over iroh")?;
+    let mut ws = mew_client_core::dial_iroh_ws(endpoint, node_id).await?;
 
     // Iroh connections must complete the daemon's transport-level handshake
     // before sending normal protocol messages. A node that is already paired
@@ -2117,6 +2208,27 @@ fn translate_message(
             });
         }
 
+        ServerMessage::FileBytes {
+            request_id,
+            session_id,
+            path,
+            mime,
+            data_base64,
+            size,
+            error,
+        } => {
+            events.push(CoreEvent::FileBytesLoaded {
+                daemon: d,
+                request_id: request_id.clone(),
+                session_id: session_id.clone(),
+                path: path.clone(),
+                mime: mime.clone(),
+                data_base64: data_base64.clone(),
+                size: *size,
+                error: error.clone(),
+            });
+        }
+
         ServerMessage::SessionHistory { .. } => {
             let mut ss_lock = conn_state.session_state.lock().unwrap();
             let session_id = ss_lock.as_mut().map(|s| {
@@ -2381,10 +2493,12 @@ fn translate_message(
                         compaction_removed: None,
                         file_name: None,
                         file_mime: None,
+                        file_url: None,
                         artifact_id: None,
                         artifact_url: None,
                         artifact_mode: None,
                         artifact_height: None,
+                        nested_calls: Vec::new(),
                     }],
                     assistant_meta: None,
                     steered: *steered,
@@ -2976,10 +3090,128 @@ fn translate_message(
                 manifests: mobile_manifests,
             });
         }
+        ServerMessage::GroupList { groups } | ServerMessage::GroupsChanged { groups } => {
+            events.push(CoreEvent::GroupsUpdated {
+                daemon: daemon_id.to_string(),
+                groups: groups
+                    .iter()
+                    .map(|g| crate::events::GroupInfo {
+                        id: g.id.clone(),
+                        name: g.name.clone(),
+                        color: g.color.clone(),
+                        order: g.order,
+                    })
+                    .collect(),
+            });
+        }
+        ServerMessage::SessionMetaChanged {
+            session_id,
+            archived,
+            pinned,
+            group_id,
+        } => {
+            events.push(CoreEvent::SessionMetaChanged {
+                daemon: daemon_id.to_string(),
+                session_id: session_id.clone(),
+                archived: *archived,
+                pinned: *pinned,
+                group_id: group_id.clone(),
+            });
+        }
+        ServerMessage::NestedToolStart {
+            parent_call_id,
+            call_id,
+            tool_name,
+            input,
+        } => {
+            let sid = conn_state
+                .client_state
+                .lock()
+                .unwrap()
+                .attached_session
+                .clone()
+                .unwrap_or_default();
+            events.push(CoreEvent::NestedToolStarted {
+                daemon: daemon_id.to_string(),
+                session_id: sid,
+                parent_call_id: parent_call_id.clone(),
+                call_id: call_id.clone(),
+                tool_name: tool_name.clone(),
+                input: serde_json::to_string(input).unwrap_or_else(|_| "{}".into()),
+            });
+        }
+        ServerMessage::NestedToolEnd {
+            parent_call_id,
+            call_id,
+            success,
+            error,
+            output_bytes,
+        } => {
+            let sid = conn_state
+                .client_state
+                .lock()
+                .unwrap()
+                .attached_session
+                .clone()
+                .unwrap_or_default();
+            events.push(CoreEvent::NestedToolEnded {
+                daemon: daemon_id.to_string(),
+                session_id: sid,
+                parent_call_id: parent_call_id.clone(),
+                call_id: call_id.clone(),
+                success: *success,
+                error: error.clone(),
+                output_bytes: output_bytes.map(|n| n as u64),
+            });
+        }
+        ServerMessage::FlaggedFilesChanged { session_id, files } => {
+            events.push(CoreEvent::FlaggedFilesUpdated {
+                daemon: daemon_id.to_string(),
+                session_id: session_id.clone(),
+                files: files
+                    .iter()
+                    .map(|f| crate::events::FlaggedFileInfo {
+                        path: f.path.clone(),
+                        reason: f.reason.clone(),
+                    })
+                    .collect(),
+            });
+        }
+        ServerMessage::TerminalOpened { terminal_id } => {
+            events.push(CoreEvent::TerminalOpened {
+                daemon: daemon_id.to_string(),
+                terminal_id: terminal_id.clone(),
+            });
+        }
+        ServerMessage::TerminalOutput { terminal_id, bytes } => {
+            events.push(CoreEvent::TerminalOutput {
+                daemon: daemon_id.to_string(),
+                terminal_id: terminal_id.clone(),
+                bytes: bytes.clone(),
+            });
+        }
+        ServerMessage::TerminalExited {
+            terminal_id,
+            status,
+        } => {
+            events.push(CoreEvent::TerminalExited {
+                daemon: daemon_id.to_string(),
+                terminal_id: terminal_id.clone(),
+                status: status.clone(),
+            });
+        }
+        ServerMessage::TerminalError {
+            terminal_id,
+            message,
+        } => {
+            events.push(CoreEvent::TerminalError {
+                daemon: daemon_id.to_string(),
+                terminal_id: terminal_id.clone(),
+                message: message.clone(),
+            });
+        }
         ServerMessage::ToolStart { .. }
         | ServerMessage::ToolEnd { .. }
-        | ServerMessage::NestedToolStart { .. }
-        | ServerMessage::NestedToolEnd { .. }
         | ServerMessage::ToolProgress { .. }
         | ServerMessage::SubagentStart { .. }
         | ServerMessage::SubagentStatus { .. }
@@ -2990,8 +3222,6 @@ fn translate_message(
         | ServerMessage::SessionSummaryChanged { .. }
         | ServerMessage::SessionStatsChanged { .. }
         | ServerMessage::SessionUsageChanged { .. }
-        | ServerMessage::GroupList { .. }
-        | ServerMessage::GroupsChanged { .. }
         | ServerMessage::DirListingError { .. }
         | ServerMessage::FilesystemDirListing { .. }
         | ServerMessage::GitStatusResult { .. }
@@ -3000,18 +3230,12 @@ fn translate_message(
         | ServerMessage::TodoUpdateError { .. }
         | ServerMessage::BrowserPageRegistration { .. }
         | ServerMessage::FsChanged { .. }
-        | ServerMessage::SessionMetaChanged { .. }
         | ServerMessage::SessionIndex { .. }
-        | ServerMessage::FlaggedFilesChanged { .. }
         | ServerMessage::RemoteReady { .. }
         | ServerMessage::BrowserSnapshot { .. }
         | ServerMessage::BrowserScreenshot { .. }
         | ServerMessage::BrowserState { .. }
         | ServerMessage::BrowserError { .. }
-        | ServerMessage::TerminalOpened { .. }
-        | ServerMessage::TerminalOutput { .. }
-        | ServerMessage::TerminalExited { .. }
-        | ServerMessage::TerminalError { .. }
         | ServerMessage::AttachmentUploaded { .. }
         | ServerMessage::AttachmentData { .. }
         | ServerMessage::PromptReceipt { .. } => {}
@@ -3059,10 +3283,12 @@ fn translate_message(
                             compaction_removed: removed_u32,
                             file_name: None,
                             file_mime: None,
+                            file_url: None,
                             artifact_id: None,
                             artifact_url: None,
                             artifact_mode: None,
                             artifact_height: None,
+                            nested_calls: Vec::new(),
                         }],
                         assistant_meta: None,
                         steered: false,
@@ -3153,56 +3379,6 @@ fn sync_mobile_session_from_client_state(conn_state: &Arc<ConnState>) {
     if let Some(session) = conn_state.session_state.lock().unwrap().as_mut() {
         session.shared = shared;
         session.sync_from_shared();
-    }
-}
-
-/// Minimal stream wrapper for iroh QUIC streams.
-struct IrohStreamWrapper {
-    send: iroh::endpoint::SendStream,
-    recv: iroh::endpoint::RecvStream,
-}
-
-impl IrohStreamWrapper {
-    fn new(send: iroh::endpoint::SendStream, recv: iroh::endpoint::RecvStream) -> Self {
-        Self { send, recv }
-    }
-}
-
-impl tokio::io::AsyncRead for IrohStreamWrapper {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut this.recv), cx, buf)
-    }
-}
-
-impl tokio::io::AsyncWrite for IrohStreamWrapper {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        let this = self.get_mut();
-        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut this.send), cx, buf)
-    }
-
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut this.send), cx)
-    }
-
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut this.send), cx)
     }
 }
 
@@ -5204,6 +5380,12 @@ mod tests {
         }
     }
 
+    #[cfg(test)]
+    fn parse_dial_info_impl(payload: &str) -> Result<(String, Option<String>, Option<String>)> {
+        mew_client_core::parse_dial_info(payload)
+            .map(|info| (info.node_id, info.name, info.pairing_token))
+    }
+
     #[test]
     fn test_parse_dial_info_raw_node_id() {
         let key = iroh::SecretKey::generate();
@@ -5289,6 +5471,109 @@ mod tests {
     fn test_parse_dial_info_url_scheme_invalid() {
         let result = parse_dial_info_impl("computer.mew.mew://not-a-valid-key");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_translate_session_org_nested_tools_flagged_and_terminal_events() {
+        let conn = Arc::new(ConnState::new());
+        let daemon_id = "node-xyz".to_string();
+        let mut last_prompt: Option<String> = None;
+
+        let group_events = translate_message(
+            &ServerMessage::GroupList {
+                groups: vec![mew_protocol::GroupInfo {
+                    id: "g1".into(),
+                    name: "Work".into(),
+                    color: Some("#3366ff".into()),
+                    order: 0,
+                }],
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            group_events.as_slice(),
+            [CoreEvent::GroupsUpdated { groups, .. }] if groups.len() == 1 && groups[0].name == "Work"
+        ));
+
+        let meta_events = translate_message(
+            &ServerMessage::SessionMetaChanged {
+                session_id: "s1".into(),
+                archived: false,
+                pinned: true,
+                group_id: Some("g1".into()),
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            meta_events.as_slice(),
+            [CoreEvent::SessionMetaChanged { session_id, pinned: true, group_id: Some(g), .. }]
+                if session_id == "s1" && g == "g1"
+        ));
+
+        let nested_start = translate_message(
+            &ServerMessage::NestedToolStart {
+                parent_call_id: "py1".into(),
+                call_id: "n1".into(),
+                tool_name: "read".into(),
+                input: serde_json::json!({"path": "README.md"}),
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            nested_start.as_slice(),
+            [CoreEvent::NestedToolStarted { parent_call_id, call_id, tool_name, .. }]
+                if parent_call_id == "py1" && call_id == "n1" && tool_name == "read"
+        ));
+
+        let flagged = translate_message(
+            &ServerMessage::FlaggedFilesChanged {
+                session_id: "s1".into(),
+                files: vec![mew_protocol::FlaggedFileWire {
+                    path: "src/main.rs".into(),
+                    reason: Some("review".into()),
+                }],
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            flagged.as_slice(),
+            [CoreEvent::FlaggedFilesUpdated { files, .. }] if files.len() == 1 && files[0].path == "src/main.rs"
+        ));
+
+        let opened = translate_message(
+            &ServerMessage::TerminalOpened {
+                terminal_id: "t1".into(),
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            opened.as_slice(),
+            [CoreEvent::TerminalOpened { terminal_id, .. }] if terminal_id == "t1"
+        ));
+
+        let output = translate_message(
+            &ServerMessage::TerminalOutput {
+                terminal_id: "t1".into(),
+                bytes: b"hi\n".to_vec(),
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            output.as_slice(),
+            [CoreEvent::TerminalOutput { terminal_id, bytes, .. }] if terminal_id == "t1" && bytes == b"hi\n"
+        ));
     }
 
     #[test]

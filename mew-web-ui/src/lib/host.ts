@@ -6,6 +6,16 @@ export interface HostTheme {
   css: string;
 }
 
+export interface DesktopNode {
+  id: string;
+  name: string;
+  kind: "local" | "remote";
+  websocketUrl: string;
+  addedAt: number;
+  lastConnectedAt: number | null;
+  lastKnownVersion: string | null;
+}
+
 export interface HostBootstrap {
   browserMode?: "electron";
   daemonUrl: string;
@@ -15,6 +25,8 @@ export interface HostBootstrap {
   darkTheme: string;
   themes: HostTheme[];
   recentModels?: string[];
+  irohSupported?: boolean;
+  nodes?: DesktopNode[];
 }
 
 export interface NativeBrowserEvent {
@@ -33,6 +45,10 @@ export interface NativeBrowserEvent {
 export type HostRequest =
   | { type: "bootstrap" }
   | { type: "set_theme"; themeMode: "system" | "light" | "dark"; lightTheme: string; darkTheme: string }
+  | { type: "list_nodes" }
+  | { type: "add_node"; payload: string; name?: string }
+  | { type: "rename_node"; nodeId: string; name: string }
+  | { type: "remove_node"; nodeId: string }
   | { type: "browser_update"; sessionId: string; tabId: string; url: string; rect: { x: number; y: number; width: number; height: number }; visible: boolean; interactive?: boolean }
   | { type: "browser_bind"; sessionId: string; tabId: string; pageInstance: string; guestId: number }
   | { type: "browser_close"; sessionId: string; tabId: string };

@@ -17,8 +17,10 @@ import SwiftStreamingMarkdown
 struct MessageItemView: View {
     let message: ChatMessage
     var fontChoice: MewFontChoice = .instrumentSans
+    var sessionId: String? = nil
     var onOpenFile: ((String) -> Void)? = nil
     var onOpenArtifact: ((MessagePart) -> Void)? = nil
+    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
     @Binding var disclosures: ToolDisclosures
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mewTheme) private var theme
@@ -115,7 +117,7 @@ struct MessageItemView: View {
     private var assistantContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             if isWorkOnly {
-                WorkGroupRow(parts: message.parts, fontChoice: fontChoice, disclosures: $disclosures)
+                WorkGroupRow(parts: message.parts, fontChoice: fontChoice, liveNestedCalls: liveNestedCalls, disclosures: $disclosures)
             } else {
                 ForEach(message.parts, id: \.id) { part in
                     partView(part)
@@ -172,7 +174,15 @@ struct MessageItemView: View {
         switch part.kind {
         case .text:
             if let text = part.text, !text.isEmpty {
-                MarkdownWithMermaidView(text: text, fontChoice: fontChoice, onOpenFile: onOpenFile)
+                VStack(alignment: .leading, spacing: 8) {
+                    MarkdownWithMermaidView(text: text, fontChoice: fontChoice, onOpenFile: onOpenFile)
+                    if let sessionId, !isUser {
+                        let mediaRefs = MarkdownMediaExtractor.extract(from: text)
+                        ForEach(mediaRefs) { ref in
+                            InlineMediaCard(sessionId: sessionId, path: ref.path, label: ref.label)
+                        }
+                    }
+                }
             }
         case .reasoning:
             reasoningView(part)
@@ -197,28 +207,37 @@ struct MessageItemView: View {
     @ViewBuilder
     private func fileAttachmentView(_ part: MessagePart) -> some View {
         let label = part.fileName ?? part.text ?? part.fileMime ?? "Attachment"
-        let isImage = part.fileMime?.hasPrefix("image/") == true
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        HStack(spacing: 8) {
-            Image(systemName: isImage ? "photo" : "doc.fill")
-                .font(.caption)
-                .foregroundStyle(theme.textAccent)
-            Text(label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(theme.foreground)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if let mime = part.fileMime, !mime.isEmpty, mime != label {
-                Text(mime)
-                    .font(.caption2)
-                    .foregroundStyle(theme.mutedForeground)
+        if let sessionId,
+           let url = part.fileUrl,
+           MediaKind.isLocalReference(url),
+           !url.hasPrefix("mew-blob://"),
+           MediaKind.classify(path: part.fileName ?? url, mime: part.fileMime) != .text {
+            InlineMediaCard(sessionId: sessionId, path: url, label: label, mimeHint: part.fileMime)
+        } else {
+            let isImage = part.fileMime?.hasPrefix("image/") == true
+            let isVideo = part.fileMime?.hasPrefix("video/") == true
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            HStack(spacing: 8) {
+                Image(systemName: isImage ? "photo" : isVideo ? "film" : "doc.fill")
+                    .font(.caption)
+                    .foregroundStyle(theme.textAccent)
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(theme.foreground)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                if let mime = part.fileMime, !mime.isEmpty, mime != label {
+                    Text(mime)
+                        .font(.caption2)
+                        .foregroundStyle(theme.mutedForeground)
+                        .lineLimit(1)
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.toolBackground, in: shape)
+            .overlay(shape.strokeBorder(theme.toolBorder, lineWidth: 0.5))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(theme.toolBackground, in: shape)
-        .overlay(shape.strokeBorder(theme.toolBorder, lineWidth: 0.5))
     }
 
     @ViewBuilder
@@ -273,7 +292,7 @@ struct MessageItemView: View {
 
     @ViewBuilder
     private func toolCallView(_ part: MessagePart) -> some View {
-        ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls)
+        ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls)
     }
 
     // MARK: Helpers
@@ -311,6 +330,7 @@ private extension View {
 private struct WorkGroupRow: View {
     let parts: [MessagePart]
     let fontChoice: MewFontChoice
+    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
     @Binding var disclosures: ToolDisclosures
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -375,7 +395,7 @@ private struct WorkGroupRow: View {
                             if part.kind == .reasoning {
                                 reasoningRow(part)
                             } else if part.kind == .toolCall {
-                                ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls)
+                                ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls)
                             } else if part.kind == .text, let text = part.text,
                                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 MarkdownView(text: text, config: .mewReasoning(fontChoice: fontChoice))
@@ -478,11 +498,15 @@ struct ToolHistoryView: View {
 private struct ToolCallRow: View {
     let part: MessagePart
     @Binding var expandedCalls: Set<String>
+    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mewTheme) private var theme
     @State private var activityCache = ToolActivity.Cache()
     private var expanded: Bool { expandedCalls.contains(part.id) }
+    private var nestedCalls: [NestedToolCallInfo] {
+        AppStore.mergeNestedCalls(for: part, live: liveNestedCalls)
+    }
 
     private var state: ToolState {
         switch part.toolState ?? "" {
@@ -512,6 +536,16 @@ private struct ToolCallRow: View {
 
                     Spacer(minLength: 4)
 
+                    if !nestedCalls.isEmpty {
+                        Text("\(nestedCalls.count)")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(theme.toolBackground, in: Capsule())
+                            .overlay(Capsule().strokeBorder(theme.toolBorder, lineWidth: 0.5))
+                    }
+
                     stateIndicator
 
                     if part.toolState == "running" {
@@ -536,6 +570,14 @@ private struct ToolCallRow: View {
             if expanded {
                 detailContent
             }
+        }
+    }
+
+    private func nestedColor(_ state: String) -> Color {
+        switch state {
+        case "running": return .orange
+        case "error": return .red
+        default: return .green
         }
     }
 
@@ -591,6 +633,42 @@ private struct ToolCallRow: View {
                             .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
                     }
+                }
+            }
+
+            // Nested calls (e.g. tools invoked inside a Python cell)
+            if !nestedCalls.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Nested calls")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(nestedCalls, id: \.callId) { call in
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(nestedColor(call.state))
+                                    .frame(width: 6, height: 6)
+                                Text(call.toolName)
+                                    .font(.mewMono(12).weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if let error = call.error, !error.isEmpty {
+                                    Text(error)
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(1)
+                                } else if let bytes = call.outputBytes {
+                                    Text("\(bytes) B")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
                 }
             }
 

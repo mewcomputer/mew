@@ -398,13 +398,13 @@ final class AppNavigationTests: XCTestCase {
         let part = MessagePart(id: "\(id)-text", kind: .text, text: text, toolName: nil, toolState: nil,
             toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
             toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
-            fileName: nil, fileMime: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil)
+            fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
         let message = ChatMessage(id: "\(id)-message", role: "assistant", parts: [part], assistantMeta: nil, steered: false, cancelled: false)
         let session = SessionInfo(sessionId: id, title: id, messages: [message], running: false,
             usageCost: 0, pendingPermissions: 0, pendingQuestions: 0,
             inputTokens: 0, outputTokens: 0, turns: 0, todos: [], historyBefore: nil, subagents: [], jobs: [])
         return DaemonSnapshot(sessions: [session], attachedSession: id, pendingPermissions: [], pendingAskUser: [],
             models: [], daemonVersion: nil, permissionMode: nil, currentModel: nil, currentProvider: nil,
-            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
     }
 }

@@ -1,58 +1,163 @@
+use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, TcpListener as StdListener};
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use futures::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-use tokio_tungstenite::{accept_hdr_async, connect_async_with_config};
+use tokio_tungstenite::{accept_hdr_async, connect_async_with_config, WebSocketStream};
 use tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::{header::ORIGIN, StatusCode, Uri},
     protocol::WebSocketConfig,
 };
 
+/// Re-exported WebSocket stream type so callers do not need a direct `tokio-tungstenite` dep.
+pub type DesktopRelayStream<S> = WebSocketStream<S>;
+
+/// Callback invoked with an authenticated browser WebSocket to bridge to a non-loopback upstream.
+pub type UpstreamHandler = Arc<
+    dyn Fn(WebSocketStream<TcpStream>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
+>;
+
+/// Send a protocol error frame to the browser socket and close it cleanly.
+pub async fn send_error_and_close<S>(mut browser: WebSocketStream<S>, message: impl Into<String>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let payload = serde_json::json!({
+        "type": "error",
+        "message": message.into(),
+    })
+    .to_string();
+    let _ = browser.send(tungstenite::Message::text(payload)).await;
+    let _ = browser.close(None).await;
+}
+
+#[derive(Clone)]
+enum RelayTarget {
+    Loopback(String),
+    Upstream(UpstreamHandler),
+}
+
+/// Handle for adding/removing per-node routes on a running `DesktopRelay`.
+#[derive(Clone)]
+pub struct DesktopRelayRoutes {
+    base_url: String,
+    prefix: String,
+    targets: Arc<RwLock<HashMap<String, RelayTarget>>>,
+}
+
+impl DesktopRelayRoutes {
+    /// Register a loopback daemon WebSocket target under `key` and return its relay URL.
+    pub fn register_loopback(&self, key: &str, daemon_url: String) -> Result<String> {
+        validate_loopback_ws(&daemon_url)?;
+        let route = self.route_for(key);
+        self.targets
+            .write()
+            .expect("relay routes lock")
+            .insert(route.clone(), RelayTarget::Loopback(daemon_url));
+        Ok(format!("{}{route}", self.base_url))
+    }
+
+    /// Register a custom upstream handler (for example an iroh QUIC WebSocket bridge).
+    pub fn register_upstream(&self, key: &str, handler: UpstreamHandler) -> String {
+        let route = self.route_for(key);
+        self.targets
+            .write()
+            .expect("relay routes lock")
+            .insert(route.clone(), RelayTarget::Upstream(handler));
+        format!("{}{route}", self.base_url)
+    }
+
+    /// Remove a previously registered route.
+    pub fn unregister(&self, key: &str) {
+        let route = self.route_for(key);
+        self.targets
+            .write()
+            .expect("relay routes lock")
+            .remove(&route);
+    }
+
+    /// Base prefix (`/<ulid>/<ulid>`) shared by every route on this relay instance.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    /// Return the WebSocket URL for `key` without modifying route state.
+    pub fn url_for(&self, key: &str) -> String {
+        format!("{}{}", self.base_url, self.route_for(key))
+    }
+
+    fn route_for(&self, key: &str) -> String {
+        format!("{}/{}", self.prefix, key)
+    }
+}
+
+fn validate_loopback_ws(daemon_url: &str) -> Result<()> {
+    let endpoint: Uri = daemon_url
+        .parse()
+        .context("invalid desktop daemon endpoint")?;
+    ensure!(
+        endpoint.scheme_str() == Some("ws")
+            && endpoint.host().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            }),
+        "the desktop UI requires a loopback daemon endpoint"
+    );
+    Ok(())
+}
+
 /// A loopback relay for a desktop host's embedded, privileged UI.
 pub struct DesktopRelay {
     listener: StdListener,
     origin: String,
-    route: String,
-    daemon_url: String,
-    url: String,
+    default_url: String,
+    routes: DesktopRelayRoutes,
 }
 
 impl DesktopRelay {
     pub fn bind(daemon_url: String, origin: &str) -> Result<Self> {
-        let endpoint: Uri = daemon_url
-            .parse()
-            .context("invalid desktop daemon endpoint")?;
-        ensure!(
-            endpoint.scheme_str() == Some("ws")
-                && endpoint.host().is_some_and(|host| {
-                    host.eq_ignore_ascii_case("localhost")
-                        || host
-                            .trim_matches(['[', ']'])
-                            .parse::<IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback())
-                }),
-            "the desktop UI requires a loopback daemon endpoint"
-        );
+        validate_loopback_ws(&daemon_url)?;
 
         let listener = StdListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
-        let route = format!("/{}/{}", ulid::Ulid::new(), ulid::Ulid::new());
-        let url = format!("ws://{}{route}", listener.local_addr()?);
+        let prefix = format!("/{}/{}", ulid::Ulid::new(), ulid::Ulid::new());
+        let base_url = format!("ws://{}", listener.local_addr()?);
+        let targets = Arc::new(RwLock::new(HashMap::new()));
+        targets
+            .write()
+            .expect("relay routes lock")
+            .insert(prefix.clone(), RelayTarget::Loopback(daemon_url));
+        let default_url = format!("{base_url}{prefix}");
+        let routes = DesktopRelayRoutes {
+            base_url,
+            prefix,
+            targets,
+        };
         Ok(Self {
             listener,
             origin: origin.to_owned(),
-            route,
-            daemon_url,
-            url,
+            default_url,
+            routes,
         })
     }
 
     pub fn url(&self) -> &str {
-        &self.url
+        &self.default_url
+    }
+
+    pub fn routes(&self) -> DesktopRelayRoutes {
+        self.routes.clone()
     }
 
     pub async fn run(self) -> Result<()> {
@@ -63,10 +168,9 @@ impl DesktopRelay {
                 accepted = listener.accept() => {
                     let (stream, _) = accepted?;
                     let origin = self.origin.clone();
-                    let route = self.route.clone();
-                    let daemon_url = self.daemon_url.clone();
+                    let targets = self.routes.targets.clone();
                     peers.spawn(async move {
-                        relay(stream, &origin, &route, &daemon_url).await;
+                        relay(stream, &origin, targets).await;
                     });
                 }
                 _ = peers.join_next(), if !peers.is_empty() => {}
@@ -76,16 +180,25 @@ impl DesktopRelay {
 }
 
 #[allow(clippy::result_large_err)] // The WebSocket handshake fixes the callback error type.
-async fn relay(stream: TcpStream, origin: &str, route: &str, daemon_url: &str) {
+async fn relay(
+    stream: TcpStream,
+    origin: &str,
+    targets: Arc<RwLock<HashMap<String, RelayTarget>>>,
+) {
+    let mut matched_target: Option<RelayTarget> = None;
     let authorize = |request: &Request, response: Response| {
         let mut origins = request.headers().get_all(ORIGIN).iter();
-        if request
-            .uri()
-            .path_and_query()
-            .is_some_and(|value| value.as_str() == route)
-            && origins.next().is_some_and(|value| value == origin)
-            && origins.next().is_none()
-        {
+        let origin_ok =
+            origins.next().is_some_and(|value| value == origin) && origins.next().is_none();
+        let target = request.uri().path_and_query().and_then(|value| {
+            targets
+                .read()
+                .expect("relay routes lock")
+                .get(value.as_str())
+                .cloned()
+        });
+        if origin_ok && target.is_some() {
+            matched_target = target;
             Ok(response)
         } else {
             let mut denied = ErrorResponse::new(None);
@@ -98,19 +211,38 @@ async fn relay(stream: TcpStream, origin: &str, route: &str, daemon_url: &str) {
     else {
         return;
     };
-    let config = WebSocketConfig {
-        max_frame_size: None,
-        ..WebSocketConfig::default()
-    };
-    let Ok(Ok((daemon, _))) = tokio::time::timeout(
-        Duration::from_secs(5),
-        connect_async_with_config(daemon_url, Some(config), false),
-    )
-    .await
-    else {
+    let Some(target) = matched_target else {
         return;
     };
 
+    match target {
+        RelayTarget::Loopback(daemon_url) => {
+            let config = WebSocketConfig {
+                max_frame_size: None,
+                ..WebSocketConfig::default()
+            };
+            let Ok(Ok((daemon, _))) = tokio::time::timeout(
+                Duration::from_secs(5),
+                connect_async_with_config(daemon_url, Some(config), false),
+            )
+            .await
+            else {
+                return;
+            };
+            pump_ws(browser, daemon).await;
+        }
+        RelayTarget::Upstream(handler) => {
+            handler(browser).await;
+        }
+    }
+}
+
+/// Forward WebSocket frames bidirectionally until either side closes or errors.
+pub async fn pump_ws<A, B>(browser: WebSocketStream<A>, daemon: WebSocketStream<B>)
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
     let (mut browser_tx, mut browser_rx) = browser.split();
     let (mut daemon_tx, mut daemon_rx) = daemon.split();
     // Drive both directions concurrently so a slow renderer cannot prevent
@@ -142,7 +274,7 @@ mod tests {
         let relay =
             DesktopRelay::bind(format!("ws://{}", upstream.local_addr().unwrap()), origin).unwrap();
         let url = relay.url().to_owned();
-        let base = url.trim_end_matches(&relay.route);
+        let base = url.trim_end_matches(relay.routes().prefix());
         let _relay = tokio::spawn(relay.run());
 
         for (address, header) in [(base, origin), (url.as_str(), "http://localhost")] {
@@ -172,5 +304,47 @@ mod tests {
             Message::text("hello")
         );
         echo.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn registered_node_routes_can_be_added_and_removed() {
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let origin = "mew://app";
+        let relay =
+            DesktopRelay::bind(format!("ws://{}", upstream.local_addr().unwrap()), origin).unwrap();
+        let routes = relay.routes();
+        let node_url = routes
+            .register_loopback("node/abc", format!("ws://{}", other.local_addr().unwrap()))
+            .unwrap();
+        let _relay = tokio::spawn(relay.run());
+
+        let echo = tokio::spawn(async move {
+            let (stream, _) = other.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let received = socket.next().await.unwrap().unwrap();
+            socket.send(received).await.unwrap();
+        });
+        let mut request = node_url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(ORIGIN, origin.parse().unwrap());
+        let (mut browser, _) = connect_async(request).await.unwrap();
+        browser.send(Message::text("node-ping")).await.unwrap();
+        assert_eq!(
+            browser.next().await.unwrap().unwrap(),
+            Message::text("node-ping")
+        );
+        echo.await.unwrap();
+
+        routes.unregister("node/abc");
+        let mut request = node_url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(ORIGIN, origin.parse().unwrap());
+        assert!(matches!(
+            connect_async(request).await,
+            Err(tungstenite::Error::Http(response)) if response.status() == StatusCode::FORBIDDEN
+        ));
     }
 }

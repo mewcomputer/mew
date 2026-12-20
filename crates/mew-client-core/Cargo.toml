@@ -6,7 +6,10 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow = { workspace = true }
 async-trait = { workspace = true }
+futures = { workspace = true, optional = true }
+iroh = { workspace = true, optional = true }
 mew-message = { workspace = true }
 mew-diff = { workspace = true }
 mew-protocol = { workspace = true }
@@ -16,4 +19,11 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
+tokio-tungstenite = { workspace = true, optional = true }
 ulid = { workspace = true }
+
+[features]
+iroh = ["dep:futures", "dep:iroh", "dep:tokio-tungstenite"]
+
+[dev-dependencies]
+tempfile = "3"

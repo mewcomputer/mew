@@ -139,6 +139,8 @@ final class AppStore: ObservableObject {
     // Creation results navigate only while the originating location is still open.
     private var pendingNewSessionDaemon: String?
     private var pendingArtifactRequests: [String: CheckedContinuation<(mime: String, data: Data), Error>] = [:]
+    private var pendingFileByteRequests: [String: CheckedContinuation<CachedMedia, Error>] = [:]
+    var mediaCache: [String: CachedMedia] = [:]
 
     // Chat state for the active session
     @Published var messages: [ChatMessage] = []
@@ -254,6 +256,14 @@ final class AppStore: ObservableObject {
 
     // Queued follow-up / steer messages (per sessionId)
     @Published var queuedMessages: [String: [MobileQueuedMessage]] = [:]
+    @Published var groupsByDaemon: [String: [GroupInfo]] = [:]
+    @Published var flaggedFilesBySession: [String: [FlaggedFileInfo]] = [:]
+    @Published var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+    @Published var activeTerminalId: String?
+    @Published var terminalDaemonNodeId: String?
+    @Published var terminalOutput: String = ""
+    @Published var terminalStatus: String?
+    @Published var terminalError: String?
 
     // Alerts
     @Published var alerts: [AlertItem] = []
@@ -470,6 +480,7 @@ final class AppStore: ObservableObject {
     func clearSelection() {
         clearChat()
         selectedSessionId = nil
+        liveNestedCalls = [:]
         selectedDaemonId = nil
     }
 
@@ -505,6 +516,7 @@ final class AppStore: ObservableObject {
         }
         selectedDaemonId = daemonId
         selectedSessionId = sessionId
+        liveNestedCalls = [:]
         if changed {
             core?.attach(id: daemonId, sessionId: sessionId)
         }
@@ -529,6 +541,24 @@ final class AppStore: ObservableObject {
         pendingNewSessionDaemon = daemonNodeId
         core.newSession(id: DaemonId(nodeId: daemonNodeId), cwd: cwd, scratch: scratch)
         return true
+    }
+
+    func readMediaFile(sessionId: String, path: String) async throws -> CachedMedia {
+        guard let daemonId = selectedDaemonId, let core else {
+            throw NSError(domain: "MewMedia", code: 1, userInfo: [NSLocalizedDescriptionKey: "Core unavailable"])
+        }
+        let requestId = UUID().uuidString
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingFileByteRequests[requestId] = continuation
+            if !core.readFileBytes(id: daemonId, sessionId: sessionId, path: path, requestId: requestId) {
+                pendingFileByteRequests.removeValue(forKey: requestId)
+                continuation.resume(throwing: NSError(
+                    domain: "MewMedia",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Could not request file from machine"]
+                ))
+            }
+        }
     }
 
     func readArtifactFile(
@@ -933,6 +963,93 @@ final class AppStore: ObservableObject {
         core.renameSession(id: DaemonId(nodeId: daemonNodeId), sessionId: sessionId, title: title)
     }
 
+    func regenerateTitle(_ sessionId: String, daemonNodeId: String) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        core.regenerateTitle(id: DaemonId(nodeId: daemonNodeId), sessionId: sessionId)
+    }
+
+    func createGroup(daemonNodeId: String, name: String, color: String? = nil) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        core.createGroup(id: DaemonId(nodeId: daemonNodeId), name: trimmed, color: color)
+    }
+
+    func updateGroup(daemonNodeId: String, groupId: String, name: String? = nil, color: String? = nil, order: UInt32? = nil) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        core.updateGroup(id: DaemonId(nodeId: daemonNodeId), groupId: groupId, name: name, color: color, order: order)
+    }
+
+    func deleteGroup(daemonNodeId: String, groupId: String) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        core.deleteGroup(id: DaemonId(nodeId: daemonNodeId), groupId: groupId)
+    }
+
+    func assignSessionGroup(_ sessionId: String, daemonNodeId: String, groupId: String?) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        core.assignSessionGroup(id: DaemonId(nodeId: daemonNodeId), sessionId: sessionId, groupId: groupId, position: nil)
+    }
+
+    func unflagFile(sessionId: String, path: String) {
+        guard let daemonId = selectedDaemonId, let core else { return }
+        core.unflagFile(id: daemonId, sessionId: sessionId, path: path)
+    }
+
+    static func mergeNestedCalls(
+        for part: MessagePart,
+        live liveNestedCalls: [String: [NestedToolCallInfo]]
+    ) -> [NestedToolCallInfo] {
+        guard let callId = part.toolCallId else { return part.nestedCalls }
+        guard let live = liveNestedCalls[callId], !live.isEmpty else { return part.nestedCalls }
+        var byId: [String: NestedToolCallInfo] = [:]
+        for item in part.nestedCalls { byId[item.callId] = item }
+        for item in live { byId[item.callId] = item }
+        return part.nestedCalls.map { byId[$0.callId] ?? $0 }
+            + live.filter { l in !part.nestedCalls.contains(where: { $0.callId == l.callId }) }
+    }
+
+    func mergedNestedCalls(for part: MessagePart) -> [NestedToolCallInfo] {
+        Self.mergeNestedCalls(for: part, live: liveNestedCalls)
+    }
+
+    func openTerminal(daemonNodeId: String, rows: UInt16 = 24, cols: UInt16 = 80) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else {
+            terminalError = "Connect to this machine to open a terminal."
+            return
+        }
+        terminalDaemonNodeId = daemonNodeId
+        terminalStatus = nil
+        terminalError = nil
+        if !core.terminalOpen(id: DaemonId(nodeId: daemonNodeId), rows: rows, cols: cols) {
+            terminalError = "Could not open terminal on this machine."
+        }
+    }
+
+    func restartTerminal(daemonNodeId: String) {
+        closeTerminal()
+        terminalOutput = ""
+        openTerminal(daemonNodeId: daemonNodeId)
+    }
+
+    func sendTerminalCommand(_ line: String) {
+        sendTerminalBytes(Data((line + "\n").utf8))
+    }
+
+    func sendTerminalBytes(_ bytes: Data) {
+        guard let nodeId = terminalDaemonNodeId, let terminalId = activeTerminalId, let core else { return }
+        _ = core.terminalInput(id: DaemonId(nodeId: nodeId), terminalId: terminalId, bytes: bytes)
+    }
+
+    func closeTerminal() {
+        if let nodeId = terminalDaemonNodeId, let terminalId = activeTerminalId, let core {
+            _ = core.terminalClose(id: DaemonId(nodeId: nodeId), terminalId: terminalId)
+        }
+        activeTerminalId = nil
+    }
+
+    func clearTerminalOutput() {
+        terminalOutput = ""
+    }
+
     // MARK: - Event handling (called by CoreListenerBridge)
 
     func handleEvent(_ event: CoreEvent, receivedAt: Date = Date()) {
@@ -1064,6 +1181,31 @@ final class AppStore: ObservableObject {
         case .filePreviewFailed(_, let sessionId, let path, let error):
             filePreviews[filePreviewKey(sessionId: sessionId, path: path)] = .failed(error)
 
+        case .fileBytesLoaded(_, let requestId, _, let path, let mime, let dataBase64, let size, let error):
+            guard let continuation = pendingFileByteRequests.removeValue(forKey: requestId) else { break }
+            if let error {
+                continuation.resume(throwing: NSError(
+                    domain: "MewMedia",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: error]
+                ))
+                break
+            }
+            guard let data = Data(base64Encoded: dataBase64) else {
+                continuation.resume(throwing: NSError(
+                    domain: "MewMedia",
+                    code: 4,
+                    userInfo: [NSLocalizedDescriptionKey: "Invalid file payload"]
+                ))
+                break
+            }
+            do {
+                let fileURL = try MediaTempStorage.writeTempFile(data: data, path: path)
+                continuation.resume(returning: CachedMedia(data: data, mime: mime, size: size, fileURL: fileURL))
+            } catch {
+                continuation.resume(throwing: error)
+            }
+
         case .artifactFileLoaded(_, let requestId, let mime, let dataBase64, let error):
             guard let continuation = pendingArtifactRequests.removeValue(forKey: requestId) else { break }
             if let error {
@@ -1183,10 +1325,12 @@ final class AppStore: ObservableObject {
                     compactionRemoved: removed,
                     fileName: nil,
                     fileMime: nil,
+                    fileUrl: nil,
                     artifactId: nil,
                     artifactUrl: nil,
                     artifactMode: nil,
-                    artifactHeight: nil
+                    artifactHeight: nil,
+                    nestedCalls: []
                 )],
                 assistantMeta: nil,
                 steered: false,
@@ -1385,10 +1529,12 @@ final class AppStore: ObservableObject {
                     compactionRemoved: nil,
                     fileName: nil,
                     fileMime: nil,
+                    fileUrl: nil,
                     artifactId: nil,
                     artifactUrl: nil,
                     artifactMode: nil,
-                    artifactHeight: nil
+                    artifactHeight: nil,
+                    nestedCalls: []
                 )],
                 assistantMeta: nil,
                 steered: false,
@@ -1415,6 +1561,87 @@ final class AppStore: ObservableObject {
 
         case .personaSwitched(let daemon, let name):
             currentPersona[daemon] = name
+
+        case .groupsUpdated(let daemon, let groups):
+            groupsByDaemon[daemon] = groups
+
+        case .sessionMetaChanged(let daemon, let sessionId, let archived, let pinned, let groupId):
+            if var list = sessionLists[daemon], let idx = list.firstIndex(where: { $0.sessionId == sessionId }) {
+                list[idx].archived = archived
+                list[idx].pinned = pinned
+                list[idx].groupId = groupId
+                sessionLists[daemon] = list
+            }
+
+        case .nestedToolStarted(let daemon, let sessionId, let parentCallId, let callId, let toolName, let input):
+            guard selectedDaemonId?.nodeId == daemon, selectedSessionId == sessionId else { return }
+            var list = liveNestedCalls[parentCallId] ?? []
+            let entry = NestedToolCallInfo(
+                parentCallId: parentCallId,
+                callId: callId,
+                toolName: toolName,
+                input: input,
+                state: "running",
+                error: nil,
+                outputBytes: nil
+            )
+            if let idx = list.firstIndex(where: { $0.callId == callId }) {
+                list[idx] = entry
+            } else {
+                list.append(entry)
+            }
+            liveNestedCalls[parentCallId] = list
+
+        case .nestedToolEnded(let daemon, let sessionId, let parentCallId, let callId, let success, let error, let outputBytes):
+            guard selectedDaemonId?.nodeId == daemon, selectedSessionId == sessionId else { return }
+            var list = liveNestedCalls[parentCallId] ?? []
+            if let idx = list.firstIndex(where: { $0.callId == callId }) {
+                let prev = list[idx]
+                list[idx] = NestedToolCallInfo(
+                    parentCallId: prev.parentCallId,
+                    callId: prev.callId,
+                    toolName: prev.toolName,
+                    input: prev.input,
+                    state: success ? "completed" : "error",
+                    error: error,
+                    outputBytes: outputBytes
+                )
+            }
+            liveNestedCalls[parentCallId] = list
+
+        case .flaggedFilesUpdated(let daemon, let sessionId, let files):
+            if daemon == selectedDaemonId?.nodeId {
+                flaggedFilesBySession[sessionId] = files
+            }
+
+        case .terminalOpened(let daemon, let terminalId):
+            if terminalDaemonNodeId == daemon {
+                activeTerminalId = terminalId
+                terminalStatus = nil
+                terminalError = nil
+            }
+
+        case .terminalOutput(let daemon, let terminalId, let bytes):
+            guard terminalDaemonNodeId == daemon, activeTerminalId == terminalId else { return }
+            let chunk = TerminalTextSanitizer.decodeAndStrip(bytes)
+            if !chunk.isEmpty {
+                var next = terminalOutput + chunk
+                if next.count > TerminalTextSanitizer.maxBufferChars {
+                    next = String(next.suffix(TerminalTextSanitizer.maxBufferChars))
+                }
+                terminalOutput = next
+            }
+
+        case .terminalExited(let daemon, let terminalId, let status):
+            if terminalDaemonNodeId == daemon, activeTerminalId == terminalId {
+                activeTerminalId = nil
+                terminalStatus = status
+            }
+
+        case .terminalError(let daemon, _, let message):
+            if terminalDaemonNodeId == daemon {
+                terminalError = message
+            }
         }
     }
 
@@ -1484,6 +1711,7 @@ final class AppStore: ObservableObject {
                     turns: session.turns
                 )
                 todos[sessionId] = session.todos
+                flaggedFilesBySession[sessionId] = snap.flaggedFiles
                 noteFinishedWork()
             }
         }
@@ -1503,6 +1731,7 @@ final class AppStore: ObservableObject {
             // preventing stale state after daemon-side persona clear.
             currentPersona[daemonId] = snap.currentPersona
             availablePersonas[daemonId] = snap.availablePersonas
+            groupsByDaemon[daemonId] = snap.groups
         }
     }
 

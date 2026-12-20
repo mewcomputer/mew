@@ -6432,3 +6432,67 @@ Consolidated 45 top-level integration test files into 7 `tests/integration/main.
 - `mew` (3 modules)
 
 Verified: consolidated `--test integration` targets (`mew-client-core` 27/27, `mew-hooks-runtime` 4/4, `mew-protocol` 2/2, `mew-tui` 262/262, `mew` 13 passed / 1 ignored, `mew-agy` 89 passed / 5 ignored, `mew-daemon` 60/60), `cargo check --locked -p mew-daemon --features iroh --tests`, `cargo clippy --locked --all -- -D warnings`, `cargo clippy --locked` (`--tests` on all 7 modified crates, `-D warnings`), `cargo fmt --check`, and `arch-check` invariants all passed.
+
+# 2026-12-19 — Share daemon registry/iroh dialer, add desktop multinode, and expand iOS parity
+
+Extracted shared multinode primitives from `mew-mobile-core` into `mew-client-core`:
+- Added `crates/mew-client-core/src/registry.rs` (`DaemonId`, `DaemonEntry`, `DaemonRegistry`).
+- Added `crates/mew-client-core/src/iroh_client.rs` behind the new `iroh` feature (`MEW_ALPN`, `DialInfo`, `parse_dial_info`, `IrohStream`, `dial_iroh_ws`, `dial_iroh_remote`).
+- Updated `mew-mobile-core` to delegate registry persistence and iroh pairing/dialing to `mew-client-core` while preserving its UniFFI API.
+
+Added multinode support to the Electron desktop host and shared React UI:
+- Extended `mew-web-bridge::DesktopRelay` with dynamic per-node routes (`DesktopRelayRoutes`, `UpstreamHandler`, `pump_ws`, `send_error_and_close`) keeping all routes on the same loopback listener and `Origin: mew://app` + random launch-prefix boundary.
+- Updated `crates/mew/src/commands/desktop_host.rs` to keep the local daemon as `local`, load `desktop_daemons.json` via `mew_client_core::DaemonRegistry`, lazily bind a dedicated `desktop_iroh_key` endpoint, perform `RemoteHello` (clearing single-use pairing tokens after `RemoteReady`), and serve `list_nodes` / `add_node` / `rename_node` / `remove_node`.
+- Updated `apps/mew-electron/policy.cjs` and `main.cjs` to allow node management IPC requests and WebSocket URLs matching the exact relay prefix.
+- Added `mew-web-ui/src/lib/nodes.ts`, `mew-web-ui/src/components/machines-settings.tsx`, `MachineSwitcher` in `session-rail.tsx`, detach support in `bridgeClientToStore`, node switching in `src/lib/client.ts`, and disabled native browser registration for remote nodes in `browser-panel.tsx`.
+
+Expanded `mew-mobile-core` and `mew-ios` parity:
+- Wired session organization (`create_group`, `update_group`, `delete_group`, `assign_session_group`, `regenerate_title`, `GroupsUpdated`, `SessionMetaChanged`), tool/workspace state (`MessagePart.nested_calls`, `NestedToolStarted`/`Ended`, `FlaggedFilesUpdated`, `unflag_file`), and native PTY terminal (`terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `TerminalOpened`/`Output`/`Exited`/`Error`).
+- Regenerated `mew-ios/MewMobileCore/Sources/MewMobileCore/mew_mobile_core.swift` from the host dylib.
+- Updated `AppStore.swift`, `SessionRailView.swift` (group management sheet, group filter, context menu with Move to group & Regenerate title), `MessageItemView.swift` (nested tool call count & detail list), `ChatView.swift` (Terminal menu item, breadcrumb path bar & flagged files review/unflag section in `FileBrowserSheet`), added `TerminalSheetView.swift` (ANSI-stripped bounded output buffer + quick keys + command input), and updated `MockMobileCore.swift` and test initializers.
+
+Verified in sandbox:
+- `cargo test -p mew-client-core --features iroh` (57 unit + 27 integration passed)
+- `cargo test --locked -p mew-client-core` (54 unit + 27 integration passed)
+- `cargo test -p mew desktop_host` (3/3 unit passed; 4 loopback daemon integration tests failed with sandbox network block)
+- `cargo test -p mew-mobile-core --lib` (37 pure unit tests passed including new event translation and extracted `parse_dial_info` tests; 35 endpoint-binding tests failed with sandbox `Failed to create netmon monitor`)
+- `mew-web-ui` `tsc --noEmit` passed, `vite build` succeeded, `vitest run` passed (49/49 files, 396/396 tests, including `machines-settings.test.tsx`)
+- `node --test apps/mew-electron/policy.test.cjs` (13/13 passed)
+- `cargo fmt -p mew-client-core -p mew-web-bridge -p mew-mobile-core -p mew` clean
+
+Not run in sandbox (requires network / non-sandboxed execution):
+- `just ios-core` release XCFramework rebuild (missing cached `kqueue-sys` for `aarch64-apple-ios-sim` offline) and `just ios-test` (`xcodebuild` against the updated XCFramework).
+- `mew-web-bridge` loopback TCP relay tests, `mew` loopback daemon integration tests, `mew-mobile-core` iroh endpoint tests, and `apps/mew-electron/menu-bar.test.cjs`.
+
+### Follow-up verification & fixes (2026-12-19)
+- Fixed `ChatView.swift` Files menu button to pass `initialBrowserPath() ?? ""` so scratch/default-cwd sessions open the file browser.
+- Hydrated `groupsByDaemon` and `flaggedFilesBySession` in `AppStore.applySnapshot`, and cleared `liveNestedCalls` on session switch.
+- Fixed UniFFI `Vec<u8>` mapping in `AppStore.swift`, `TerminalSheetView.swift`, `MockMobileCore.swift`, and `MultinodeParityTests` (`Data` instead of `[UInt8]`).
+- Replaced `@EnvironmentObject private var store: AppStore` inside `ToolCallRow` with a plain `liveNestedCalls` prop passed from `ChatView` through `MessageItemView`/`WorkGroupRow` (fixing a crash in standalone `MessageItemView` tests that have no `AppStore` ancestor).
+- Added `MultinodeParityTests` (iOS) and node IPC/relay-prefix assertions in `apps/mew-electron/policy.test.cjs`.
+- Verified outside sandbox:
+  - `cargo --config 'build.rustc-wrapper=""' test -p mew-web-bridge desktop` (2/2 passed)
+  - `cargo --config 'build.rustc-wrapper=""' test -p mew --test integration desktop_host` (7/7 passed)
+  - `cargo --config 'build.rustc-wrapper=""' test -p mew-mobile-core --lib` (72/72 passed)
+  - `just ios-core` succeeded (device + simulator staticlibs, host dylib, Swift bindings, `mew_mobile_core.xcframework`)
+  - Xcode 26.4 `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test` (`** TEST SUCCEEDED **`, 167/167 passed, 0 failures)
+  - `node --test apps/mew-electron/policy.test.cjs` (13/13 passed)
+- Note: Xcode 27.3 fails to compile pinned upstream `SwiftStreamingMarkdown` (`'Document' is ambiguous for type lookup`); Xcode 26.4 builds and passes cleanly. `cargo clippy` still hits `sccache` EPERM in this environment.
+
+### SwiftStreamingMarkdown upstream merge & Xcode 27.3 fix (2026-12-20)
+- Merged `microsoft/SwiftStreamingMarkdown` `main` into `espeon/SwiftStreamingMarkdown` branch `fix/remove-equatable-macro` (bringing in upstream's `Markdown.Document` fix `21893c1`), kept `@Equatable` removed in `Package.swift`, dropped `equatable` from `Package.resolved`, and pushed `986825dfd9bc6350a644cd09359671eeeeefc49b`.
+- Updated `mew-ios/mew.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` to `986825dfd9bc6350a644cd09359671eeeeefc49b` and synced `mew-ios/project.yml` to the fork URL and branch.
+- Verified Xcode 27.3 `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test` (`** TEST SUCCEEDED **`, 167/167 passed, 0 failures).
+
+### Inline images, videos, downloadable archives, and media links on iOS (2026-12-20)
+- Added additive `ClientMessage::ReadFileBytes` / `ServerMessage::FileBytes` in `mew-protocol`, allowed in `RemoteScope::Observe` and `Control`, and implemented `mew-daemon::files::handle_read_file_bytes` (workspace-scoped, 25 MiB cap) reusing a shared `mime_type_for_path` helper (adding video, audio, heic/avif, zip/tar/gz/tgz, and pdf MIME types) in `crates/mew-daemon/src/attachments.rs`.
+- Exposed `CoreEvent::FileBytesLoaded`, `MobileCore::read_file_bytes`, and `MessagePart.file_url` in `mew-mobile-core`.
+- Added `mew-ios/mew/MediaPreviewView.swift` (`MediaKind`, `MediaTempStorage`, `MarkdownMediaExtractor`, `InlineMediaCard` with inline `UIImage` + fullscreen sheet, inline `AVKit.VideoPlayer`, and `ShareLink` download/save cards for zips/archives/PDFs/binaries, backed by `AppStore.mediaCache` and supporting both workspace paths and `/artifacts/...`).
+- Extended `FileDirective.markdown(_:)` in `mew-ios/mew/MewMarkdownTheme.swift` to rewrite local media/archive markdown links and images (`[demo.mp4](demo.mp4)`, `![shot](shot.png)`, `[bundle](out.zip)`) into tappable `mew-file://open?path=...` pills while leaving external URLs intact.
+- Wired `InlineMediaCard` into `MessageItemView` (inline below assistant markdown + `Part::File` attachments) and `ChatView`'s `FilePreviewSheet` (routing non-text paths away from UTF-8 text preview).
+- Added `testMediaClassificationExtractionAndLinkRewriting` in `AppStoreEventHandlingTests.swift`.
+- Verified:
+  - `cargo --config 'build.rustc-wrapper=""' test -p mew-daemon files` (4 unit + 3 integration passed)
+  - `cargo --config 'build.rustc-wrapper=""' test -p mew-mobile-core --lib` (72/72 passed)
+  - `just ios-core` succeeded
+  - Xcode 27.3 `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test` (`** TEST SUCCEEDED **`, 168/168 passed, 0 failures)

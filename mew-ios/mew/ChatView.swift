@@ -46,6 +46,7 @@ struct ChatView: View {
     @State private var showsReview = false
     @State private var showsTools = false
     @State private var showsActivity = false
+    @State private var showsTerminal = false
     @State private var showsDaemonSwitcher = false
     @State private var referencedFilePath: String?
     @State private var presentedArtifact: MessagePart?
@@ -204,6 +205,9 @@ struct ChatView: View {
             .sheet(isPresented: $showsActivity) {
                 ActivityView(daemon: daemonNodeId, sessionId: sessionId)
             }
+            .sheet(isPresented: $showsTerminal) {
+                TerminalSheetView(daemonNodeId: daemonNodeId)
+            }
             .sheet(isPresented: $showsDaemonSwitcher) {
                 DaemonSwitcherView { daemon in
                     showsDaemonSwitcher = false
@@ -320,8 +324,10 @@ struct ChatView: View {
                         MessageItemView(
                             message: item.message,
                             fontChoice: store.fontChoice,
+                            sessionId: sessionId,
                             onOpenFile: { referencedFilePath = $0 },
                             onOpenArtifact: { presentedArtifact = $0 },
+                            liveNestedCalls: store.liveNestedCalls,
                             disclosures: $toolDisclosures
                         )
                     }
@@ -851,6 +857,12 @@ struct ChatView: View {
             Menu {
                 Button("Tools", systemImage: "wrench.and.screwdriver") {
                     showsTools = true
+                }
+                Button("Files", systemImage: "folder") {
+                    fileBrowserPath = initialBrowserPath() ?? ""
+                }
+                Button("Terminal", systemImage: "terminal") {
+                    showsTerminal = true
                 }
                 Button("Workers & jobs", systemImage: "person.2") {
                     showsActivity = true
@@ -2088,6 +2100,48 @@ struct FileBrowserSheet: View {
             }
         } else if let listing {
             List {
+                if !currentPath.isEmpty {
+                    Section {
+                        breadcrumbBar
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                    .listRowBackground(Color.clear)
+                }
+                if let flagged = store.flaggedFilesBySession[sessionId], !flagged.isEmpty {
+                    Section("Flagged for review") {
+                        ForEach(flagged, id: \.path) { file in
+                            HStack(spacing: 8) {
+                                Button {
+                                    previewingPath = file.path
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text((file.path as NSString).lastPathComponent)
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        if let reason = file.reason, !reason.isEmpty {
+                                            Text(reason)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    store.unflagFile(sessionId: sessionId, path: file.path)
+                                } label: {
+                                    Image(systemName: "flag.slash")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(minWidth: 32, minHeight: 32)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Unflag \(file.path)")
+                            }
+                        }
+                    }
+                }
                 Section {
                     if let entries = listing.entries.isEmpty ? nil : listing.entries {
                         ForEach(entries, id: \.name) { entry in
@@ -2148,6 +2202,31 @@ struct FileBrowserSheet: View {
                 .buttonStyle(.borderedProminent)
                 Spacer()
             }
+        }
+    }
+
+    private var breadcrumbBar: some View {
+        let components = currentPath.split(separator: "/").map(String.init)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                Button("Root") {
+                    onNavigate("")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(theme.textAccent)
+                ForEach(Array(components.enumerated()), id: \.offset) { index, component in
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    let target = components[0...index].joined(separator: "/")
+                    Button(component) {
+                        onNavigate(target)
+                    }
+                    .font(.caption.weight(index == components.count - 1 ? .semibold : .regular))
+                    .foregroundStyle(index == components.count - 1 ? .primary : theme.textAccent)
+                }
+            }
+            .padding(.vertical, 2)
         }
     }
 
@@ -2221,12 +2300,30 @@ private struct FilePreviewSheet: View {
                 }
         }
         .task(id: path) {
-            store.readFilePreview(sessionId: sessionId, path: path)
+            if MediaKind.classify(path: path) == .text {
+                store.readFilePreview(sessionId: sessionId, path: path)
+            }
         }
     }
 
     @ViewBuilder
     private var content: some View {
+        if MediaKind.classify(path: path) != .text {
+            ScrollView {
+                InlineMediaCard(
+                    sessionId: sessionId,
+                    path: path,
+                    label: (path as NSString).lastPathComponent
+                )
+                .padding(16)
+            }
+        } else {
+            textPreviewContent
+        }
+    }
+
+    @ViewBuilder
+    private var textPreviewContent: some View {
         switch previewState {
         case .loading:
             ProgressView("Loading file…")

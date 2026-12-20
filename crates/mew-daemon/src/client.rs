@@ -1060,6 +1060,7 @@ async fn translate_server_message(
         | ServerMessage::DirListing { .. }
         | ServerMessage::FilePreview { .. }
         | ServerMessage::FilePreviewError { .. }
+        | ServerMessage::FileBytes { .. }
         | ServerMessage::DirListingError { .. }
         | ServerMessage::GitStatusResult { .. }
         | ServerMessage::GitStatusError { .. }

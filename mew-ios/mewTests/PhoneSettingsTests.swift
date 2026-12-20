@@ -152,7 +152,7 @@ final class PhoneSettingsTests: XCTestCase {
         let core = MockMobileCore()
         core.snapshotResult = DaemonSnapshot(sessions: [], attachedSession: "chat", pendingPermissions: [], pendingAskUser: [],
             models: [], daemonVersion: nil, permissionMode: nil, currentModel: nil, currentProvider: nil,
-            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
         store.injectCore(core)
         store.selectedDaemonId = DaemonId(nodeId: "remote")
         store.selectedSessionId = "chat"
@@ -178,7 +178,7 @@ final class PhoneSettingsTests: XCTestCase {
         let core = MockMobileCore()
         core.snapshotResult = DaemonSnapshot(sessions: [], attachedSession: "chat", pendingPermissions: [], pendingAskUser: [],
             models: [], daemonVersion: nil, permissionMode: nil, currentModel: nil, currentProvider: nil,
-            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil)
+            thinkingVariant: nil, currentPersona: nil, availablePersonas: [], automationSettings: nil, groups: [], flaggedFiles: [])
         store.injectCore(core)
         store.selectedDaemonId = DaemonId(nodeId: "remote")
         store.selectedSessionId = "chat"

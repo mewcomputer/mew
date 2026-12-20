@@ -6,6 +6,7 @@ import { acceptsBrowserEvent } from "../lib/browser-lifecycle";
 import { Button } from "./ui/button";
 import { NativeBrowserPage } from "./native-browser-page";
 import { isDesktopHost } from "../lib/host";
+import { isActiveNodeLocal } from "../lib/client";
 import { cn } from "../lib/utils";
 import { useOutsideClick } from "../lib/useOutsideClick";
 
@@ -28,7 +29,7 @@ export function BrowserPanel({
   launcher?: ReactNode;
   onTabChange: (patch: Partial<WorkbenchTab>) => void;
 }) {
-  const native = isDesktopHost();
+  const native = isDesktopHost() && isActiveNodeLocal();
   const urlInput = useRef<HTMLInputElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const toolsTrigger = useRef<HTMLButtonElement>(null);

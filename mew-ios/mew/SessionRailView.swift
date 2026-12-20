@@ -14,6 +14,9 @@ struct SessionRailView: View {
     @State private var sessionToDelete: SessionTimelineItem?
     @State private var sessionToRename: SessionTimelineItem?
     @State private var renameText = ""
+    @State private var selectedGroupId: String?
+    @State private var showingGroupsSheet = false
+    @State private var newGroupName = ""
     @State private var showingProjectPicker = false
     @State private var pickerCwd = ""
     @State private var pickerError: String?
@@ -56,6 +59,14 @@ struct SessionRailView: View {
                 .accessibilityLabel("App settings")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let activeDaemon = daemonNodeId, connected(activeDaemon) {
+                    Button {
+                        showingGroupsSheet = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .accessibilityLabel("Groups")
+                }
                 NavigationLink(value: NavigationRoute.machines) {
                     Image(systemName: "server.rack")
                 }
@@ -110,6 +121,71 @@ struct SessionRailView: View {
             Button("Cancel", role: .cancel) {
                 sessionToRename = nil
                 renameText = ""
+            }
+        }
+        .sheet(isPresented: $showingGroupsSheet) {
+            NavigationStack {
+                List {
+                    if let activeDaemon = daemonNodeId {
+                        Section("New group") {
+                            HStack {
+                                TextField("Group name", text: $newGroupName)
+                                Button("Add") {
+                                    store.createGroup(daemonNodeId: activeDaemon, name: newGroupName)
+                                    newGroupName = ""
+                                }
+                                .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        let groups = store.groupsByDaemon[activeDaemon] ?? []
+                        if !groups.isEmpty {
+                            Section("Groups") {
+                                ForEach(groups, id: \.id) { group in
+                                    HStack {
+                                        Button {
+                                            selectedGroupId = selectedGroupId == group.id ? nil : group.id
+                                            showingGroupsSheet = false
+                                        } label: {
+                                            HStack {
+                                                Image(systemName: "folder")
+                                                    .foregroundStyle(.secondary)
+                                                Text(group.name)
+                                                    .foregroundStyle(.primary)
+                                                Spacer()
+                                                if selectedGroupId == group.id {
+                                                    Image(systemName: "checkmark")
+                                                        .foregroundStyle(Color.accentColor)
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .swipeActions(edge: .trailing) {
+                                        Button("Delete", role: .destructive) {
+                                            if selectedGroupId == group.id { selectedGroupId = nil }
+                                            store.deleteGroup(daemonNodeId: activeDaemon, groupId: group.id)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Groups")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if selectedGroupId != nil {
+                            Button("Show all") {
+                                selectedGroupId = nil
+                                showingGroupsSheet = false
+                            }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { showingGroupsSheet = false }
+                    }
+                }
             }
         }
         .sheet(isPresented: $showingProjectPicker) {
@@ -218,9 +294,15 @@ struct SessionRailView: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let allSections = store.sessionTimeline(daemonNodeId: daemonNodeId, includeArchived: showArchived, now: context.date)
             let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let groupFilteredSections = selectedGroupId.map { gid in
+                allSections.compactMap { section -> SessionTimelineSection? in
+                    let filtered = section.items.filter { $0.session.groupId == gid }
+                    return filtered.isEmpty ? nil : SessionTimelineSection(period: section.period, items: filtered)
+                }
+            } ?? allSections
             let sections = query.isEmpty
-                ? allSections
-                : allSections.compactMap { section -> SessionTimelineSection? in
+                ? groupFilteredSections
+                : groupFilteredSections.compactMap { section -> SessionTimelineSection? in
                     let filtered = section.items.filter { item in
                         item.session.title.localizedCaseInsensitiveContains(query)
                             || item.session.sessionId.localizedCaseInsensitiveContains(query)
@@ -365,6 +447,53 @@ struct SessionRailView: View {
             }
             .tint(.yellow)
             .disabled(!connected(daemonNodeId))
+        }
+        .contextMenu {
+            Button {
+                store.pinSession(session.sessionId, daemonNodeId: daemonNodeId, pinned: !session.pinned)
+            } label: {
+                Label(session.pinned ? "Unpin" : "Pin", systemImage: session.pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                renameText = session.title.isEmpty ? displayName(session) : session.title
+                sessionToRename = item
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            Button {
+                store.regenerateTitle(session.sessionId, daemonNodeId: daemonNodeId)
+            } label: {
+                Label("Regenerate title", systemImage: "sparkles")
+            }
+            if let groups = store.groupsByDaemon[daemonNodeId], !groups.isEmpty {
+                Menu {
+                    Button {
+                        store.assignSessionGroup(session.sessionId, daemonNodeId: daemonNodeId, groupId: nil)
+                    } label: {
+                        Label("None", systemImage: session.groupId == nil ? "checkmark" : "folder")
+                    }
+                    ForEach(groups, id: \.id) { group in
+                        Button {
+                            store.assignSessionGroup(session.sessionId, daemonNodeId: daemonNodeId, groupId: group.id)
+                        } label: {
+                            Label(group.name, systemImage: session.groupId == group.id ? "checkmark" : "folder")
+                        }
+                    }
+                } label: {
+                    Label("Move to group", systemImage: "folder")
+                }
+            }
+            Button {
+                store.archiveSession(session.sessionId, daemonNodeId: daemonNodeId, archived: !session.archived)
+            } label: {
+                Label(session.archived ? "Unarchive" : "Archive",
+                      systemImage: session.archived ? "tray.and.arrow.up" : "archivebox")
+            }
+            Button(role: .destructive) {
+                sessionToDelete = item
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {

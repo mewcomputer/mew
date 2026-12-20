@@ -1,14 +1,32 @@
 //! JSONL support process for desktop shells. The daemon and theme rules stay in Rust.
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use anyhow::{Context, Result};
+use mew_client_core::{DaemonId, DaemonRegistry};
 use mew_desktop_supervisor::{DesktopSupervisor, SupervisorConfig};
 use mew_tui::theme::Theme;
+use mew_web_bridge::DesktopRelayRoutes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 const DEFAULT_DAEMON_PORT: u16 = 25566;
 const MAX_REQUEST_BYTES: usize = 16_384;
+const LOCAL_NODE_ID: &str = "local";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopNode {
+    id: String,
+    name: String,
+    kind: &'static str,
+    websocket_url: String,
+    added_at: u64,
+    last_connected_at: Option<u64>,
+    last_known_version: Option<String>,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +39,8 @@ struct Bootstrap {
     themes: Vec<HostTheme>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_models: Vec<String>,
+    iroh_supported: bool,
+    nodes: Vec<DesktopNode>,
 }
 
 #[derive(Serialize)]
@@ -39,7 +59,7 @@ enum ThemeMode {
 }
 
 impl Bootstrap {
-    fn load(daemon_url: String, websocket_url: String) -> Self {
+    fn load(daemon_url: String, websocket_url: String, nodes: Vec<DesktopNode>) -> Self {
         let state = mew_config::load_state().unwrap_or_default();
         Self {
             daemon_url,
@@ -75,6 +95,8 @@ impl Bootstrap {
                 })
                 .collect(),
             recent_models: state.recent_models,
+            iroh_supported: cfg!(feature = "iroh"),
+            nodes,
         }
     }
 
@@ -134,6 +156,249 @@ enum HostRequest {
         light_theme: String,
         dark_theme: String,
     },
+    ListNodes {},
+    AddNode {
+        payload: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    RenameNode {
+        node_id: String,
+        name: String,
+    },
+    RemoveNode {
+        node_id: String,
+    },
+}
+
+struct DesktopNodes {
+    local_ws_url: String,
+    registry: Arc<Mutex<DaemonRegistry>>,
+    routes: Option<DesktopRelayRoutes>,
+    #[cfg(feature = "iroh")]
+    key_path: std::path::PathBuf,
+    #[cfg(feature = "iroh")]
+    endpoint: Arc<tokio::sync::OnceCell<iroh::Endpoint>>,
+}
+
+impl DesktopNodes {
+    fn new(
+        local_ws_url: String,
+        registry: Arc<Mutex<DaemonRegistry>>,
+        routes: Option<DesktopRelayRoutes>,
+        #[cfg(feature = "iroh")] key_path: std::path::PathBuf,
+    ) -> Self {
+        let nodes = Self {
+            local_ws_url,
+            registry,
+            routes,
+            #[cfg(feature = "iroh")]
+            key_path,
+            #[cfg(feature = "iroh")]
+            endpoint: Arc::new(tokio::sync::OnceCell::new()),
+        };
+        let existing = nodes.registry.lock().expect("desktop registry lock").list();
+        for entry in existing {
+            nodes.register_route(&entry.node_id);
+        }
+        nodes
+    }
+
+    fn route_key(node_id: &str) -> String {
+        format!("node/{node_id}")
+    }
+
+    fn ws_url_for(&self, node_id: &str) -> String {
+        if node_id == LOCAL_NODE_ID {
+            return self.local_ws_url.clone();
+        }
+        match &self.routes {
+            Some(routes) => routes.url_for(&Self::route_key(node_id)),
+            None => format!("ws://127.0.0.1:0/node/{node_id}"),
+        }
+    }
+
+    fn list(&self) -> Vec<DesktopNode> {
+        let mut nodes = vec![DesktopNode {
+            id: LOCAL_NODE_ID.into(),
+            name: "This computer".into(),
+            kind: "local",
+            websocket_url: self.local_ws_url.clone(),
+            added_at: 0,
+            last_connected_at: None,
+            last_known_version: None,
+        }];
+        let entries = self.registry.lock().expect("desktop registry lock").list();
+        for entry in entries {
+            let websocket_url = self.ws_url_for(&entry.node_id);
+            nodes.push(DesktopNode {
+                id: entry.node_id,
+                name: entry.name,
+                kind: "remote",
+                websocket_url,
+                added_at: entry.added_at,
+                last_connected_at: entry.last_connected_at,
+                last_known_version: entry.last_known_version,
+            });
+        }
+        nodes
+    }
+
+    fn register_route(&self, node_id: &str) {
+        let Some(routes) = &self.routes else {
+            return;
+        };
+        #[cfg(feature = "iroh")]
+        {
+            let route_key = Self::route_key(node_id);
+            let node_id = node_id.to_owned();
+            let registry = self.registry.clone();
+            let endpoint = self.endpoint.clone();
+            let key_path = self.key_path.clone();
+            let handler: mew_web_bridge::UpstreamHandler = Arc::new(move |browser| {
+                let node_id = node_id.clone();
+                let registry = registry.clone();
+                let endpoint = endpoint.clone();
+                let key_path = key_path.clone();
+                Box::pin(async move {
+                    bridge_iroh_peer(browser, &node_id, registry, endpoint, key_path).await;
+                })
+            });
+            routes.register_upstream(&route_key, handler);
+        }
+        #[cfg(not(feature = "iroh"))]
+        {
+            let _ = (routes, node_id);
+        }
+    }
+
+    fn add(&self, payload: &str, name: Option<String>) -> Result<DesktopNode> {
+        #[cfg(not(feature = "iroh"))]
+        {
+            let _ = (payload, name);
+            anyhow::bail!("this desktop build was compiled without iroh support");
+        }
+        #[cfg(feature = "iroh")]
+        {
+            let info = mew_client_core::parse_dial_info(payload)?;
+            let label = name
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+                .or(info.name)
+                .unwrap_or_else(|| {
+                    let short = &info.node_id[..info.node_id.len().min(8)];
+                    format!("Machine {short}")
+                });
+            let id = {
+                let mut reg = self.registry.lock().expect("desktop registry lock");
+                match info.pairing_token {
+                    Some(token) => reg.add_with_token(info.node_id.clone(), label, token),
+                    None => reg.add(info.node_id.clone(), label),
+                }
+            };
+            self.register_route(&id.node_id);
+            let node = self
+                .list()
+                .into_iter()
+                .find(|node| node.id == id.node_id)
+                .context("added node missing from registry")?;
+            Ok(node)
+        }
+    }
+
+    fn rename(&self, node_id: &str, name: String) -> Result<Vec<DesktopNode>> {
+        anyhow::ensure!(node_id != LOCAL_NODE_ID, "cannot rename the local machine");
+        self.registry
+            .lock()
+            .expect("desktop registry lock")
+            .rename(
+                &DaemonId {
+                    node_id: node_id.to_owned(),
+                },
+                name,
+            )?;
+        Ok(self.list())
+    }
+
+    fn remove(&self, node_id: &str) -> Result<Vec<DesktopNode>> {
+        anyhow::ensure!(node_id != LOCAL_NODE_ID, "cannot remove the local machine");
+        self.registry
+            .lock()
+            .expect("desktop registry lock")
+            .remove(&DaemonId {
+                node_id: node_id.to_owned(),
+            });
+        if let Some(routes) = &self.routes {
+            routes.unregister(&Self::route_key(node_id));
+        }
+        Ok(self.list())
+    }
+}
+
+#[cfg(feature = "iroh")]
+async fn bridge_iroh_peer<S>(
+    browser: mew_web_bridge::DesktopRelayStream<S>,
+    node_id: &str,
+    registry: Arc<Mutex<DaemonRegistry>>,
+    endpoint_cell: Arc<tokio::sync::OnceCell<iroh::Endpoint>>,
+    key_path: std::path::PathBuf,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let result: Result<_> = async {
+        let endpoint = endpoint_cell
+            .get_or_try_init(|| async move {
+                let secret_key = mew_daemon::iroh_transport::load_or_create_secret_key(&key_path)?;
+                let ep = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+                    .secret_key(secret_key)
+                    .alpns(vec![mew_client_core::MEW_ALPN.to_vec()])
+                    .bind()
+                    .await
+                    .context("bind desktop iroh endpoint")?;
+                tokio::time::timeout(Duration::from_secs(15), ep.online())
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!("iroh endpoint failed to come online within 15s")
+                    })?;
+                Ok::<_, anyhow::Error>(ep)
+            })
+            .await?;
+
+        let pairing_token = registry
+            .lock()
+            .expect("desktop registry lock")
+            .get(&DaemonId {
+                node_id: node_id.to_owned(),
+            })
+            .and_then(|entry| entry.pairing_token.clone());
+
+        let ws = mew_client_core::dial_iroh_remote(
+            endpoint,
+            node_id,
+            pairing_token.clone(),
+            "mew desktop",
+        )
+        .await?;
+
+        let daemon_id = DaemonId {
+            node_id: node_id.to_owned(),
+        };
+        {
+            let mut reg = registry.lock().expect("desktop registry lock");
+            if pairing_token.is_some() {
+                let _ = reg.clear_pairing_token(&daemon_id);
+            }
+            reg.touch(&daemon_id, None);
+        }
+
+        Ok(ws)
+    }
+    .await;
+
+    match result {
+        Ok(ws) => mew_web_bridge::pump_ws(browser, ws).await,
+        Err(error) => mew_web_bridge::send_error_and_close(browser, error.to_string()).await,
+    }
 }
 
 #[derive(Serialize)]
@@ -198,13 +463,18 @@ async fn read(
     }
 }
 
-async fn requests(bootstrap: Bootstrap, output: tokio::io::Stdout) -> Result<()> {
+async fn requests(
+    bootstrap: Bootstrap,
+    nodes: Arc<DesktopNodes>,
+    output: tokio::io::Stdout,
+) -> Result<()> {
     let input = tokio::io::BufReader::new(tokio::io::stdin());
-    requests_with(bootstrap, input, output, persist_theme_state).await
+    requests_with(bootstrap, nodes, input, output, persist_theme_state).await
 }
 
 async fn requests_with(
     mut bootstrap: Bootstrap,
+    nodes: Arc<DesktopNodes>,
     mut input: impl AsyncBufRead + Unpin,
     mut output: impl AsyncWrite + Unpin,
     mut persist: impl FnMut(ThemeMode, &str, &str) -> Result<()>,
@@ -220,10 +490,13 @@ async fn requests_with(
             match parse(&bytes) {
                 Err((id, error)) => Reply::Error { id, error },
                 Ok(Envelope { id, request }) => match request {
-                    HostRequest::Bootstrap {} => Reply::Bootstrap {
-                        id,
-                        result: &bootstrap,
-                    },
+                    HostRequest::Bootstrap {} => {
+                        bootstrap.nodes = nodes.list();
+                        Reply::Bootstrap {
+                            id,
+                            result: &bootstrap,
+                        }
+                    }
                     HostRequest::SetTheme {
                         theme_mode,
                         light_theme,
@@ -238,6 +511,51 @@ async fn requests_with(
                             id,
                             result: serde_json::json!({}),
                         },
+                        Err(error) => Reply::Error {
+                            id,
+                            error: error.to_string(),
+                        },
+                    },
+                    HostRequest::ListNodes {} => Reply::Saved {
+                        id,
+                        result: serde_json::to_value(nodes.list()).unwrap_or(Value::Array(vec![])),
+                    },
+                    HostRequest::AddNode { payload, name } => match nodes.add(&payload, name) {
+                        Ok(node) => {
+                            bootstrap.nodes = nodes.list();
+                            Reply::Saved {
+                                id,
+                                result: serde_json::json!({ "node": node, "nodes": bootstrap.nodes }),
+                            }
+                        }
+                        Err(error) => Reply::Error {
+                            id,
+                            error: error.to_string(),
+                        },
+                    },
+                    HostRequest::RenameNode { node_id, name } => {
+                        match nodes.rename(&node_id, name) {
+                            Ok(updated) => {
+                                bootstrap.nodes = updated;
+                                Reply::Saved {
+                                    id,
+                                    result: serde_json::json!({ "nodes": bootstrap.nodes }),
+                                }
+                            }
+                            Err(error) => Reply::Error {
+                                id,
+                                error: error.to_string(),
+                            },
+                        }
+                    }
+                    HostRequest::RemoveNode { node_id } => match nodes.remove(&node_id) {
+                        Ok(updated) => {
+                            bootstrap.nodes = updated;
+                            Reply::Saved {
+                                id,
+                                result: serde_json::json!({ "nodes": bootstrap.nodes }),
+                            }
+                        }
                         Err(error) => Reply::Error {
                             id,
                             error: error.to_string(),
@@ -268,7 +586,19 @@ pub async fn run() -> Result<()> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let app_url = format!("http://{}/", listener.local_addr()?);
     let relay = mew_web_bridge::DesktopRelay::bind(endpoint.websocket_url.clone(), "mew://app")?;
-    let bootstrap = Bootstrap::load(endpoint.websocket_url, relay.url().to_owned());
+    let routes = relay.routes();
+    let cfg_dir = mew_config::config_dir();
+    let registry = Arc::new(Mutex::new(DaemonRegistry::load(
+        cfg_dir.join("desktop_daemons.json"),
+    )?));
+    let nodes = Arc::new(DesktopNodes::new(
+        relay.url().to_owned(),
+        registry,
+        Some(routes),
+        #[cfg(feature = "iroh")]
+        cfg_dir.join("desktop_iroh_key"),
+    ));
+    let bootstrap = Bootstrap::load(endpoint.websocket_url, relay.url().to_owned(), nodes.list());
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Ready<'a> {
@@ -289,7 +619,7 @@ pub async fn run() -> Result<()> {
     let result = tokio::select! {
         result = mew_web_bridge::serve_assets(listener) => result.context("desktop UI asset server stopped"),
         result = relay.run() => result.context("desktop UI WebSocket relay stopped"),
-        result = requests(bootstrap, output) => result,
+        result = requests(bootstrap, nodes, output) => result,
     };
     drop(supervisor);
     result
@@ -300,7 +630,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn sample_bootstrap() -> Bootstrap {
+    fn sample_nodes(tmp: &tempfile::TempDir) -> Arc<DesktopNodes> {
+        let registry = Arc::new(Mutex::new(
+            DaemonRegistry::load(tmp.path().join("desktop_daemons.json")).unwrap(),
+        ));
+        Arc::new(DesktopNodes::new(
+            "ws://127.0.0.1:34568/relay".into(),
+            registry,
+            None,
+            #[cfg(feature = "iroh")]
+            tmp.path().join("desktop_iroh_key"),
+        ))
+    }
+
+    fn sample_bootstrap(nodes: &DesktopNodes) -> Bootstrap {
         Bootstrap {
             daemon_url: "ws://127.0.0.1:25566".into(),
             websocket_url: "ws://127.0.0.1:34568/relay".into(),
@@ -330,11 +673,14 @@ mod tests {
                 },
             ],
             recent_models: vec![],
+            iroh_supported: cfg!(feature = "iroh"),
+            nodes: nodes.list(),
         }
     }
 
     async fn run_lines(
         bootstrap: Bootstrap,
+        nodes: Arc<DesktopNodes>,
         lines: &[String],
         persist: impl FnMut(ThemeMode, &str, &str) -> Result<()>,
     ) -> Vec<Value> {
@@ -344,9 +690,15 @@ mod tests {
             raw.push('\n');
         }
         let mut output = Vec::new();
-        requests_with(bootstrap, std::io::Cursor::new(raw), &mut output, persist)
-            .await
-            .unwrap();
+        requests_with(
+            bootstrap,
+            nodes,
+            std::io::Cursor::new(raw),
+            &mut output,
+            persist,
+        )
+        .await
+        .unwrap();
         String::from_utf8(output)
             .unwrap()
             .lines()
@@ -356,7 +708,9 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_requests_do_not_change_theme_state_and_do_not_break_later_requests() {
-        let bootstrap = sample_bootstrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let nodes = sample_nodes(&tmp);
+        let bootstrap = sample_bootstrap(&nodes);
         let initial = serde_json::to_value(&bootstrap).unwrap();
         let mut boundary = json!({"id":8,"request":{"type":"bootstrap"}}).to_string();
         boundary.extend(std::iter::repeat_n(' ', MAX_REQUEST_BYTES - boundary.len()));
@@ -379,7 +733,7 @@ mod tests {
         ];
 
         let mut persisted = 0usize;
-        let replies = run_lines(bootstrap, &lines, |_, _, _| {
+        let replies = run_lines(bootstrap, nodes, &lines, |_, _, _| {
             persisted += 1;
             Ok(())
         })
@@ -392,25 +746,31 @@ mod tests {
             assert!(reply.get("result").is_none());
         }
         assert_eq!(replies[5]["id"], Value::Null);
-        assert!(replies[5]["error"].is_string());
+        assert!(reply_has_error(&replies[5]));
         assert_eq!(replies[6], json!({"id":8,"result":initial}));
         assert!(replies[7]["error"].as_str().unwrap().contains("16 KiB"));
         for reply in &replies[8..12] {
-            assert!(reply["error"].is_string(), "{reply}");
+            assert!(reply_has_error(reply), "{reply}");
         }
         assert_eq!(replies[12], json!({"id":9,"result":initial}));
         assert_eq!(persisted, 0);
     }
 
+    fn reply_has_error(value: &Value) -> bool {
+        value["error"].is_string()
+    }
+
     #[tokio::test]
     async fn failed_theme_persistence_keeps_the_live_bootstrap_unchanged() {
-        let bootstrap = sample_bootstrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let nodes = sample_nodes(&tmp);
+        let bootstrap = sample_bootstrap(&nodes);
         let initial = serde_json::to_value(&bootstrap).unwrap();
         let lines = vec![
             json!({"id":1,"request":{"type":"set_theme","themeMode":"light","lightTheme":"desktop-test","darkTheme":"nord"}}).to_string(),
             json!({"id":2,"request":{"type":"bootstrap"}}).to_string(),
         ];
-        let replies = run_lines(bootstrap, &lines, |_, _, _| {
+        let replies = run_lines(bootstrap, nodes, &lines, |_, _, _| {
             anyhow::bail!("simulated persistence failure")
         })
         .await;
@@ -422,5 +782,32 @@ mod tests {
             .unwrap()
             .contains("simulated persistence failure"));
         assert_eq!(replies[1], json!({"id":2,"result":initial}));
+    }
+
+    #[cfg(feature = "iroh")]
+    #[tokio::test]
+    async fn desktop_nodes_add_rename_remove_and_protect_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let nodes = sample_nodes(&tmp);
+        let bootstrap = sample_bootstrap(&nodes);
+        let key = iroh::SecretKey::generate().public().to_string();
+        let payload = format!("computer.mew.mew://{key}?token=secret123");
+        let lines = vec![
+            json!({"id":1,"request":{"type":"add_node","payload":payload,"name":"Studio Mac"}})
+                .to_string(),
+            json!({"id":2,"request":{"type":"rename_node","nodeId":key,"name":"Work Mac"}})
+                .to_string(),
+            json!({"id":3,"request":{"type":"rename_node","nodeId":"local","name":"Nope"}})
+                .to_string(),
+            json!({"id":4,"request":{"type":"remove_node","nodeId":"local"}}).to_string(),
+            json!({"id":5,"request":{"type":"remove_node","nodeId":key}}).to_string(),
+        ];
+        let replies = run_lines(bootstrap, nodes, &lines, |_, _, _| Ok(())).await;
+        assert_eq!(replies[0]["result"]["node"]["id"], key);
+        assert_eq!(replies[0]["result"]["node"]["name"], "Studio Mac");
+        assert_eq!(replies[1]["result"]["nodes"][1]["name"], "Work Mac");
+        assert!(reply_has_error(&replies[2]));
+        assert!(reply_has_error(&replies[3]));
+        assert_eq!(replies[4]["result"]["nodes"].as_array().unwrap().len(), 1);
     }
 }

@@ -1684,21 +1684,26 @@ export async function sendSubagentGuidance(client: MewClient, parentId: string, 
   }
 }
 
-export function bridgeClientToStore(client: MewClient) {
+export function bridgeClientToStore(client: MewClient): () => void {
   const store = useSessionStore;
+  const listeners: Array<[string, (...args: unknown[]) => void]> = [];
+  const on: MewClient["on"] = ((event: string, handler: (...args: unknown[]) => void) => {
+    listeners.push([event, handler]);
+    (client.on as (e: string, h: (...args: unknown[]) => void) => void)(event, handler);
+  }) as MewClient["on"];
 
-  client.on("close", () =>
+  on("close", () =>
     store.setState({
       connectionState: "disconnected",
       confirmedSessionId: null,
       sessionActivity: null,
     }),
   );
-  client.on("subagent-message-receipt", (receipt) => {
+  on("subagent-message-receipt", (receipt) => {
     if (receipt.status !== "unknown") applySubagentReceipt(receipt);
   });
 
-  client.on("session-ready", (data) => {
+  on("session-ready", (data) => {
     const state = store.getState();
     const switching = state.sessionId !== data.session_id;
     const active = state.availableSessions.find((session) => session.session_id === data.session_id);
@@ -1731,19 +1736,19 @@ export function bridgeClientToStore(client: MewClient) {
     void client.listMentionCandidates?.();
   });
 
-  client.on("provider", (ev) => store.getState().onProviderEvent(ev));
+  on("provider", (ev) => store.getState().onProviderEvent(ev));
 
-  client.on("user-message", ({ text, steered }) => store.getState().addUserMessage(text, steered));
+  on("user-message", ({ text, steered }) => store.getState().addUserMessage(text, steered));
 
-  client.on("tool-start", (data) => store.getState().onToolStart(data.call_id));
-  client.on("tool-end", (data) => store.getState().onToolEnd(data.call_id, data.success));
-  client.on("tool-progress", (data) => store.getState().onToolProgress(data.call_id, data.chunk));
-  client.on("nested-tool-start", (data) => store.getState().onNestedToolStart(data));
-  client.on("nested-tool-end", (data) => store.getState().onNestedToolEnd(data));
+  on("tool-start", (data) => store.getState().onToolStart(data.call_id));
+  on("tool-end", (data) => store.getState().onToolEnd(data.call_id, data.success));
+  on("tool-progress", (data) => store.getState().onToolProgress(data.call_id, data.chunk));
+  on("nested-tool-start", (data) => store.getState().onNestedToolStart(data));
+  on("nested-tool-end", (data) => store.getState().onNestedToolEnd(data));
 
-  client.on("part-updated", (data) => store.getState().onPartUpdated(data.part_id, data.part));
+  on("part-updated", (data) => store.getState().onPartUpdated(data.part_id, data.part));
 
-  client.on("permission-request", (req, respond) => {
+  on("permission-request", (req, respond) => {
     store.getState().onPermissionRequest({
       requestId: req.request_id,
       toolName: req.tool_name,
@@ -1752,7 +1757,7 @@ export function bridgeClientToStore(client: MewClient) {
     permissionResponders.set(req.request_id, respond);
   });
 
-  client.on("workspace-permission-request", (req, respond) => {
+  on("workspace-permission-request", (req, respond) => {
     store.getState().onPermissionRequest({
       requestId: req.request_id,
       toolName: "bash (workspace escape)",
@@ -1761,21 +1766,21 @@ export function bridgeClientToStore(client: MewClient) {
     permissionResponders.set(req.request_id, respond);
   });
 
-  client.on("slash-result", (data) => store.getState().onSlashResult(data.text));
+  on("slash-result", (data) => store.getState().onSlashResult(data.text));
 
-  client.on("subagent-start", (data) => store.getState().onSubagentStart(data));
-  client.on("session-activity-snapshot", (data) => store.getState().onSessionActivitySnapshot(data));
-  client.on("subagent-status", (data) => store.getState().onSubagentStatus(data));
-  client.on("subagent-end", (data) => store.getState().onSubagentEnd(data));
+  on("subagent-start", (data) => store.getState().onSubagentStart(data));
+  on("session-activity-snapshot", (data) => store.getState().onSessionActivitySnapshot(data));
+  on("subagent-status", (data) => store.getState().onSubagentStatus(data));
+  on("subagent-end", (data) => store.getState().onSubagentEnd(data));
 
-  client.on("ask-user-request", (data) => {
+  on("ask-user-request", (data) => {
     store.getState().onAskUserRequest(data);
   });
-  client.on("goal-proposed", (data) => store.getState().onGoalProposed(data));
+  on("goal-proposed", (data) => store.getState().onGoalProposed(data));
 
-  client.on("todos-updated", (data) => store.getState().onTodosUpdated(data.todos));
+  on("todos-updated", (data) => store.getState().onTodosUpdated(data.todos));
 
-  client.on("job-update", (data) =>
+  on("job-update", (data) =>
     store.getState().onJobUpdate({
       jobId: data.job_id,
       command: data.command,
@@ -1783,54 +1788,54 @@ export function bridgeClientToStore(client: MewClient) {
     }),
   );
 
-  client.on("pong", (data) => store.getState().setDaemonVersion(data.version));
+  on("pong", (data) => store.getState().setDaemonVersion(data.version));
 
-  client.on("project-list", (data) => store.getState().onProjectList(data.projects));
+  on("project-list", (data) => store.getState().onProjectList(data.projects));
 
-  client.on("model-list", (data) => store.getState().setAvailableModels(data.models));
-  client.on("mention-candidates", (data) => store.getState().setMentionCandidates(data.skills, data.subagents));
-  client.on("model-switched", (data) =>
+  on("model-list", (data) => store.getState().setAvailableModels(data.models));
+  on("mention-candidates", (data) => store.getState().setMentionCandidates(data.skills, data.subagents));
+  on("model-switched", (data) =>
     store.getState().setCurrentModel(data.provider, data.model),
   );
-  client.on("thinking-variant-changed", (data) =>
+  on("thinking-variant-changed", (data) =>
     store.getState().setCurrentThinkingVariant(data.variant),
   );
-  client.on("permission-mode-changed", (data) =>
+  on("permission-mode-changed", (data) =>
     store.getState().setPermissionMode(data.mode),
   );
-  client.on("client-attached", (data) =>
+  on("client-attached", (data) =>
     store.getState().onClientAttached(data.client_id, data.client_kind),
   );
-  client.on("client-detached", (data) =>
+  on("client-detached", (data) =>
     store.getState().onClientDetached(data.client_id),
   );
-  client.on("persona-list", (data) =>
+  on("persona-list", (data) =>
     store.getState().setAvailablePersonas(data.personas),
   );
-  client.on("persona-switched", (data) =>
+  on("persona-switched", (data) =>
     store.getState().setCurrentPersona(data.name),
   );
-  client.on("session-title-changed", (data) =>
+  on("session-title-changed", (data) =>
     store.getState().onSessionTitleChanged(data.session_id, data.title),
   );
 
-  client.on("session-summary-changed", (data) =>
+  on("session-summary-changed", (data) =>
     store.getState().onSessionSummaryChanged(data.session_id, data.summary),
   );
 
-  client.on("session-activity-changed", (data) =>
+  on("session-activity-changed", (data) =>
     store.getState().onSessionActivityChanged(data.session_id, data.activity, data.cancelled),
   );
 
-  client.on("session-compacting", (data) =>
+  on("session-compacting", (data) =>
     store.getState().onSessionCompacting(data.session_id, data.active, data.removed, data.summary),
   );
 
-  client.on("session-queue-changed", (data) =>
+  on("session-queue-changed", (data) =>
     store.getState().setQueuedMessages(data.session_id, data.items),
   );
 
-  client.on("session-stats-changed", (data) =>
+  on("session-stats-changed", (data) =>
     store.getState().onSessionStatsChanged(
       data.session_id,
       data.added,
@@ -1839,9 +1844,9 @@ export function bridgeClientToStore(client: MewClient) {
     ),
   );
 
-  client.on("group-list", (data) => store.getState().setGroups(data.groups));
-  client.on("groups-changed", (data) => store.getState().onGroupsChanged(data.groups));
-  client.on("dir-listing", (data) => {
+  on("group-list", (data) => store.getState().setGroups(data.groups));
+  on("groups-changed", (data) => store.getState().onGroupsChanged(data.groups));
+  on("dir-listing", (data) => {
     if (!data.session_id) {
       store.getState().onDirError("", "Please update the daemon to view files safely.");
       return;
@@ -1850,7 +1855,7 @@ export function bridgeClientToStore(client: MewClient) {
     if (data.error) store.getState().onDirError(data.path, data.error);
     else store.getState().onDirListing(data.path, data.entries);
   });
-  client.on("file-preview", (data) => {
+  on("file-preview", (data) => {
     if (!data.session_id) {
       store.getState().onFilePreview(data.path, "", false, undefined, "Please update the daemon to view file previews safely.");
       return;
@@ -1858,7 +1863,7 @@ export function bridgeClientToStore(client: MewClient) {
     if (data.session_id !== store.getState().sessionId) return;
     store.getState().onFilePreview(data.path, data.content, data.truncated, data.language, data.error);
   });
-  client.on("git-status-result", (data) => {
+  on("git-status-result", (data) => {
     if (!data.session_id) {
       store.setState({ gitStatus: [], gitStatusError: "Please update the daemon to view changes safely.", gitStatusLoaded: true });
       return;
@@ -1870,17 +1875,17 @@ export function bridgeClientToStore(client: MewClient) {
     }
     store.getState().onGitStatus(data.entries);
   });
-  client.on("fs-changed", (data) => {
+  on("fs-changed", (data) => {
     if (data.session_id && data.session_id !== store.getState().sessionId) return;
     store.getState().onFsChanged(data.paths);
   });
 
-  client.on("flagged-files-changed", (data) => {
+  on("flagged-files-changed", (data) => {
     if (data.session_id !== store.getState().sessionId) return;
     store.getState().onFlaggedFilesChanged(data.files);
   });
 
-  client.on("session-meta-changed", (data) =>
+  on("session-meta-changed", (data) =>
     store.getState().onSessionMetaChanged(
       data.session_id,
       data.archived,
@@ -1889,7 +1894,7 @@ export function bridgeClientToStore(client: MewClient) {
     ),
   );
 
-  client.on("session-attention-changed", (data) =>
+  on("session-attention-changed", (data) =>
     store.getState().onSessionAttentionChanged(
       data.session_id,
       data.pending_permissions,
@@ -1897,11 +1902,11 @@ export function bridgeClientToStore(client: MewClient) {
     ),
   );
 
-  client.on("session-usage-changed", (data) =>
+  on("session-usage-changed", (data) =>
     store.getState().onSessionUsageChanged(data.session_id, data.usage, data.context_tokens),
   );
 
-  client.on("session-alert", (data) => {
+  on("session-alert", (data) => {
     const currentSessionId = store.getState().sessionId;
     store.getState().onSessionAlert(
       data.session_id,
@@ -1927,14 +1932,14 @@ export function bridgeClientToStore(client: MewClient) {
     }
   });
 
-  client.on("session-list", (data) => {
+  on("session-list", (data) => {
     store.getState().setAvailableSessions(data.sessions);
     store.getState().setSessionsLoading(false);
   });
-  client.on("session-history-page", (page) => store.getState().onSessionHistory(page.messages, page));
-  client.on("session-index", (data) => store.getState().onSessionIndex(data.session_id, data.turns));
-  client.on("session-cleared", () => store.getState().onSessionCleared());
-  client.on("request-resolved", (data) => {
+  on("session-history-page", (page) => store.getState().onSessionHistory(page.messages, page));
+  on("session-index", (data) => store.getState().onSessionIndex(data.session_id, data.turns));
+  on("session-cleared", () => store.getState().onSessionCleared());
+  on("request-resolved", (data) => {
     store.getState().resolvePermission(data.request_id);
     store.getState().resolveAskUser(data.request_id);
     store.getState().resolveGoal(data.request_id);
@@ -1946,8 +1951,15 @@ export function bridgeClientToStore(client: MewClient) {
     if (data.message === "no session" && !store.getState().sessionId) return;
     store.getState().onError(data.message);
   };
-  client.on("errorMessage", handleDaemonError);
-  client.on("errorEvent", handleDaemonError);
+  on("errorMessage", handleDaemonError);
+  on("errorEvent", handleDaemonError);
+
+  return () => {
+    for (const [event, handler] of listeners) {
+      (client.off as (e: string, h: (...args: unknown[]) => void) => void)(event, handler);
+    }
+    listeners.length = 0;
+  };
 }
 
 /** Sync document.title with the alert count. Called after any alerts mutation. */
