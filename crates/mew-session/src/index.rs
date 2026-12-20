@@ -10,15 +10,16 @@
 //! arrive as user messages without text; they belong to the open turn and
 //! never start one.
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use mew_message::{Message, Part, Role};
+use mew_message::{Message, MessageId, Part, Role};
 
-use crate::{decode_transcript, SessionError};
+use crate::{incomplete_record, SessionError};
 
 /// Longest prompt or reply snippet a [`TurnSummary`] carries, in characters.
 pub const TURN_SUMMARY_TEXT_LIMIT: usize = 300;
@@ -70,17 +71,133 @@ pub fn turn_summaries(messages: &[Message]) -> Vec<TurnSummary> {
     turns
 }
 
+#[derive(Deserialize)]
+struct SummaryMessage {
+    id: MessageId,
+    role: Role,
+    #[serde(default)]
+    parts: Vec<SummaryPart>,
+}
+
+/// Normal struct (not internally tagged) so serde skips unknown fields like
+/// tool outputs, file URLs, and manifests without buffering them.
+#[derive(Deserialize)]
+struct SummaryPart {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+struct SummaryRow {
+    id: MessageId,
+    role: Role,
+    text: String,
+}
+
+fn summary_text(parts: &[SummaryPart]) -> String {
+    let mut text = String::new();
+    for part in parts {
+        if part.kind != "text" {
+            continue;
+        }
+        let Some(raw) = part.text.as_deref() else {
+            continue;
+        };
+        let mut remaining = TURN_SUMMARY_TEXT_LIMIT.saturating_sub(text.chars().count());
+        if remaining == 0 {
+            break;
+        }
+        for word in raw.split_whitespace() {
+            if remaining == 0 {
+                break;
+            }
+            if !text.is_empty() {
+                text.push(' ');
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+            let take = remaining.min(word.chars().count());
+            text.extend(word.chars().take(take));
+            remaining -= take;
+        }
+    }
+    text
+}
+
 /// Read a session transcript file and summarize every turn in it.
 ///
-/// Blocking file I/O and JSON decoding: call this from a blocking thread.
+/// Streams line-by-line and ignores manifests and non-text part payloads so
+/// indexing stays small even for large legacy transcripts. Blocking file I/O
+/// and JSON decoding: call this from a blocking thread.
 pub fn read_turn_index(path: &Path) -> Result<Vec<TurnSummary>, SessionError> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     // The transcript is append-only. Reading under the writer's shared lock
     // keeps a record that is still being committed out of the decode.
     file.lock_shared()?;
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
-    Ok(turn_summaries(&decode_transcript(&data)?))
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut rows: Vec<SummaryRow> = Vec::new();
+    let mut positions: HashMap<MessageId, usize> = HashMap::new();
+
+    loop {
+        line.clear();
+        let len = reader.read_until(b'\n', &mut line)?;
+        if len == 0 {
+            break;
+        }
+        let complete = line.last() == Some(&b'\n');
+        let trimmed = if complete {
+            &line[..line.len() - 1]
+        } else {
+            &line[..]
+        };
+        if trimmed.iter().all(|byte| byte.is_ascii_whitespace()) {
+            continue;
+        }
+        if !complete && incomplete_record(trimmed)? {
+            break;
+        }
+        let message: SummaryMessage = serde_json::from_slice(trimmed)?;
+        let row = SummaryRow {
+            id: message.id,
+            role: message.role,
+            text: summary_text(&message.parts),
+        };
+        if let Some(&position) = positions.get(&message.id) {
+            rows[position] = row;
+        } else {
+            positions.insert(message.id, rows.len());
+            rows.push(row);
+        }
+    }
+
+    let mut turns: Vec<TurnSummary> = Vec::new();
+    for row in rows {
+        if row.role == Role::User {
+            if row.text.is_empty() {
+                if let Some(turn) = turns.last_mut() {
+                    turn.message_count += 1;
+                }
+                continue;
+            }
+            turns.push(TurnSummary {
+                id: row.id.to_string(),
+                index: turns.len(),
+                message_count: 1,
+                prompt: row.text,
+                reply: String::new(),
+            });
+        } else if let Some(turn) = turns.last_mut() {
+            turn.message_count += 1;
+            if row.role == Role::Assistant {
+                append_reply(turn, &row.text);
+            }
+        }
+    }
+    Ok(turns)
 }
 
 /// Concatenated text of a message's text parts, collapsed to one line.
@@ -288,5 +405,65 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let error = read_turn_index(&directory.path().join("absent.jsonl")).unwrap_err();
         assert!(matches!(error, SessionError::Io(_)));
+    }
+
+    #[test]
+    fn read_turn_index_dedupes_revisions_and_ignores_manifests_and_tool_payloads() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.jsonl");
+        let user = text_message(Role::User, "hello   world");
+        let mut assistant = text_message(Role::Assistant, "initial reply");
+        let mut revised = assistant.clone();
+        revised.parts = vec![Part::Text(TextPart {
+            base: PartBase {
+                id: Ulid::new(),
+                message_id: assistant.id,
+                session_id: assistant.session_id,
+            },
+            text: "updated reply".into(),
+            synthetic: false,
+        })];
+        assistant.assistant = Some(mew_message::AssistantMeta {
+            manifest: Some(mew_message::TurnManifest {
+                model: "test".into(),
+                context_window: 1000,
+                input_tokens: Some(10),
+                output_tokens: Some(2),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+                segments: vec![mew_message::Segment {
+                    label: "history".into(),
+                    kind: mew_message::SegmentKind::Message,
+                    source_id: None,
+                    tokens: 10,
+                    tokens_scaled: 10,
+                    children: vec![],
+                }],
+            }),
+            ..Default::default()
+        });
+        let mut data = String::new();
+        for message in [&user, &assistant, &revised] {
+            data.push_str(&serde_json::to_string(message).unwrap());
+            data.push('\n');
+        }
+        std::fs::write(&path, data).unwrap();
+
+        let turns = read_turn_index(&path).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].prompt, "hello world");
+        assert_eq!(turns[0].reply, "updated reply");
+        assert_eq!(turns[0].message_count, 2);
+    }
+
+    #[test]
+    fn read_turn_index_errors_on_malformed_complete_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.jsonl");
+        std::fs::write(&path, "not json\n").unwrap();
+
+        let error = read_turn_index(&path).unwrap_err();
+        assert!(matches!(error, SessionError::Serialize(_)));
     }
 }

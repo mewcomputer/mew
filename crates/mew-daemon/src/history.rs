@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{ensure, Context, Result};
-use mew_message::{Message, MessageId};
+use mew_message::{Message, MessageId, TurnManifest};
+use serde::Deserialize;
 use tokio::fs::File;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio::sync::Mutex;
@@ -20,9 +21,25 @@ struct Record {
     id: MessageId,
     offset: u64,
     len: usize,
+    /// Byte span of the record carrying this message's manifest, if any.
+    /// Preserved across revisions that omit `assistant.manifest`.
+    manifest_span: Option<(u64, usize)>,
     /// Whether this message opens a turn, recorded during the scan so page
     /// selection can avoid splitting a turn without re-reading the log.
     starts_turn: bool,
+}
+
+#[derive(Deserialize)]
+struct ManifestRecord {
+    id: MessageId,
+    #[serde(default)]
+    assistant: Option<ManifestAssistant>,
+}
+
+#[derive(Deserialize)]
+struct ManifestAssistant {
+    #[serde(default)]
+    manifest: Option<TurnManifest>,
 }
 
 /// Whether a message opens a turn. Mirrors the transcript fold clients do: a
@@ -87,13 +104,14 @@ impl HistoryIndex {
         let mut messages = Vec::new();
         let mut accepted_requests = HashSet::new();
         index
-            .scan(file, &metadata, |position, stored| {
+            .scan(file, &metadata, |position, mut stored| {
                 if let Some(request_id) = stored.prompt_request_id {
                     accepted_requests.insert(request_id);
                 }
                 if position == messages.len() {
                     messages.push(stored.message);
                 } else {
+                    mew_session::preserve_manifest(&messages[position], &mut stored.message);
                     messages[position] = stored.message;
                 }
             })
@@ -153,10 +171,24 @@ impl HistoryIndex {
                     Err(error) => return Err(error.into()),
                 };
                 let id = stored.message.id;
+                let has_manifest = stored
+                    .message
+                    .assistant
+                    .as_ref()
+                    .is_some_and(|meta| meta.manifest.is_some());
+                let manifest_span = if has_manifest {
+                    Some((self.offset, len))
+                } else {
+                    self.positions
+                        .get(&id)
+                        .and_then(|&pos| self.rows.get(pos))
+                        .and_then(|prev| prev.manifest_span)
+                };
                 let record = Record {
                     id,
                     offset: self.offset,
                     len,
+                    manifest_span,
                     starts_turn: starts_turn(&stored.message),
                 };
                 let position = *self.positions.entry(id).or_insert(self.rows.len());
@@ -245,6 +277,15 @@ impl HistorySnapshot {
         before: usize,
         limit: usize,
     ) -> Result<(Vec<Message>, Option<usize>)> {
+        self.page_with_manifests(before, limit, true).await
+    }
+
+    pub(crate) async fn page_with_manifests(
+        &mut self,
+        before: usize,
+        limit: usize,
+        include_manifests: bool,
+    ) -> Result<(Vec<Message>, Option<usize>)> {
         let end = before.min(self.index.rows.len() + self.pending.len());
         let limit = limit.max(1);
         let first_candidate = self.page_start(end.saturating_sub(limit), end, limit * 4);
@@ -293,11 +334,31 @@ impl HistorySnapshot {
             buffer.resize(row.len, 0);
             file.read_exact(&mut buffer).await?;
             self.offset = Some(row.offset + row.len as u64);
-            let message: Message = serde_json::from_slice(&buffer)?;
+            let mut message: Message = serde_json::from_slice(&buffer)?;
             ensure!(
                 message.id == row.id,
                 "session transcript changed while reading a page"
             );
+            if include_manifests {
+                if let (Some(meta), Some((m_offset, m_len))) =
+                    (message.assistant.as_mut(), row.manifest_span)
+                {
+                    if meta.manifest.is_none() && m_offset != row.offset {
+                        if self.offset != Some(m_offset) {
+                            file.seek(SeekFrom::Start(m_offset)).await?;
+                        }
+                        buffer.resize(m_len, 0);
+                        file.read_exact(&mut buffer).await?;
+                        self.offset = Some(m_offset + m_len as u64);
+                        let record: ManifestRecord = serde_json::from_slice(&buffer)?;
+                        ensure!(
+                            record.id == row.id,
+                            "session transcript changed while reading a manifest"
+                        );
+                        meta.manifest = record.assistant.and_then(|assistant| assistant.manifest);
+                    }
+                }
+            }
             messages.push(message);
         }
         Ok((messages, (start > 0).then_some(start)))

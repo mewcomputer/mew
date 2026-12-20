@@ -6496,3 +6496,15 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - `cargo --config 'build.rustc-wrapper=""' test -p mew-mobile-core --lib` (72/72 passed)
   - `just ios-core` succeeded
   - Xcode 27.3 `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test` (`** TEST SUCCEEDED **`, 168/168 passed, 0 failures)
+
+### Session manifest bloat and streaming turn index (2026-12-20)
+- Added `compact_manifest` in `crates/mew-agent/src/manifest.rs` to drop nested `history` segment children while preserving top-level totals/scaled counts and non-history segments (`scaffold`, `context`, `skills`, `tools`). Applied it before `append_message` in `events.rs` (`MessageEnd`/`Error`), `turn.rs` (abort), and `agent.rs::load_messages` so new turns stay O(1) per turn and legacy sessions shrink immediately on reload.
+- Added `clone_without_manifest` / `clone_messages_without_manifests` in `crates/mew-agent/src/turn.rs`: `on_turn_end` now clones messages without `manifest` (avoiding cross-worker manifest cloning and serialization in hook dispatchers), and `update_assistant_message` omits `manifest` from tool-state revision lines so tool-using turns do not write it twice.
+- Added `mew_session::preserve_manifest` and used it in `decode_messages` and `HistoryIndex::load`. Tracked `manifest_span` on `HistoryIndex::Record` and added `HistorySnapshot::page_with_manifests` so Web/TUI pages restore manifests from the earlier revision on demand while Mobile/Desktop skip the extra read.
+- Rewrote `mew_session::read_turn_index` to stream line-by-line with `BufReader` into a minimal `SummaryMessage` struct (plain struct so serde skips manifests, tool payloads, and file URLs without buffering them), keeping only truncated snippet text per message ID while still ignoring torn trailing records and erroring on malformed complete lines.
+- Verified (sandboxed with `RUSTC_WRAPPER=""`):
+  - `cargo test --locked -p mew-session --lib` (25/25 passed)
+  - `cargo test --locked -p mew-agent --lib` (349 passed; 17 failed solely from nested `sandbox-exec`/signal/AGY EPERM inside the sandbox)
+  - `cargo test --locked -p mew-daemon --lib history` (10 passed; 1 failed from loopback `connect` EPERM inside the sandbox)
+  - `cargo clippy --locked -p mew-session -p mew-agent -p mew-daemon --lib -- -D warnings` (passed)
+  - Note: `cargo clippy --all-targets` fails on two pre-existing `cloned_ref_to_slice_refs` lints in untouched `crates/mew-session/tests/roundtrip.rs`.

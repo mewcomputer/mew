@@ -78,9 +78,11 @@ impl Agent {
                             });
                         }
                         // Backfill the manifest with real usage data and
-                        // scale segment token counts.
+                        // scale segment token counts, then drop nested history
+                        // children so stored transcripts stay O(1) per turn.
                         if let Some(ref mut manifest) = meta.manifest {
                             crate::manifest::backfill_manifest(manifest, usage);
+                            crate::manifest::compact_manifest(manifest);
                         }
                     }
                     self.append_message(msg.clone()).await;
@@ -115,6 +117,9 @@ impl Agent {
                     msg.time.completed = Some(now);
                     if let Some(ref mut meta) = msg.assistant {
                         meta.error = Some(err.clone());
+                        if let Some(ref mut manifest) = meta.manifest {
+                            crate::manifest::compact_manifest(manifest);
+                        }
                     }
                     self.append_message(msg.clone()).await;
                 }

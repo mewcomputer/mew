@@ -1659,7 +1659,11 @@ where
                         let initial_history = async {
                             let mut history = session.history().await?;
                             let (mut messages, next_cursor) = history
-                                .page(usize::MAX, history_page_limit(client_kind))
+                                .page_with_manifests(
+                                    usize::MAX,
+                                    history_page_limit(client_kind),
+                                    !history_omits_manifests(client_kind),
+                                )
                                 .await?;
                             if history_omits_manifests(client_kind) {
                                 drop_manifests(&mut messages);
@@ -1843,8 +1847,15 @@ where
                 }
                 let page = async {
                     let mut history = session.history().await?;
-                    let cap = history_page_limit(attached_client_kind.unwrap_or(ClientKind::Tui));
-                    history.page(before, limit.min(cap)).await
+                    let client_kind = attached_client_kind.unwrap_or(ClientKind::Tui);
+                    let cap = history_page_limit(client_kind);
+                    history
+                        .page_with_manifests(
+                            before,
+                            limit.min(cap),
+                            !history_omits_manifests(client_kind),
+                        )
+                        .await
                 }
                 .await;
                 let (mut messages, next_cursor) = match page {

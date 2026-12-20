@@ -680,14 +680,28 @@ pub async fn try_writer_lease(
 /// Reads messages and metadata from session files.
 pub struct Reader;
 
+/// Carry an earlier revision's manifest onto a newer revision that omitted it.
+pub fn preserve_manifest(previous: &Message, next: &mut Message) {
+    let previous_manifest = previous
+        .assistant
+        .as_ref()
+        .and_then(|meta| meta.manifest.as_ref());
+    if let (Some(manifest), Some(next_meta)) = (previous_manifest, next.assistant.as_mut()) {
+        if next_meta.manifest.is_none() {
+            next_meta.manifest = Some(manifest.clone());
+        }
+    }
+}
+
 /// Decode complete JSONL records, keeping the latest revision of each message
 /// at its first chronological position. Any malformed record returns an error.
 pub fn decode_messages(data: &str) -> Result<Vec<Message>, SessionError> {
     let mut messages = Vec::new();
     let mut positions = std::collections::HashMap::new();
     for line in data.lines().filter(|line| !line.trim().is_empty()) {
-        let message: Message = serde_json::from_str(line)?;
+        let mut message: Message = serde_json::from_str(line)?;
         if let Some(&position) = positions.get(&message.id) {
+            preserve_manifest(&messages[position], &mut message);
             messages[position] = message;
         } else {
             positions.insert(message.id, messages.len());
@@ -1044,5 +1058,52 @@ mod tests {
         assert!(m.children_session_ids.contains(&child_id));
 
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[test]
+    fn decode_messages_preserves_manifest_when_revision_omits_it() {
+        let session_id = Ulid::new();
+        let message_id = Ulid::new();
+        let manifest = mew_message::TurnManifest {
+            model: "test-model".into(),
+            context_window: 1000,
+            input_tokens: Some(42),
+            output_tokens: Some(7),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            segments: vec![],
+        };
+        let initial = Message {
+            id: message_id,
+            session_id,
+            role: Role::Assistant,
+            parts: vec![],
+            time: Time {
+                created: 1,
+                completed: Some(2),
+            },
+            assistant: Some(mew_message::AssistantMeta {
+                model_id: "test-model".into(),
+                manifest: Some(manifest.clone()),
+                ..Default::default()
+            }),
+        };
+        let mut revised = initial.clone();
+        revised.time.completed = Some(3);
+        revised.assistant.as_mut().unwrap().manifest = None;
+
+        let data = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&initial).unwrap(),
+            serde_json::to_string(&revised).unwrap()
+        );
+        let decoded = decode_messages(&data).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].time.completed, Some(3));
+        assert_eq!(
+            decoded[0].assistant.as_ref().unwrap().manifest,
+            Some(manifest)
+        );
     }
 }

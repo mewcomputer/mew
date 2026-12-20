@@ -1524,6 +1524,72 @@ async fn history_snapshot_keeps_its_upper_bound_and_new_pages_pick_up_revisions(
 }
 
 #[tokio::test]
+async fn history_restores_manifest_from_earlier_revision_only_when_requested() {
+    let directory = tempfile::tempdir().unwrap();
+    let server = test_server(directory.path().to_path_buf());
+    let session = server.session_manager.create(None).await.unwrap();
+    let session_id = session.agent.lock().await.session_id;
+    let message_id = mew_message::MessageId::new();
+    let manifest = mew_message::TurnManifest {
+        model: "test-model".into(),
+        context_window: 128_000,
+        input_tokens: Some(500),
+        output_tokens: Some(25),
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+        segments: vec![],
+    };
+    let initial = mew_message::Message {
+        id: message_id,
+        session_id,
+        role: mew_message::Role::Assistant,
+        parts: vec![],
+        time: mew_message::Time {
+            created: 1,
+            completed: Some(2),
+        },
+        assistant: Some(mew_message::AssistantMeta {
+            model_id: "test-model".into(),
+            manifest: Some(manifest.clone()),
+            ..Default::default()
+        }),
+    };
+    let mut revised = initial.clone();
+    revised.time.completed = Some(3);
+    revised.assistant.as_mut().unwrap().manifest = None;
+    let writer = session.agent.lock().await.session.clone().unwrap();
+    {
+        let mut writer = writer.lock().await;
+        writer.write_message(&initial).await.unwrap();
+        writer.write_message(&revised).await.unwrap();
+    }
+
+    let mut snapshot = session.history().await.unwrap();
+    let (with_manifest, _) = snapshot
+        .page_with_manifests(usize::MAX, 1, true)
+        .await
+        .unwrap();
+    assert_eq!(with_manifest[0].time.completed, Some(3));
+    assert_eq!(
+        with_manifest[0].assistant.as_ref().unwrap().manifest,
+        Some(manifest)
+    );
+
+    let (without_manifest, _) = snapshot
+        .page_with_manifests(usize::MAX, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(without_manifest[0].time.completed, Some(3));
+    assert!(without_manifest[0]
+        .assistant
+        .as_ref()
+        .unwrap()
+        .manifest
+        .is_none());
+}
+
+#[tokio::test]
 async fn history_read_errors_are_reported_on_attach_and_older_page_requests() {
     let directory = tempfile::tempdir().unwrap();
     let server = test_server(directory.path().to_path_buf());

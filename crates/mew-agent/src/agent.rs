@@ -1208,6 +1208,15 @@ impl Agent {
         // but repairing them here also keeps the session history consistent
         // and gives the model context about the failed tool.
         crate::turn::repair_orphaned_tool_calls(&mut context, self.session_id);
+        for message in &mut context {
+            if let Some(manifest) = message
+                .assistant
+                .as_mut()
+                .and_then(|meta| meta.manifest.as_mut())
+            {
+                crate::manifest::compact_manifest(manifest);
+            }
+        }
         *self.messages.lock().await = context;
         // Clear the token count cache — message IDs may have changed on
         // session resume or after compaction.

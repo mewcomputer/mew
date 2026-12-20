@@ -541,6 +541,9 @@ impl Agent {
                                     kind: ErrorKind::Aborted,
                                     message: "aborted".into(),
                                 });
+                                if let Some(ref mut manifest) = meta.manifest {
+                                    crate::manifest::compact_manifest(manifest);
+                                }
                             }
                             self.append_message(msg.clone()).await;
                         }
@@ -678,7 +681,10 @@ impl Agent {
                     let _ = ev_tx.send(AgentEvent::Error("aborted".into())).await;
                     return Ok(());
                 }
-                let messages = self.messages.lock().await.clone();
+                let messages = {
+                    let messages = self.messages.lock().await;
+                    clone_messages_without_manifests(&messages)
+                };
                 self.dispatcher.on_turn_end(&messages).await;
 
                 // Goal continuation: if there's an active goal, inject a
@@ -921,7 +927,10 @@ impl Agent {
             };
             self.append_message(result_msg).await;
 
-            let messages = self.messages.lock().await.clone();
+            let messages = {
+                let messages = self.messages.lock().await;
+                clone_messages_without_manifests(&messages)
+            };
             let dispatcher = self.dispatcher.clone();
             tokio::spawn(async move {
                 dispatcher.on_turn_end(&messages).await;
@@ -951,7 +960,11 @@ impl Agent {
             }
         }
         if let Some(session) = &self.session {
-            if let Err(error) = session.lock().await.write_message(message).await {
+            // The initial MessageEnd append already persisted the manifest.
+            // Omit it from the revision line so tool-using turns do not write
+            // it twice; readers preserve the earlier manifest for the same ID.
+            let revision = clone_without_manifest(message);
+            if let Err(error) = session.lock().await.write_message(&revision).await {
                 tracing::error!(%error, "session write failed");
             }
         }
@@ -1699,6 +1712,34 @@ impl Agent {
     }
 }
 
+fn clone_without_manifest(message: &Message) -> Message {
+    let assistant = message
+        .assistant
+        .as_ref()
+        .map(|meta| mew_message::AssistantMeta {
+            provider_id: meta.provider_id.clone(),
+            model_id: meta.model_id.clone(),
+            cost: meta.cost,
+            tokens: meta.tokens,
+            finish: meta.finish,
+            error: meta.error.clone(),
+            manifest: None,
+            nested_tool_calls: meta.nested_tool_calls.clone(),
+        });
+    Message {
+        id: message.id,
+        session_id: message.session_id,
+        role: message.role,
+        parts: message.parts.clone(),
+        time: message.time.clone(),
+        assistant,
+    }
+}
+
+fn clone_messages_without_manifests(messages: &[Message]) -> Vec<Message> {
+    messages.iter().map(clone_without_manifest).collect()
+}
+
 fn estimated_request_tokens(request: &Request, manifest: &mew_message::TurnManifest) -> u32 {
     let output = request
         .params
@@ -2323,5 +2364,58 @@ mod tests {
             .collect();
         call_ids.sort();
         assert_eq!(call_ids, vec!["call_a", "call_b"]);
+    }
+
+    #[test]
+    fn clone_messages_without_manifests_strips_only_manifest() {
+        let mut msg = make_msg(Role::Assistant, vec![]);
+        let manifest = mew_message::TurnManifest {
+            model: "m".into(),
+            context_window: 1000,
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            segments: vec![],
+        };
+        let nested = mew_message::NestedToolCall {
+            parent_call_id: "p1".into(),
+            call_id: "c1".into(),
+            tool_name: "read".into(),
+            input: serde_json::json!({"path": "a"}),
+            status: mew_message::NestedToolStatus::Completed,
+            error: None,
+            output_bytes: Some(0),
+        };
+        msg.assistant = Some(mew_message::AssistantMeta {
+            provider_id: "prov".into(),
+            model_id: "mod".into(),
+            cost: 1.5,
+            tokens: mew_message::Tokens {
+                input: 10,
+                output: 5,
+                ..Default::default()
+            },
+            finish: Some(mew_message::Finish::Stop),
+            error: Some(mew_message::MessageError {
+                kind: ErrorKind::Unknown,
+                message: "oops".into(),
+            }),
+            manifest: Some(manifest),
+            nested_tool_calls: vec![nested.clone()],
+        });
+
+        let cloned = clone_messages_without_manifests(&[msg.clone()]);
+        let meta = cloned[0].assistant.as_ref().unwrap();
+        assert!(meta.manifest.is_none());
+        assert_eq!(meta.provider_id, "prov");
+        assert_eq!(meta.model_id, "mod");
+        assert_eq!(meta.cost, 1.5);
+        assert_eq!(meta.tokens.input, 10);
+        assert_eq!(meta.finish, Some(mew_message::Finish::Stop));
+        assert_eq!(meta.error.as_ref().unwrap().message, "oops");
+        assert_eq!(meta.nested_tool_calls, vec![nested]);
+        assert!(msg.assistant.as_ref().unwrap().manifest.is_some());
     }
 }
