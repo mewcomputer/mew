@@ -646,6 +646,69 @@ impl Agent {
                 }
             };
 
+            if input != hook_call.input {
+                let recheck_call = HookToolCall {
+                    tool_name: hook_call.tool_name.clone(),
+                    call_id: hook_call.call_id.clone(),
+                    input: input.clone(),
+                };
+                let (recheck_decision, recheck_reason) = tokio::select! {
+                    biased;
+                    _ = self.cancel_token.cancelled() => (PermissionDecision::Deny, Some("cancelled".into())),
+                    result = self.resolve_permission_decision(
+                        &tc.tool_name,
+                        &recheck_call,
+                        sensitivity,
+                        &self.cwd,
+                        ev_tx,
+                    ) => result,
+                };
+                if recheck_decision == PermissionDecision::Deny {
+                    let perm_error = match &recheck_reason {
+                        Some(reason) => format!("permission denied after hook rewrite: {reason}"),
+                        None => "permission denied after hook rewrite".to_string(),
+                    };
+                    let error_state = ToolState::Error(ToolStateError {
+                        input: input.clone(),
+                        error: perm_error,
+                        time: ToolTime {
+                            start: Utc::now().timestamp_millis(),
+                            end: Some(Utc::now().timestamp_millis()),
+                        },
+                    });
+                    if let Some(ref mut msg) = assistant_msg {
+                        self.update_tool_call(msg, part_id, error_state.clone());
+                    }
+                    let _ = ev_tx
+                        .send(AgentEvent::PartUpdated {
+                            part_id,
+                            part: Part::ToolCall(ToolCallPart {
+                                base: tc.base.clone(),
+                                tool_name: tc.tool_name.clone(),
+                                call_id: tc.call_id.clone(),
+                                state: error_state,
+                                raw_input: tc.raw_input.clone(),
+                            }),
+                        })
+                        .await;
+                    let _ = ev_tx
+                        .send(AgentEvent::ToolEnd {
+                            call_id: call_id.clone(),
+                            success: false,
+                        })
+                        .await;
+                    result_parts.push(Part::ToolResult(ToolResultPart {
+                        base: PartBase {
+                            id: ulid::Ulid::new(),
+                            message_id: assistant_id,
+                            session_id: self.session_id,
+                        },
+                        call_id: tc.call_id.clone(),
+                    }));
+                    continue;
+                }
+            }
+
             let (progress_tx, mut progress_rx) = mpsc::channel::<ToolProgress>(16);
             // Forward progress chunks to the TUI with 50ms debounce.
             let ev_tx2 = ev_tx.clone();
@@ -773,7 +836,12 @@ impl Agent {
             if self.cancel_token.is_cancelled() {
                 break;
             }
-            tracing::info!(tool = %tc.tool_name, call_id = %call_id, input = %input, "executing tool");
+            tracing::info!(
+                tool = %tc.tool_name,
+                call_id = %call_id,
+                input_bytes = input.to_string().len(),
+                "executing tool"
+            );
             let mut nested_calls = Vec::new();
             let mut nested_artifacts = Vec::new();
             let exec_result = if is_python {
@@ -797,7 +865,13 @@ impl Agent {
             }
             let tool_output = match exec_result {
                 Ok(out) => {
-                    tracing::info!(tool = %tc.tool_name, call_id = %call_id, output = %out.output, error = %out.error, "tool executed successfully");
+                    tracing::info!(
+                        tool = %tc.tool_name,
+                        call_id = %call_id,
+                        output_bytes = out.output.len(),
+                        has_error = !out.error.is_empty(),
+                        "tool executed successfully"
+                    );
                     out
                 }
                 Err(e) => {
@@ -1955,200 +2029,220 @@ impl Agent {
             None => return,
         };
 
-        let (output, success) = match tc.tool_name.as_str() {
-            "shell_background" => {
-                let command = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                if command.is_empty() {
-                    ("shell_background: 'command' is required".into(), false)
-                } else {
-                    let cwd_str = input.get("cwd").and_then(|v| v.as_str());
-                    let cwd = cwd_str.map_or_else(|| self.cwd.clone(), |path| self.cwd.join(path));
-                    let hook_call = mew_hooks::ToolCall {
-                        tool_name: tc.tool_name.clone(),
-                        call_id: tc.call_id.clone(),
-                        input: input.clone(),
-                    };
-                    let sensitivity = self
-                        .tools
-                        .get(&tc.tool_name)
-                        .map(|t| t.sensitivity())
-                        .unwrap_or(Sensitivity::Dangerous);
-                    let (decision, deny_reason) = self
-                        .resolve_permission_decision(
-                            &tc.tool_name,
-                            &hook_call,
-                            sensitivity,
-                            &self.cwd,
-                            ev_tx,
-                        )
-                        .await;
-                    if decision == PermissionDecision::AllowSession {
-                        if let Some(ref engine) = self.permission_engine {
-                            engine.add_session_allow(&tc.tool_name).await;
-                        }
-                    }
-                    if decision == PermissionDecision::Deny {
-                        let reason = deny_reason.unwrap_or_else(|| "permission denied".into());
-                        (format!("permission denied: {reason}"), false)
+        let (output, success) = 'job: {
+            match tc.tool_name.as_str() {
+                "shell_background" => {
+                    let command = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                    if command.is_empty() {
+                        ("shell_background: 'command' is required".into(), false)
                     } else {
-                        let job_id = self.start_shell_job(command, &cwd).await;
-                        let _ = ev_tx
-                            .send(AgentEvent::JobUpdate {
-                                job_id: job_id.clone(),
-                                command: command.to_string(),
-                                state: "running".into(),
-                            })
-                            .await;
-                        (format!("started job: {}", job_id), true)
-                    }
-                }
-            }
-            "job_status" => {
-                let job_id = input.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
-                match self.shell_job_status(job_id).await {
-                    Some((state, output)) => {
-                        let _ = ev_tx
-                            .send(AgentEvent::JobUpdate {
-                                job_id: job_id.to_string(),
-                                command: String::new(),
-                                state: state.as_str().into(),
-                            })
-                            .await;
-                        let out = format!("state: {}\n\n{}", state.as_str(), output);
-                        (out, true)
-                    }
-                    None => (format!("job '{}' not found", job_id), false),
-                }
-            }
-            "job_block" => {
-                let job_id = input.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
-                let timeout = input
-                    .get("timeout_secs")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(300);
-                match self.shell_job_block(job_id, timeout).await {
-                    Some((state, output)) => {
-                        let out = format!("state: {}\n\n{}", state.as_str(), output);
-                        (out, state.as_str() != "running" || state.is_terminal())
-                    }
-                    None => (format!("job '{}' not found", job_id), false),
-                }
-            }
-            "job_cancel" => {
-                let job_id = input.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
-                if self.cancel_shell_job(job_id).await {
-                    let state = {
-                        let jobs = self.shell_jobs.lock().await;
-                        match jobs.get(job_id) {
-                            Some(job) => Some(job.state.lock().await.clone()),
-                            None => None,
+                        let cwd_str = input.get("cwd").and_then(|v| v.as_str());
+                        let cwd =
+                            cwd_str.map_or_else(|| self.cwd.clone(), |path| self.cwd.join(path));
+                        if cwd_str.is_some() {
+                            if let Err(msg) =
+                                self.ensure_workspace_path(&tc.tool_name, &cwd, ev_tx).await
+                            {
+                                break 'job (msg, false);
+                            }
                         }
-                    };
-                    match state {
-                        Some(ShellJobState::Cancelled) => {
+                        let hook_call = mew_hooks::ToolCall {
+                            tool_name: tc.tool_name.clone(),
+                            call_id: tc.call_id.clone(),
+                            input: input.clone(),
+                        };
+                        let sensitivity = self
+                            .tools
+                            .get(&tc.tool_name)
+                            .map(|t| t.sensitivity())
+                            .unwrap_or(Sensitivity::Dangerous);
+                        let (decision, deny_reason) = self
+                            .resolve_permission_decision(
+                                &tc.tool_name,
+                                &hook_call,
+                                sensitivity,
+                                &cwd,
+                                ev_tx,
+                            )
+                            .await;
+                        if decision == PermissionDecision::AllowSession {
+                            if let Some(ref engine) = self.permission_engine {
+                                engine.add_session_allow(&tc.tool_name).await;
+                            }
+                        }
+                        if decision == PermissionDecision::Deny {
+                            let reason = deny_reason.unwrap_or_else(|| "permission denied".into());
+                            (format!("permission denied: {reason}"), false)
+                        } else {
+                            let job_id = self.start_shell_job(command, &cwd).await;
+                            let _ = ev_tx
+                                .send(AgentEvent::JobUpdate {
+                                    job_id: job_id.clone(),
+                                    command: command.to_string(),
+                                    state: "running".into(),
+                                })
+                                .await;
+                            (format!("started job: {}", job_id), true)
+                        }
+                    }
+                }
+                "job_status" => {
+                    let job_id = input.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+                    match self.shell_job_status(job_id).await {
+                        Some((state, output)) => {
                             let _ = ev_tx
                                 .send(AgentEvent::JobUpdate {
                                     job_id: job_id.to_string(),
                                     command: String::new(),
-                                    state: "cancelled".into(),
+                                    state: state.as_str().into(),
                                 })
                                 .await;
-                            (format!("cancelled job: {}", job_id), true)
+                            let out = format!("state: {}\n\n{}", state.as_str(), output);
+                            (out, true)
                         }
-                        Some(ShellJobState::Failed { reason }) => (
-                            format!("failed to cancel job '{}': {}", job_id, reason),
-                            false,
-                        ),
-                        _ => (format!("job '{}' already finished", job_id), false),
+                        None => (format!("job '{}' not found", job_id), false),
                     }
-                } else {
-                    (
-                        format!("job '{}' not found or already finished", job_id),
-                        false,
-                    )
                 }
-            }
-            "shell_monitor" => {
-                let command = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                let timeout = input
-                    .get("timeout_secs")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(60);
-                if command.is_empty() {
-                    ("shell_monitor: 'command' is required".into(), false)
-                } else {
-                    let cwd_str = input.get("cwd").and_then(|v| v.as_str());
-                    let cwd = cwd_str.map_or_else(|| self.cwd.clone(), |path| self.cwd.join(path));
-                    let hook_call = mew_hooks::ToolCall {
-                        tool_name: tc.tool_name.clone(),
-                        call_id: tc.call_id.clone(),
-                        input: input.clone(),
-                    };
-                    let sensitivity = self
-                        .tools
-                        .get(&tc.tool_name)
-                        .map(|t| t.sensitivity())
-                        .unwrap_or(Sensitivity::Dangerous);
-                    let (decision, deny_reason) = self
-                        .resolve_permission_decision(
-                            &tc.tool_name,
-                            &hook_call,
-                            sensitivity,
-                            &self.cwd,
-                            ev_tx,
-                        )
-                        .await;
-                    if decision == PermissionDecision::AllowSession {
-                        if let Some(ref engine) = self.permission_engine {
-                            engine.add_session_allow(&tc.tool_name).await;
+                "job_block" => {
+                    let job_id = input.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let timeout = input
+                        .get("timeout_secs")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(300);
+                    match self.shell_job_block(job_id, timeout).await {
+                        Some((state, output)) => {
+                            let out = format!("state: {}\n\n{}", state.as_str(), output);
+                            (out, state.as_str() != "running" || state.is_terminal())
                         }
+                        None => (format!("job '{}' not found", job_id), false),
                     }
-                    if decision == PermissionDecision::Deny {
-                        let reason = deny_reason.unwrap_or_else(|| "permission denied".into());
-                        (format!("permission denied: {reason}"), false)
+                }
+                "job_cancel" => {
+                    let job_id = input.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if self.cancel_shell_job(job_id).await {
+                        let state = {
+                            let jobs = self.shell_jobs.lock().await;
+                            match jobs.get(job_id) {
+                                Some(job) => Some(job.state.lock().await.clone()),
+                                None => None,
+                            }
+                        };
+                        match state {
+                            Some(ShellJobState::Cancelled) => {
+                                let _ = ev_tx
+                                    .send(AgentEvent::JobUpdate {
+                                        job_id: job_id.to_string(),
+                                        command: String::new(),
+                                        state: "cancelled".into(),
+                                    })
+                                    .await;
+                                (format!("cancelled job: {}", job_id), true)
+                            }
+                            Some(ShellJobState::Failed { reason }) => (
+                                format!("failed to cancel job '{}': {}", job_id, reason),
+                                false,
+                            ),
+                            _ => (format!("job '{}' already finished", job_id), false),
+                        }
                     } else {
-                        let job_id = self.start_shell_job(command, &cwd).await;
-                        let result = self.shell_job_block(&job_id, timeout).await;
-                        let _ = self.cancel_shell_job(&job_id).await;
-                        match result {
-                            Some((ShellJobState::Completed { exit_code: 0 }, output)) => {
-                                let last = output
-                                    .lines()
-                                    .rev()
-                                    .take(20)
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                                    .rev()
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                (format!("ready (exit 0)\n\n{}", last), true)
+                        (
+                            format!("job '{}' not found or already finished", job_id),
+                            false,
+                        )
+                    }
+                }
+                "shell_monitor" => {
+                    let command = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                    let timeout = input
+                        .get("timeout_secs")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(60);
+                    if command.is_empty() {
+                        ("shell_monitor: 'command' is required".into(), false)
+                    } else {
+                        let cwd_str = input.get("cwd").and_then(|v| v.as_str());
+                        let cwd =
+                            cwd_str.map_or_else(|| self.cwd.clone(), |path| self.cwd.join(path));
+                        if cwd_str.is_some() {
+                            if let Err(msg) =
+                                self.ensure_workspace_path(&tc.tool_name, &cwd, ev_tx).await
+                            {
+                                break 'job (msg, false);
                             }
-                            Some((state, output)) => {
-                                let last = output
-                                    .lines()
-                                    .rev()
-                                    .take(20)
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                                    .rev()
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                (
-                                    format!(
-                                        "not ready after {}s: {}\n\n{}",
-                                        timeout,
-                                        state.as_str(),
-                                        last
-                                    ),
-                                    false,
-                                )
+                        }
+                        let hook_call = mew_hooks::ToolCall {
+                            tool_name: tc.tool_name.clone(),
+                            call_id: tc.call_id.clone(),
+                            input: input.clone(),
+                        };
+                        let sensitivity = self
+                            .tools
+                            .get(&tc.tool_name)
+                            .map(|t| t.sensitivity())
+                            .unwrap_or(Sensitivity::Dangerous);
+                        let (decision, deny_reason) = self
+                            .resolve_permission_decision(
+                                &tc.tool_name,
+                                &hook_call,
+                                sensitivity,
+                                &cwd,
+                                ev_tx,
+                            )
+                            .await;
+                        if decision == PermissionDecision::AllowSession {
+                            if let Some(ref engine) = self.permission_engine {
+                                engine.add_session_allow(&tc.tool_name).await;
                             }
-                            None => (format!("shell_monitor: job '{}' not found", job_id), false),
+                        }
+                        if decision == PermissionDecision::Deny {
+                            let reason = deny_reason.unwrap_or_else(|| "permission denied".into());
+                            (format!("permission denied: {reason}"), false)
+                        } else {
+                            let job_id = self.start_shell_job(command, &cwd).await;
+                            let result = self.shell_job_block(&job_id, timeout).await;
+                            let _ = self.cancel_shell_job(&job_id).await;
+                            match result {
+                                Some((ShellJobState::Completed { exit_code: 0 }, output)) => {
+                                    let last = output
+                                        .lines()
+                                        .rev()
+                                        .take(20)
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .rev()
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    (format!("ready (exit 0)\n\n{}", last), true)
+                                }
+                                Some((state, output)) => {
+                                    let last = output
+                                        .lines()
+                                        .rev()
+                                        .take(20)
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .rev()
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    (
+                                        format!(
+                                            "not ready after {}s: {}\n\n{}",
+                                            timeout,
+                                            state.as_str(),
+                                            last
+                                        ),
+                                        false,
+                                    )
+                                }
+                                None => {
+                                    (format!("shell_monitor: job '{}' not found", job_id), false)
+                                }
+                            }
                         }
                     }
                 }
+                _ => (format!("unknown job tool: {}", tc.tool_name), false),
             }
-            _ => (format!("unknown job tool: {}", tc.tool_name), false),
         };
 
         let final_state = if success {

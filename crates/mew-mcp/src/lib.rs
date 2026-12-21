@@ -1159,6 +1159,13 @@ impl McpClient {
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Self, McpError> {
         let mut process = tokio::process::Command::new(command);
+        for (key, _) in std::env::vars_os() {
+            if let Some(name) = key.to_str() {
+                if name.starts_with("MEW_CRED_") || name == "MEW_DAEMON_TOKEN" {
+                    process.env_remove(&key);
+                }
+            }
+        }
         process.args(args).envs(env);
         #[cfg(unix)]
         process.process_group(0);

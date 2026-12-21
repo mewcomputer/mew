@@ -43,6 +43,18 @@ pub fn redact_secret_words(text: &str, secrets: &SecretSet) -> (String, usize) {
     (out, count)
 }
 
+/// Remove credential and daemon-token environment variables from a spawned
+/// subprocess while preserving normal shell/dev variables (PATH, HOME, etc.).
+pub fn strip_sensitive_env(cmd: &mut tokio::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str() {
+            if name.starts_with("MEW_CRED_") || name == "MEW_DAEMON_TOKEN" {
+                cmd.env_remove(&key);
+            }
+        }
+    }
+}
+
 /// Append a one-line summary noting how many secrets were stripped, so the
 /// model knows the output is not complete and can ask the user for the
 /// value if it actually needs it. Returns the text unchanged when nothing

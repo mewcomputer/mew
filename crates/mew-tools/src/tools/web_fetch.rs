@@ -8,6 +8,83 @@ use serde_json::Value;
 /// context window with a huge page.
 const MAX_CONTENT_CHARS: usize = 128_000;
 
+/// Maximum raw response body size (2 MiB) read before markdown conversion.
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_disallowed_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (seg0 & 0xffc0) == 0xfe80 // link-local fe80::/10
+        }
+    }
+}
+
+async fn validate_public_url(raw: &str) -> Result<reqwest::Url, ToolError> {
+    let parsed = reqwest::Url::parse(raw)
+        .map_err(|e| ToolError::InvalidInput(format!("invalid url: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ToolError::InvalidInput(
+            "url must start with http:// or https://".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ToolError::InvalidInput("url is missing a host".into()))?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+        return Err(ToolError::InvalidInput(
+            "url host resolves to a restricted local address".into(),
+        ));
+    }
+    let literal = host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok();
+    if let Some(ip) = literal {
+        if is_disallowed_ip(ip) {
+            return Err(ToolError::InvalidInput(
+                "url host is a private or local IP address".into(),
+            ));
+        }
+        return Ok(parsed);
+    }
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| ToolError::Execution(format!("DNS lookup failed: {e}")))?;
+    let mut saw_any = false;
+    for addr in addrs {
+        saw_any = true;
+        if is_disallowed_ip(addr.ip()) {
+            return Err(ToolError::InvalidInput(
+                "url host resolves to a private or local IP address".into(),
+            ));
+        }
+    }
+    if !saw_any {
+        return Err(ToolError::Execution(
+            "DNS lookup returned no addresses".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
 pub struct WebFetch;
 
 #[async_trait]
@@ -47,36 +124,56 @@ impl Tool for WebFetch {
     }
 
     async fn execute(&self, _ctx: ToolCtx, input: Value) -> Result<ToolOutput, ToolError> {
-        let url = input
+        let mut current_url = input
             .get("url")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ToolError::InvalidInput("missing 'url' field".into()))?;
-
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err(ToolError::InvalidInput(
-                "url must start with http:// or https://".into(),
-            ));
-        }
+            .ok_or_else(|| ToolError::InvalidInput("missing 'url' field".into()))?
+            .to_owned();
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| ToolError::Execution(format!("failed to build HTTP client: {e}")))?;
 
-        let response = client
-            .get(url)
-            .header(
-                "User-Agent",
-                "mew/0.1 (terminal coding assistant; +https://github.com/natalie/mew)",
-            )
-            .header(
-                "Accept",
-                "text/html,application/xhtml+xml,application/json,text/plain,*/*;q=0.8",
-            )
-            .send()
-            .await
-            .map_err(|e| ToolError::Execution(format!("request failed: {e}")))?;
+        let response = {
+            let mut hops = 0u8;
+            loop {
+                let parsed = validate_public_url(&current_url).await?;
+                let resp = client
+                    .get(parsed.clone())
+                    .header(
+                        "User-Agent",
+                        "mew/0.1 (terminal coding assistant; +https://github.com/natalie/mew)",
+                    )
+                    .header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/json,text/plain,*/*;q=0.8",
+                    )
+                    .send()
+                    .await
+                    .map_err(|e| ToolError::Execution(format!("request failed: {e}")))?;
+                if resp.status().is_redirection() {
+                    if hops >= 5 {
+                        return Err(ToolError::Execution("too many redirects".into()));
+                    }
+                    let location = resp
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(|| {
+                            ToolError::Execution("redirect missing Location header".into())
+                        })?;
+                    let next = parsed
+                        .join(location)
+                        .map_err(|e| ToolError::Execution(format!("invalid redirect URL: {e}")))?;
+                    current_url = next.to_string();
+                    hops += 1;
+                    continue;
+                }
+                break resp;
+            }
+        };
 
         let status = response.status();
         if !status.is_success() {
@@ -95,10 +192,31 @@ impl Tool for WebFetch {
             .unwrap_or("")
             .to_string();
 
-        let body = response
-            .text()
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(ToolError::Execution(format!(
+                "response body exceeds {} byte limit",
+                MAX_RESPONSE_BYTES
+            )));
+        }
+        let mut resp = response;
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| ToolError::Execution(format!("failed to read response body: {e}")))?;
+            .map_err(|e| ToolError::Execution(format!("failed to read response body: {e}")))?
+        {
+            if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err(ToolError::Execution(format!(
+                    "response body exceeds {} byte limit",
+                    MAX_RESPONSE_BYTES
+                )));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&buf).into_owned();
 
         // Convert based on content type. HTML gets markdown conversion;
         // everything else (JSON, plain text) is returned as-is.
@@ -149,5 +267,26 @@ mod tests {
         assert_eq!(schema["properties"]["description"]["type"], "string");
         let required = schema["required"].as_array().unwrap();
         assert_eq!(required, &vec![serde_json::json!("url")]);
+    }
+
+    #[tokio::test]
+    async fn validate_public_url_blocks_loopback_private_and_link_local() {
+        for blocked in [
+            "http://127.0.0.1/",
+            "http://localhost:8080/secret",
+            "http://10.0.0.1/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+            "http://[fe80::1]/",
+            "http://0.0.0.0/",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_public_url(blocked).await.is_err(),
+                "expected blocked URL: {blocked}"
+            );
+        }
     }
 }

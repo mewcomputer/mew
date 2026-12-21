@@ -6,6 +6,36 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+/// Lexically normalize `.` and `..` segments in a path string so patterns
+/// like `./.env` or `a/../.env` still match secret-file and path globs.
+fn normalize_lexical_path(path: &str) -> String {
+    use std::path::Component;
+    let mut parts: Vec<String> = Vec::new();
+    let mut absolute = false;
+    for comp in Path::new(path).components() {
+        match comp {
+            Component::RootDir => absolute = true,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(parts.last().map(String::as_str), Some(s) if s != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..".to_string());
+                }
+            }
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::Prefix(p) => parts.push(p.as_os_str().to_string_lossy().into_owned()),
+        }
+    }
+    if absolute {
+        format!("/{}", parts.join("/"))
+    } else if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
 /// Decision specified in a config rule.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -216,38 +246,35 @@ impl PermissionEngine {
             return mew_hooks::PermissionDecision::Prompt;
         }
 
-        // 1. Secret-file guard (`read` only): force `Prompt` unless a literal
-        // allow rule explicitly permits the exact path. Fires in Standard and
-        // Permissive.
-        if tool_name == "read" && !self.secret_globs.is_empty() {
-            if let Some(path) = input.get("path").and_then(|v| v.as_str()) {
-                if self.is_secret_path(path) && !self.has_literal_allow(tool_name, path) {
+        // 1. Secret-file guard (file and search tools): force `Prompt` unless
+        // a literal allow rule explicitly permits the exact normalized path.
+        // Fires in Standard and Permissive.
+        if matches!(
+            tool_name,
+            "read" | "write" | "edit_str_replace" | "edit_hashline" | "grep" | "glob"
+        ) && !self.secret_globs.is_empty()
+        {
+            if let Some(raw_path) = input.get("path").and_then(|v| v.as_str()) {
+                let norm = normalize_lexical_path(raw_path);
+                if (self.is_secret_path(raw_path) || self.is_secret_path(&norm))
+                    && !self.has_literal_allow(tool_name, raw_path)
+                    && !self.has_literal_allow(tool_name, &norm)
+                {
                     return mew_hooks::PermissionDecision::Prompt;
                 }
             }
         }
 
-        // 2. Bash command decomposition. Compound commands (pipes, &&, ;)
-        // and opaque constructs ($(…), eval, bash -c, | sh) cannot be safely
-        // checked with prefix matching alone. Fires in Standard and Permissive.
-        // Applies to all three shell-style tools (bash, shell_background,
-        // shell_monitor) because they all run shell commands.
-        if matches!(tool_name, "bash" | "shell_background" | "shell_monitor") {
-            if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
-                let parsed = crate::shell::parse_command(cmd);
-                if parsed.has_opaque {
-                    return mew_hooks::PermissionDecision::Prompt;
-                }
-                if parsed.programs.len() > 1 {
-                    return self
-                        .check_compound_bash(&parsed.programs, sensitivity, cwd, input)
-                        .await;
-                }
-            }
-        }
-
-        // 3. Deny rules fire in Standard AND Permissive (user safety rails).
-        // In Dangerous mode this is skipped via the short-circuit at step 0.
+        // 2. Deny rules fire before opaque/compound decomposition in Standard
+        // AND Permissive so explicit safety rails always win.
+        let parsed_shell = if matches!(tool_name, "bash" | "shell_background" | "shell_monitor") {
+            input
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(crate::shell::parse_command)
+        } else {
+            None
+        };
         for rule in &self.rules {
             if rule.decision != RuleDecision::Deny {
                 continue;
@@ -255,8 +282,28 @@ impl PermissionEngine {
             if !self.rule_applies(rule, tool_name) {
                 continue;
             }
-            if self.matches(&rule.r#match, input) {
+            if self.matches(&rule.r#match, input)
+                || parsed_shell.as_ref().is_some_and(|p| {
+                    p.programs
+                        .iter()
+                        .any(|prog| self.program_matches_rule(prog, &rule.r#match))
+                })
+            {
                 return mew_hooks::PermissionDecision::Deny;
+            }
+        }
+
+        // 3. Bash command decomposition. Compound commands (pipes, &&, ;)
+        // and opaque constructs ($(…), eval, bash -c, | sh) cannot be safely
+        // checked with prefix matching alone. Fires in Standard and Permissive.
+        if let Some(ref parsed) = parsed_shell {
+            if parsed.has_opaque {
+                return mew_hooks::PermissionDecision::Prompt;
+            }
+            if parsed.programs.len() > 1 {
+                return self
+                    .check_compound_bash(tool_name, &parsed.programs, sensitivity, cwd, input)
+                    .await;
             }
         }
 
@@ -365,6 +412,7 @@ impl PermissionEngine {
     /// Dangerous tools like bash).
     async fn check_compound_bash(
         &self,
+        tool_name: &str,
         programs: &[crate::shell::ProgramInvocation],
         sensitivity: mew_hooks::Sensitivity,
         cwd: &Path,
@@ -388,7 +436,7 @@ impl PermissionEngine {
         // 1. Deny: if any program is denied, the whole command is denied.
         for prog in programs {
             for rule in &self.rules {
-                if rule.decision != RuleDecision::Deny || !self.rule_applies(rule, "bash") {
+                if rule.decision != RuleDecision::Deny || !self.rule_applies(rule, tool_name) {
                     continue;
                 }
                 if self.program_matches_rule(prog, &rule.r#match) {
@@ -401,7 +449,7 @@ impl PermissionEngine {
         let all_allowed = programs.iter().all(|prog| {
             self.rules.iter().any(|rule| {
                 rule.decision == RuleDecision::Allow
-                    && self.rule_applies(rule, "bash")
+                    && self.rule_applies(rule, tool_name)
                     && self.program_matches_rule(prog, &rule.r#match)
             })
         });
@@ -409,14 +457,26 @@ impl PermissionEngine {
             return mew_hooks::PermissionDecision::AllowOnce;
         }
 
-        // 3. Session allow cache.
+        // 3. Ask: if any program matches an Ask rule, force Prompt.
+        for prog in programs {
+            for rule in &self.rules {
+                if rule.decision != RuleDecision::Ask || !self.rule_applies(rule, tool_name) {
+                    continue;
+                }
+                if self.program_matches_rule(prog, &rule.r#match) {
+                    return mew_hooks::PermissionDecision::Prompt;
+                }
+            }
+        }
+
+        // 4. Session allow cache.
         let session = self.session_allows.lock().await;
-        if session.contains("bash") {
+        if session.contains(tool_name) {
             return mew_hooks::PermissionDecision::AllowOnce;
         }
         drop(session);
 
-        // 4. Default based on sensitivity.
+        // 5. Default based on sensitivity.
         match sensitivity {
             mew_hooks::Sensitivity::ReadOnly => mew_hooks::PermissionDecision::AllowOnce,
             _ => mew_hooks::PermissionDecision::Prompt,
@@ -460,6 +520,28 @@ impl PermissionEngine {
             return prog.subcommand.as_deref() == Some(expected_sub.as_str());
         }
 
+        // Prefix matching against the program name (or "program subcommand").
+        if let Some(ref prefix) = conditions.command_prefix {
+            let trimmed = prefix.trim_end();
+            let reconstructed = match &prog.subcommand {
+                Some(sub) => format!("{} {sub}", prog.program),
+                None => prog.program.clone(),
+            };
+            if prog.program.starts_with(trimmed) || reconstructed.starts_with(trimmed) {
+                return true;
+            }
+        }
+
+        // Path-glob matching against positional arguments.
+        if let Some(ref glob) = conditions.path_glob {
+            if let Ok(g) = globset::Glob::new(glob) {
+                let matcher = g.compile_matcher();
+                if prog.args.iter().any(|arg| matcher.is_match(arg)) {
+                    return true;
+                }
+            }
+        }
+
         false
     }
 
@@ -469,8 +551,25 @@ impl PermissionEngine {
 
     fn matches(&self, conditions: &MatchConditions, input: &Value) -> bool {
         // If no conditions are set, the rule matches everything for the tool.
-        if conditions.command_prefix.is_none() && conditions.path_glob.is_none() {
+        if conditions.command_prefix.is_none()
+            && conditions.command_program.is_none()
+            && conditions.command_subcommand.is_none()
+            && conditions.path_glob.is_none()
+        {
             return true;
+        }
+
+        if conditions.command_program.is_some() || conditions.command_subcommand.is_some() {
+            if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
+                let parsed = crate::shell::parse_command(cmd);
+                if parsed
+                    .programs
+                    .iter()
+                    .any(|prog| self.program_matches_rule(prog, conditions))
+                {
+                    return true;
+                }
+            }
         }
 
         if let Some(ref prefix) = conditions.command_prefix {
@@ -483,8 +582,10 @@ impl PermissionEngine {
 
         if let Some(ref glob) = conditions.path_glob {
             if let Some(path) = input.get("path").and_then(|v| v.as_str()) {
+                let norm = normalize_lexical_path(path);
                 if let Ok(g) = globset::Glob::new(glob) {
-                    if g.compile_matcher().is_match(path) {
+                    let matcher = g.compile_matcher();
+                    if matcher.is_match(path) || matcher.is_match(&norm) {
                         return true;
                     }
                 }
@@ -1013,6 +1114,103 @@ mod tests {
             )
             .await;
         assert_eq!(decision, mew_hooks::PermissionDecision::AllowOnce);
+    }
+
+    #[tokio::test]
+    async fn deny_fires_before_opaque_and_across_single_and_compound_rules() {
+        let engine = PermissionEngine::new(vec![
+            PermissionRule {
+                tool: "bash".into(),
+                decision: RuleDecision::Deny,
+                r#match: MatchConditions {
+                    command_program: Some("rm".into()),
+                    command_subcommand: None,
+                    command_prefix: None,
+                    path_glob: None,
+                },
+            },
+            PermissionRule {
+                tool: "bash".into(),
+                decision: RuleDecision::Deny,
+                r#match: MatchConditions {
+                    command_prefix: Some("curl".into()),
+                    command_program: None,
+                    command_subcommand: None,
+                    path_glob: None,
+                },
+            },
+            PermissionRule {
+                tool: "bash".into(),
+                decision: RuleDecision::Deny,
+                r#match: MatchConditions {
+                    command_prefix: Some("echo $(secret)".into()),
+                    command_program: None,
+                    command_subcommand: None,
+                    path_glob: None,
+                },
+            },
+        ]);
+        // Single-program command_program deny fires.
+        assert_eq!(
+            engine
+                .check(
+                    "bash",
+                    &make_bash_input("rm -rf /tmp/x"),
+                    mew_hooks::Sensitivity::Dangerous,
+                    &test_cwd()
+                )
+                .await,
+            mew_hooks::PermissionDecision::Deny
+        );
+        // Compound command_prefix deny fires.
+        assert_eq!(
+            engine
+                .check(
+                    "bash",
+                    &make_bash_input("true && curl https://example.com"),
+                    mew_hooks::Sensitivity::Dangerous,
+                    &test_cwd()
+                )
+                .await,
+            mew_hooks::PermissionDecision::Deny
+        );
+        // Deny fires even when command is opaque.
+        assert_eq!(
+            engine
+                .check(
+                    "bash",
+                    &make_bash_input("echo $(secret)"),
+                    mew_hooks::Sensitivity::Dangerous,
+                    &test_cwd()
+                )
+                .await,
+            mew_hooks::PermissionDecision::Deny
+        );
+    }
+
+    #[tokio::test]
+    async fn secret_globs_cover_write_and_normalized_paths() {
+        let engine =
+            engine_with_secrets(&[".env"]).with_mode(mew_hooks::PermissionMode::Permissive);
+        for (tool, path) in [
+            ("read", "./.env"),
+            ("read", "sub/../.env"),
+            ("write", ".env"),
+            ("edit_str_replace", "a/../.env"),
+        ] {
+            assert_eq!(
+                engine
+                    .check(
+                        tool,
+                        &serde_json::json!({"path": path}),
+                        mew_hooks::Sensitivity::Mutating,
+                        &test_cwd()
+                    )
+                    .await,
+                mew_hooks::PermissionDecision::Prompt,
+                "expected prompt for {tool} on {path}"
+            );
+        }
     }
 
     #[tokio::test]

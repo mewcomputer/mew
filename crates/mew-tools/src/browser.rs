@@ -91,6 +91,10 @@ impl BrowserAccess {
             || endpoint.port().is_none()
             || target.page_instance.is_empty()
             || target.target_id.is_empty()
+            || !target
+                .target_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             || owner.is_empty()
         {
             return Err(
@@ -359,6 +363,18 @@ impl BrowserAccess {
             BrowserAction::Screenshot { annotate } => {
                 let path =
                     std::env::temp_dir().join(format!("mew-browser-{}.png", ulid::Ulid::new()));
+                {
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let _ = opts
+                        .open(&path)
+                        .map_err(|e| format!("create browser screenshot temp file: {e}"))?;
+                }
                 let path_text = path.to_string_lossy();
                 let mut args = vec!["screenshot", path_text.as_ref()];
                 if annotate {
@@ -428,11 +444,17 @@ impl BrowserAccess {
         url.set_path(&format!("/json/{resource}"));
         url.set_query(None);
         url.set_fragment(None);
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .map_err(|error| format!("native browser endpoint: {error}"))?;
         tokio::select! {
             biased;
             _ = lease.revoked.cancelled() => Err("browser page registration was revoked".into()),
             _ = cancel.cancelled() => Err("browser operation cancelled".into()),
-            response = reqwest::Client::new().get(url).timeout(std::time::Duration::from_secs(5)).send() => {
+            response = client.get(url).send() => {
                 response.and_then(reqwest::Response::error_for_status).map_err(|error| format!("native browser endpoint: {error}"))
             },
         }
@@ -501,6 +523,7 @@ impl BrowserAccess {
     ) -> Result<std::process::Output, String> {
         let mut command = Command::new(&self.0.executable);
         command.kill_on_drop(true);
+        crate::secrets::strip_sensitive_env(&mut command);
         command.env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "300000");
         let binding_flag = match scope {
             CommandScope::Unscoped => None,

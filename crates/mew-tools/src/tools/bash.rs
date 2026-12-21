@@ -79,6 +79,7 @@ impl Tool for Bash {
                 cmd.env(k, v);
             }
         }
+        crate::secrets::strip_sensitive_env(&mut cmd);
 
         let mut child = cmd
             .spawn()
@@ -162,7 +163,11 @@ impl Tool for Bash {
                     } else {
                         stdout_lines.push(l.clone());
                     }
-                    let _ = ctx.progress_tx.send(ToolProgress::OutputChunk(l)).await;
+                    let (redacted_chunk, _) = crate::secrets::redact_secret_words(&l, &ctx.secrets);
+                    let _ = ctx
+                        .progress_tx
+                        .send(ToolProgress::OutputChunk(redacted_chunk))
+                        .await;
                 }
                 Ok(None) => {}
                 Err(_) => {

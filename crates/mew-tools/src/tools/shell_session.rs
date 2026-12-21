@@ -95,6 +95,7 @@ impl ShellSession {
         // Suppress bash's job control messages in interactive mode.
         cmd.env("PS1", "");
         cmd.env("BASH_ENV", "");
+        crate::secrets::strip_sensitive_env(&mut cmd);
         #[cfg(unix)]
         cmd.process_group(0);
 

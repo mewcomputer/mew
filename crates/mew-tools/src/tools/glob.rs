@@ -78,7 +78,8 @@ impl Tool for Glob {
         .map_err(|e| ToolError::Execution(format!("glob join error: {}", e)))?;
         let mut files = files?;
 
-        // Drop results touching secret files.
+        // Drop results touching secret files (match against cwd-relative path
+        // so `glob(path="sub", pattern="*")` still catches `sub/.env`).
         if !ctx.secrets.globs.is_empty() {
             let secret_matchers: Vec<globset::GlobMatcher> = ctx
                 .secrets
@@ -86,7 +87,19 @@ impl Tool for Glob {
                 .iter()
                 .filter_map(|g| globset::Glob::new(g).ok().map(|g| g.compile_matcher()))
                 .collect();
-            files.retain(|f| !secret_matchers.iter().any(|m| m.is_match(f)));
+            let base_prefix = base
+                .strip_prefix(&ctx.cwd)
+                .ok()
+                .filter(|p| !p.as_os_str().is_empty());
+            files.retain(|f| {
+                let cwd_rel = match base_prefix {
+                    Some(prefix) => prefix.join(f).to_string_lossy().into_owned(),
+                    None => f.clone(),
+                };
+                !secret_matchers
+                    .iter()
+                    .any(|m| m.is_match(f) || m.is_match(&cwd_rel))
+            });
         }
 
         files.sort();

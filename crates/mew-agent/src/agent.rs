@@ -1896,8 +1896,9 @@ impl Agent {
         // Spawn the background runner.
         let runner = job.clone();
         let cwd = cwd.to_path_buf();
+        let secrets = self.secrets.clone();
         tokio::spawn(async move {
-            run_shell_job(&runner, &cwd).await;
+            run_shell_job(&runner, &cwd, &secrets).await;
         });
 
         self.shell_jobs.lock().await.insert(id.clone(), job);
@@ -2019,7 +2020,11 @@ impl Agent {
 
 /// Background runner for a shell job. Reads stdout/stderr into `output`,
 /// updates `state` on exit, and notifies `done`.
-async fn run_shell_job(job: &ShellJob, cwd: &std::path::Path) {
+async fn run_shell_job(
+    job: &ShellJob,
+    cwd: &std::path::Path,
+    secrets: &std::sync::Arc<mew_tools::SecretSet>,
+) {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::Command;
     let ShellJob {
@@ -2049,6 +2054,7 @@ async fn run_shell_job(job: &ShellJob, cwd: &std::path::Path) {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command);
     cmd.current_dir(cwd);
+    mew_tools::secrets::strip_sensitive_env(&mut cmd);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2073,13 +2079,16 @@ async fn run_shell_job(job: &ShellJob, cwd: &std::path::Path) {
     let mut readers = tokio::task::JoinSet::new();
     if let Some(stdout) = stdout {
         let output = output.clone();
+        let secrets = secrets.clone();
         readers.spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             loop {
                 match reader.next_line().await {
                     Ok(Some(line)) => {
+                        let (redacted, _) =
+                            mew_tools::secrets::redact_secret_words(&line, &secrets);
                         let mut out = output.lock().await;
-                        out.push_str(&line);
+                        out.push_str(&redacted);
                         out.push('\n');
                     }
                     Ok(None) => return true,
@@ -2090,13 +2099,16 @@ async fn run_shell_job(job: &ShellJob, cwd: &std::path::Path) {
     }
     if let Some(stderr) = stderr {
         let output = output.clone();
+        let secrets = secrets.clone();
         readers.spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             loop {
                 match reader.next_line().await {
                     Ok(Some(line)) => {
+                        let (redacted, _) =
+                            mew_tools::secrets::redact_secret_words(&line, &secrets);
                         let mut out = output.lock().await;
-                        out.push_str(&line);
+                        out.push_str(&redacted);
                         out.push('\n');
                     }
                     Ok(None) => return true,

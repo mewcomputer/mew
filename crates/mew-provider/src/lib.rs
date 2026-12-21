@@ -301,6 +301,65 @@ pub mod imageutil {
     use base64::Engine;
     use std::path::Path;
 
+    const MAX_REMOTE_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+    fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    return is_disallowed_ip(std::net::IpAddr::V4(mapped));
+                }
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg0 & 0xfe00) == 0xfc00
+                    || (seg0 & 0xffc0) == 0xfe80
+            }
+        }
+    }
+
+    async fn validate_public_url(raw: &str) -> anyhow::Result<reqwest::Url> {
+        let parsed = reqwest::Url::parse(raw)?;
+        anyhow::ensure!(
+            matches!(parsed.scheme(), "http" | "https"),
+            "unsupported image url scheme"
+        );
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("image url is missing host"))?;
+        if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+            anyhow::bail!("image url resolves to a restricted local address");
+        }
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            anyhow::ensure!(
+                !is_disallowed_ip(ip),
+                "image url uses a private or local IP address"
+            );
+            return Ok(parsed);
+        }
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let mut saw_any = false;
+        for addr in tokio::net::lookup_host((host, port)).await? {
+            saw_any = true;
+            anyhow::ensure!(
+                !is_disallowed_ip(addr.ip()),
+                "image url resolves to a private or local IP address"
+            );
+        }
+        anyhow::ensure!(saw_any, "image url DNS lookup returned no addresses");
+        Ok(parsed)
+    }
+
     pub async fn resolve(url: &str) -> anyhow::Result<(String, String)> {
         if let Some(rest) = url.strip_prefix("data:") {
             parse_data_url(rest)
@@ -310,15 +369,53 @@ pub mod imageutil {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok((mime, b64))
         } else if url.starts_with("http://") || url.starts_with("https://") {
-            let client = reqwest::Client::new();
-            let resp = client.get(url).send().await?;
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+            let mut current = url.to_owned();
+            let mut hops = 0u8;
+            let mut resp = loop {
+                let parsed = validate_public_url(&current).await?;
+                let resp = client.get(parsed.clone()).send().await?;
+                if resp.status().is_redirection() {
+                    anyhow::ensure!(hops < 5, "too many image redirects");
+                    let location = resp
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(|| anyhow::anyhow!("image redirect missing Location"))?;
+                    current = parsed.join(location)?.to_string();
+                    hops += 1;
+                    continue;
+                }
+                break resp;
+            };
+            anyhow::ensure!(
+                resp.status().is_success(),
+                "image fetch failed: HTTP {}",
+                resp.status()
+            );
+            if resp
+                .content_length()
+                .is_some_and(|len| len > MAX_REMOTE_IMAGE_BYTES as u64)
+            {
+                anyhow::bail!("remote image exceeds size limit");
+            }
             let mime = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.split(';').next().unwrap_or(s).to_string())
                 .unwrap_or_else(|| "application/octet-stream".to_string());
-            let bytes = resp.bytes().await?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = resp.chunk().await? {
+                anyhow::ensure!(
+                    bytes.len().saturating_add(chunk.len()) <= MAX_REMOTE_IMAGE_BYTES,
+                    "remote image exceeds size limit"
+                );
+                bytes.extend_from_slice(&chunk);
+            }
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok((mime, b64))
         } else {
@@ -496,5 +593,21 @@ mod tests {
         clone.cancel_token.cancel();
         assert!(first.cancel_token.is_cancelled());
         assert!(!independent.cancel_token.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn imageutil_resolve_blocks_private_and_loopback_http_urls() {
+        for blocked in [
+            "http://127.0.0.1/img.png",
+            "http://localhost/img.png",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/a.png",
+            "http://[::1]/a.png",
+        ] {
+            assert!(
+                imageutil::resolve(blocked).await.is_err(),
+                "expected blocked image URL: {blocked}"
+            );
+        }
     }
 }
