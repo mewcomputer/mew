@@ -47,7 +47,6 @@ serde = { workspace = true }
 toml = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
-dotenvy = { workspace = true }
 anyhow = { workspace = true }
 libc = "0.2"
 tracing = { workspace = true }

@@ -29,11 +29,33 @@ pub enum SessionError {
     Io(#[from] io::Error),
     #[error("serialization error: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("invalid session id: {0}")]
+    InvalidSessionId(String),
     #[error("could not confirm the transcript after a write failure: {source}; cleanup failed: {rollback}")]
     TranscriptCommitUnknown {
         source: io::Error,
         rollback: io::Error,
     },
+}
+
+/// Validate that `id` is a single safe path segment suitable for joining onto
+/// a session root directory. Rejects empty strings, path separators, `.`, `..`,
+/// NUL bytes, and leading dashes.
+pub fn validate_session_id(id: &str) -> Result<(), SessionError> {
+    use std::path::Component;
+    if id.is_empty()
+        || id.starts_with('-')
+        || id == "."
+        || id == ".."
+        || id.contains(['/', '\\', '\0'])
+    {
+        return Err(SessionError::InvalidSessionId(id.to_string()));
+    }
+    let mut comps = Path::new(id).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(SessionError::InvalidSessionId(id.to_string())),
+    }
 }
 
 /// A transcript message and the submission ID, if it was admitted with a receipt.
@@ -176,6 +198,7 @@ impl Meta {
         id: &str,
         change: impl FnOnce(&mut Self) + Send + 'static,
     ) -> Result<Option<Self>, SessionError> {
+        validate_session_id(id)?;
         Self::update_in(root.join(id), change).await
     }
 
@@ -209,11 +232,13 @@ impl Meta {
 
     /// Read meta.json from `<dir>/<id>/meta.json`. Returns None if not present.
     pub async fn read(dir: &Path, id: &str) -> Result<Option<Self>, SessionError> {
+        validate_session_id(id)?;
         read_metadata(tokio::fs::read(dir.join(id).join("meta.json")).await)
     }
 
     /// Write a complete metadata record, creating the session directory if needed.
     pub async fn write(&self, dir: &Path) -> Result<(), SessionError> {
+        validate_session_id(&self.id)?;
         let directory = self.dir(dir);
         let meta = self.clone();
         edit_metadata(directory, true, move |path| {
@@ -304,6 +329,7 @@ impl Writer {
         session_id: &str,
         meta: Meta,
     ) -> Result<Self, SessionError> {
+        validate_session_id(session_id)?;
         Self::migrate_if_needed(root, session_id).await?;
         let meta = meta.initialize(root).await?;
         Self::open_log(root.join(session_id).join("session.jsonl"), meta.depth).await
@@ -327,6 +353,8 @@ impl Writer {
         child_id: &str,
         subagent_name: &str,
     ) -> Result<Self, SessionError> {
+        validate_session_id(parent_id)?;
+        validate_session_id(child_id)?;
         let parent_meta = Meta::new(parent_id).initialize(root).await?;
         let subagents_root = root.join(parent_id).join("subagents");
         let child_meta = Meta::for_subagent(child_id, &parent_meta, subagent_name)
@@ -676,6 +704,7 @@ impl Reader {
 
     /// Loads all messages from the session file under an explicit root dir.
     pub async fn load_from(root: &Path, session_id: &str) -> Result<Vec<Message>, SessionError> {
+        validate_session_id(session_id)?;
         Writer::migrate_if_needed(root, session_id).await?;
 
         let path = root.join(session_id).join("session.jsonl");
@@ -691,6 +720,7 @@ impl Reader {
         session_id: &str,
         request_id: &str,
     ) -> Result<bool, SessionError> {
+        validate_session_id(session_id)?;
         let path = root.join(session_id).join("session.jsonl");
         let request_id = request_id.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -1049,5 +1079,35 @@ mod tests {
             decoded[0].assistant.as_ref().unwrap().manifest,
             Some(manifest)
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_traversal_and_absolute_session_ids() {
+        let root = tempfile::tempdir().unwrap();
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "/etc",
+            "-flag",
+            "a\0b",
+        ] {
+            assert!(
+                validate_session_id(bad).is_err(),
+                "expected invalid session id: {bad:?}"
+            );
+            assert!(Meta::read(root.path(), bad).await.is_err());
+            assert!(read_policy(root.path(), bad).await.is_err());
+            assert!(Reader::load_from(root.path(), bad).await.is_err());
+            assert!(Reader::has_prompt_receipt(root.path(), bad, "req")
+                .await
+                .is_err());
+            assert!(Writer::open_at(root.path(), bad).await.is_err());
+        }
+        assert!(validate_session_id("01KW8AD5B7X12BN8GNHN19K1DC").is_ok());
+        assert!(validate_session_id("session-1_test").is_ok());
     }
 }

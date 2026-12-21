@@ -15,7 +15,7 @@ configuration, `mew config edit` to open the file in your editor, or
 | `config.toml` | `~/.config/mew/config.toml` | Providers, permissions, secrets, and workspace settings |
 | `state.toml` | Same directory | Runtime state (last model, theme, collapsed sections, disabled plugins) |
 | `credentials.json` | Same directory | Plaintext credential fallback when keyring and env vars are unset |
-| `.env` | Working directory or parent | Loaded at startup via `dotenvy` (for `RUST_LOG`, `MEW_CRED_*`) |
+| Process environment | Inherited env | `RUST_LOG`, `MEW_CRED_*`, `MEW_*` (cwd `.env` is not auto-loaded) |
 
 Override the config directory with `MEW_CONFIG_DIR` or `XDG_CONFIG_HOME`.
 

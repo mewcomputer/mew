@@ -485,9 +485,11 @@ fn load_agent_file(path: &Path) -> Result<SubagentDef, SubagentError> {
     })
 }
 
+const MAX_OUTPUT_SCHEMA_BYTES: u64 = 256 * 1024;
+
 /// Resolve the frontmatter `output_schema` to a parsed JSON Schema.
 /// A YAML map converts directly; a string of the form `@relative/path.json`
-/// is read relative to the def file's directory.
+/// is read relative to the def file's directory and confined to that directory.
 fn resolve_output_schema(
     raw: Option<serde_yaml::Value>,
     def_path: &Path,
@@ -495,15 +497,36 @@ fn resolve_output_schema(
     let Some(raw) = raw else { return Ok(None) };
     if let serde_yaml::Value::String(s) = &raw {
         if let Some(rel) = s.strip_prefix('@') {
-            let schema_path = def_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(rel);
-            let content = std::fs::read_to_string(&schema_path)?;
+            let base_dir = def_path.parent().unwrap_or_else(|| Path::new("."));
+            let canonical_base = base_dir.canonicalize().map_err(|e| {
+                SubagentError::Execution(format!("output_schema @{rel}: base dir error: {e}"))
+            })?;
+            let schema_path = base_dir.join(rel);
+            let canonical_schema = schema_path.canonicalize().map_err(|e| {
+                SubagentError::Execution(format!("output_schema @{rel}: cannot resolve: {e}"))
+            })?;
+            if !canonical_schema.starts_with(&canonical_base) {
+                return Err(SubagentError::Execution(format!(
+                    "output_schema @{rel}: path escapes subagent definition directory"
+                )));
+            }
+            let file = std::fs::File::open(&canonical_schema)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.len() > MAX_OUTPUT_SCHEMA_BYTES {
+                return Err(SubagentError::Execution(format!(
+                    "output_schema @{rel}: invalid file or exceeds {} byte limit",
+                    MAX_OUTPUT_SCHEMA_BYTES
+                )));
+            }
+            let mut content = String::new();
+            std::io::Read::read_to_string(
+                &mut std::io::Read::take(file, MAX_OUTPUT_SCHEMA_BYTES + 1),
+                &mut content,
+            )?;
             let value: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
                 SubagentError::Execution(format!(
                     "output_schema @{}: invalid JSON: {}",
-                    schema_path.display(),
+                    canonical_schema.display(),
                     e
                 ))
             })?;
@@ -866,5 +889,40 @@ mod tests {
         // No name should be picked more than 80 times in 1000 draws; a
         // uniform distribution over 25 names would give 40.
         assert!(max < 80, "distribution too skewed: {counts:?}");
+    }
+
+    #[test]
+    fn resolve_output_schema_rejects_escape_and_symlink() {
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.json");
+        std::fs::write(&secret, r#"{"type":"object"}"#).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let def_path = dir.path().join("agent.md");
+        std::fs::write(&def_path, "---\n").unwrap();
+
+        let abs = serde_yaml::Value::String(format!("@{}", secret.display()));
+        assert!(resolve_output_schema(Some(abs), &def_path).is_err());
+
+        let rel = serde_yaml::Value::String(format!(
+            "@../{}/secret.json",
+            outside.path().file_name().unwrap().to_str().unwrap()
+        ));
+        assert!(resolve_output_schema(Some(rel), &def_path).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let sym = serde_yaml::Value::String("@link.json".into());
+            assert!(resolve_output_schema(Some(sym), &def_path).is_err());
+        }
+
+        let local = dir.path().join("schema.json");
+        std::fs::write(&local, r#"{"type":"object"}"#).unwrap();
+        let ok = serde_yaml::Value::String("@schema.json".into());
+        assert!(resolve_output_schema(Some(ok), &def_path)
+            .unwrap()
+            .is_some());
     }
 }

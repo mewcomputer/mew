@@ -259,12 +259,18 @@ async fn serve_artifact<S: AsyncWriteExt + Unpin>(
         return serve_error(stream, "400 Bad Request", "Invalid Artifact Path").await;
     }
 
+    let Ok(canonical_session_dir) = tokio::fs::canonicalize(session_dir).await else {
+        return serve_error(stream, "404 Not Found", "Artifact Not Found").await;
+    };
     let rel_file = parts.next().unwrap_or("");
     let artifacts_root = session_dir.join(&session_id).join("artifacts");
     let artifact_root = artifacts_root.join(&artifact_id);
     let Ok(canonical_root) = tokio::fs::canonicalize(&artifact_root).await else {
         return serve_error(stream, "404 Not Found", "Artifact Not Found").await;
     };
+    if !canonical_root.starts_with(&canonical_session_dir) {
+        return serve_error(stream, "403 Forbidden", "Forbidden").await;
+    }
 
     let mut rel_segments = Vec::new();
     for raw_seg in rel_file.split('/') {
@@ -314,6 +320,9 @@ async fn serve_artifact<S: AsyncWriteExt + Unpin>(
         let Ok(canonical_blobs) = tokio::fs::canonicalize(&blobs_root).await else {
             return serve_error(stream, "404 Not Found", "Artifact Not Found").await;
         };
+        if !canonical_blobs.starts_with(&canonical_session_dir) {
+            return serve_error(stream, "403 Forbidden", "Forbidden").await;
+        }
         let Ok(canonical_blob) = tokio::fs::canonicalize(canonical_blobs.join(hash)).await else {
             return serve_error(stream, "404 Not Found", "Artifact Not Found").await;
         };

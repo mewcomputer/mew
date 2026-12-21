@@ -322,7 +322,7 @@ locations. Configuration layers are:
 2. `config.toml` overrides and additions.
 3. `MEW_` environment variables, with `__` for nesting.
 
-`.env` is loaded at process startup. Credential lookup is
+Project `.env` files are not auto-loaded at startup (pass env vars explicitly). Credential lookup is
 `MEW_CRED_<NORMALIZED_REF>`, then the `mew` keyring service, then
 `credentials.json` in the config directory. Do not log or commit credentials.
 

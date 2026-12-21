@@ -93,8 +93,6 @@ fn startup_state_health_check(cfg: &mew_config::Config, state: &mew_config::Stat
 }
 
 fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
-
     // Parse CLI args in a sync context — before any tokio runtime starts.
     // This lets us handle --stop and --background before the runtime's FDs
     // exist, so daemonize()'s dup2 calls can't clobber tokio internals.

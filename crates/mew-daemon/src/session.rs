@@ -1718,6 +1718,7 @@ impl SessionManager {
 
     /// Get the cwd for a session (from active agent's meta or disk).
     pub async fn session_cwd(&self, session_id: &str) -> Option<PathBuf> {
+        mew_session::validate_session_id(session_id).ok()?;
         match mew_session::Meta::read(&self.session_dir, session_id).await {
             Ok(Some(meta)) if meta.scratch => Some(mew_session::scratch_workspace_dir(
                 &self.session_dir,

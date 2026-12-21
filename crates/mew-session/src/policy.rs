@@ -8,6 +8,7 @@ pub async fn read_policy(
     root: &Path,
     session_id: &str,
 ) -> Result<Option<SessionPolicy>, SessionError> {
+    crate::validate_session_id(session_id)?;
     match tokio::fs::read(root.join(session_id).join("policy.json")).await {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -20,6 +21,7 @@ pub async fn write_policy(
     session_id: &str,
     policy: &SessionPolicy,
 ) -> Result<(), SessionError> {
+    crate::validate_session_id(session_id)?;
     let directory = root.join(session_id);
     tokio::fs::create_dir_all(&directory).await?;
     let temporary = directory.join("policy.json.tmp");

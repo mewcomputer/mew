@@ -716,53 +716,58 @@ impl Agent {
 
             // Workspace sandbox check for path-based tools (skip bash/echo).
             let tool_cwd = ctx.cwd.clone();
-            if let Some(arg_path) = self.workspace_path_for_tool(&tc.tool_name, &input) {
+            let mut workspace_denied = None;
+            for arg_path in self.workspace_paths_for_tool(&tc.tool_name, &input) {
                 let resolved = tool_cwd.join(&arg_path);
                 if let Err(msg) = self
                     .ensure_workspace_path(&tc.tool_name, &resolved, ev_tx)
                     .await
                 {
-                    let error_msg = msg.clone();
-                    let error_state = ToolState::Error(ToolStateError {
-                        input: input.clone(),
-                        error: msg,
-                        time: ToolTime {
-                            start: Utc::now().timestamp_millis(),
-                            end: Some(Utc::now().timestamp_millis()),
-                        },
-                    });
-                    if let Some(ref mut msg) = assistant_msg {
-                        self.update_tool_call(msg, part_id, error_state.clone());
-                    }
-                    let _ = ev_tx
-                        .send(AgentEvent::PartUpdated {
-                            part_id,
-                            part: Part::ToolCall(ToolCallPart {
-                                base: tc.base.clone(),
-                                tool_name: tc.tool_name.clone(),
-                                call_id: tc.call_id.clone(),
-                                state: error_state,
-                                raw_input: tc.raw_input.clone(),
-                            }),
-                        })
-                        .await;
-                    let _ = ev_tx
-                        .send(AgentEvent::ToolEnd {
-                            call_id: call_id.clone(),
-                            success: false,
-                        })
-                        .await;
-                    self.dispatcher.on_tool_error(&hook_call, &error_msg).await;
-                    result_parts.push(Part::ToolResult(ToolResultPart {
-                        base: PartBase {
-                            id: ulid::Ulid::new(),
-                            message_id: assistant_id,
-                            session_id: self.session_id,
-                        },
-                        call_id: tc.call_id.clone(),
-                    }));
-                    continue;
+                    workspace_denied = Some(msg);
+                    break;
                 }
+            }
+            if let Some(msg) = workspace_denied {
+                let error_msg = msg.clone();
+                let error_state = ToolState::Error(ToolStateError {
+                    input: input.clone(),
+                    error: msg,
+                    time: ToolTime {
+                        start: Utc::now().timestamp_millis(),
+                        end: Some(Utc::now().timestamp_millis()),
+                    },
+                });
+                if let Some(ref mut msg) = assistant_msg {
+                    self.update_tool_call(msg, part_id, error_state.clone());
+                }
+                let _ = ev_tx
+                    .send(AgentEvent::PartUpdated {
+                        part_id,
+                        part: Part::ToolCall(ToolCallPart {
+                            base: tc.base.clone(),
+                            tool_name: tc.tool_name.clone(),
+                            call_id: tc.call_id.clone(),
+                            state: error_state,
+                            raw_input: tc.raw_input.clone(),
+                        }),
+                    })
+                    .await;
+                let _ = ev_tx
+                    .send(AgentEvent::ToolEnd {
+                        call_id: call_id.clone(),
+                        success: false,
+                    })
+                    .await;
+                self.dispatcher.on_tool_error(&hook_call, &error_msg).await;
+                result_parts.push(Part::ToolResult(ToolResultPart {
+                    base: PartBase {
+                        id: ulid::Ulid::new(),
+                        message_id: assistant_id,
+                        session_id: self.session_id,
+                    },
+                    call_id: tc.call_id.clone(),
+                }));
+                continue;
             }
 
             if self.cancel_token.is_cancelled() {

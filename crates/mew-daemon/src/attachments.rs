@@ -243,11 +243,17 @@ pub(crate) async fn read_session_artifact_file(
     if !is_safe_segment(session_id) || !is_safe_segment(artifact_id) {
         return fail("invalid artifact identifier".into());
     }
+    let Ok(canonical_session_dir) = tokio::fs::canonicalize(session_dir).await else {
+        return fail("artifact not found".into());
+    };
     let artifacts_root = session_dir.join(session_id).join("artifacts");
     let artifact_root = artifacts_root.join(artifact_id);
     let Ok(canonical_root) = tokio::fs::canonicalize(&artifact_root).await else {
         return fail("artifact not found".into());
     };
+    if !canonical_root.starts_with(&canonical_session_dir) {
+        return fail("forbidden artifact path".into());
+    }
 
     let rel = if rel_path.trim().is_empty() {
         "index.html"
@@ -295,6 +301,9 @@ pub(crate) async fn read_session_artifact_file(
         let Ok(canonical_blobs) = tokio::fs::canonicalize(&blobs_root).await else {
             return fail("artifact file not found".into());
         };
+        if !canonical_blobs.starts_with(&canonical_session_dir) {
+            return fail("forbidden artifact path".into());
+        }
         let Ok(canonical_blob) = tokio::fs::canonicalize(canonical_blobs.join(&entry.hash)).await
         else {
             return fail("artifact file not found".into());
@@ -342,5 +351,40 @@ pub(crate) async fn read_session_artifact_file(
         mime,
         data_base64,
         error: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn artifact_read_rejects_symlink_outside_session_dir() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("index.html"), "SECRET").unwrap();
+
+        let sessions = tempfile::tempdir().unwrap();
+        let artifacts_dir = sessions.path().join("sess1").join("artifacts");
+        std::fs::create_dir_all(&artifacts_dir).unwrap();
+        std::os::unix::fs::symlink(outside.path(), artifacts_dir.join("art1")).unwrap();
+
+        let resp = read_session_artifact_file(
+            sessions.path(),
+            "req1".into(),
+            "sess1",
+            "art1",
+            "index.html",
+        )
+        .await;
+        match resp {
+            mew_protocol::ServerMessage::ArtifactFile {
+                error, data_base64, ..
+            } => {
+                assert!(error.is_some(), "expected symlink escape to be rejected");
+                assert!(data_base64.is_empty());
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
     }
 }
