@@ -683,6 +683,7 @@ pub struct SessionManager {
     pub(crate) active: Mutex<HashMap<String, Arc<Session>>>,
     python_sessions: Mutex<HashMap<String, mew_agent::PythonSession>>,
     python_cache: std::sync::OnceLock<mew_agent::PythonWorkerCache>,
+    workspace_watchers: std::sync::Mutex<HashMap<PathBuf, Arc<WorkspaceWatchEntry>>>,
     loading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub(crate) defaults_lock: Mutex<()>,
     pub remote_devices: std::sync::OnceLock<crate::remote::RemoteDeviceManager>,
@@ -703,7 +704,121 @@ pub struct SessionManager {
     pub(crate) revocation_commit_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
+pub(crate) struct WorkspaceWatchEntry {
+    pub(crate) cancel: CancellationToken,
+    pub(crate) subscribers: std::sync::Mutex<Vec<(u64, std::sync::Weak<Session>)>>,
+    next_sub_id: std::sync::atomic::AtomicU64,
+}
+
+impl WorkspaceWatchEntry {
+    pub(crate) fn live_sessions(&self) -> Vec<Arc<Session>> {
+        let mut subscribers = self.subscribers.lock().expect("workspace subscribers lock");
+        let mut seen = std::collections::HashSet::new();
+        let mut live = Vec::new();
+        subscribers.retain(|(_, weak)| {
+            if let Some(session) = weak.upgrade() {
+                if seen.insert(session.id.clone()) {
+                    live.push(session);
+                }
+                true
+            } else {
+                false
+            }
+        });
+        live
+    }
+}
+
+pub(crate) struct WorkspaceWatchGuard {
+    manager: std::sync::Weak<SessionManager>,
+    root: PathBuf,
+    entry: Arc<WorkspaceWatchEntry>,
+    sub_id: u64,
+}
+
+impl WorkspaceWatchGuard {
+    pub(crate) fn cancel(self) {
+        drop(self);
+    }
+}
+
+impl Drop for WorkspaceWatchGuard {
+    fn drop(&mut self) {
+        let empty = {
+            let mut subscribers = self
+                .entry
+                .subscribers
+                .lock()
+                .expect("workspace subscribers lock");
+            subscribers.retain(|(id, _)| *id != self.sub_id);
+            subscribers.is_empty()
+        };
+        if empty {
+            self.entry.cancel.cancel();
+            if let Some(manager) = self.manager.upgrade() {
+                let mut watchers = manager
+                    .workspace_watchers
+                    .lock()
+                    .expect("workspace watchers lock");
+                if watchers
+                    .get(&self.root)
+                    .is_some_and(|current| Arc::ptr_eq(current, &self.entry))
+                {
+                    watchers.remove(&self.root);
+                }
+            }
+        }
+    }
+}
+
 impl SessionManager {
+    /// Subscribe `session` to a shared poller for `root`.
+    /// Returns `(guard, Some((entry, cancel)))` when the caller should spawn a
+    /// new watcher task, or `(guard, None)` when reusing an active one.
+    pub(crate) fn subscribe_workspace_watch(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        root: PathBuf,
+    ) -> (
+        WorkspaceWatchGuard,
+        Option<(Arc<WorkspaceWatchEntry>, CancellationToken)>,
+    ) {
+        let canonical = std::fs::canonicalize(&root).unwrap_or(root);
+        let mut watchers = self
+            .workspace_watchers
+            .lock()
+            .expect("workspace watchers lock");
+        let (entry, spawn) = match watchers.get(&canonical) {
+            Some(existing) if !existing.cancel.is_cancelled() => (existing.clone(), None),
+            _ => {
+                let cancel = CancellationToken::new();
+                let entry = Arc::new(WorkspaceWatchEntry {
+                    cancel: cancel.clone(),
+                    subscribers: std::sync::Mutex::new(Vec::new()),
+                    next_sub_id: std::sync::atomic::AtomicU64::new(1),
+                });
+                watchers.insert(canonical.clone(), entry.clone());
+                (entry.clone(), Some((entry, cancel)))
+            }
+        };
+        let sub_id = entry
+            .next_sub_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        entry
+            .subscribers
+            .lock()
+            .expect("workspace subscribers lock")
+            .push((sub_id, Arc::downgrade(session)));
+        drop(watchers);
+        let guard = WorkspaceWatchGuard {
+            manager: Arc::downgrade(self),
+            root: canonical,
+            entry,
+            sub_id,
+        };
+        (guard, spawn)
+    }
+
     pub(crate) async fn set_automation(
         &self,
         title: Option<bool>,
@@ -966,6 +1081,7 @@ impl SessionManager {
             active: Mutex::new(HashMap::new()),
             python_sessions: Mutex::new(HashMap::new()),
             python_cache: std::sync::OnceLock::new(),
+            workspace_watchers: std::sync::Mutex::new(HashMap::new()),
             loading: Mutex::new(HashMap::new()),
             defaults_lock: Mutex::new(()),
             remote_devices: std::sync::OnceLock::new(),
@@ -1910,5 +2026,38 @@ mod tests {
             .await
             .expect("a completed or cancelled job must release the detached runtime");
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_watchers_are_shared_per_root_and_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let server = crate::request_tests::test_server(dir.path().to_path_buf());
+        let first = server.session_manager.create(None).await.unwrap();
+        let second = server.session_manager.create(None).await.unwrap();
+
+        let (guard_a, spawn_a) = server
+            .session_manager
+            .subscribe_workspace_watch(&first, root.clone());
+        let (entry_a, cancel_a) = spawn_a.expect("first subscriber starts a watcher");
+        let (guard_b, spawn_b) = server
+            .session_manager
+            .subscribe_workspace_watch(&second, root);
+        assert!(spawn_b.is_none(), "second subscriber reuses watcher");
+        assert_eq!(entry_a.live_sessions().len(), 2);
+
+        guard_a.cancel();
+        assert!(!cancel_a.is_cancelled());
+        assert_eq!(entry_a.live_sessions().len(), 1);
+
+        guard_b.cancel();
+        assert!(cancel_a.is_cancelled());
+        assert!(server
+            .session_manager
+            .workspace_watchers
+            .lock()
+            .unwrap()
+            .is_empty());
     }
 }

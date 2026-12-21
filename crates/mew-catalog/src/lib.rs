@@ -1120,16 +1120,12 @@ fn parse_filtered(
 /// `pricing` is left at zero: umans does not publish pricing through this
 /// endpoint. Surface this as a known limitation rather than guessing.
 pub async fn load_umans() -> Result<Vec<Model>, CatalogError> {
-    load_umans_with_client(reqwest::Client::new()).await
-}
-
-async fn load_umans_with_client(client: reqwest::Client) -> Result<Vec<Model>, CatalogError> {
     let cache_dir = cache_dir();
     tokio::fs::create_dir_all(&cache_dir).await?;
     let cache_path = cache_dir.join("catalog_umans.json");
     let etag_path = cache_dir.join("catalog_umans.etag");
 
-    // Try cached copy first.
+    // Try cached copy first without building an HTTP/TLS client.
     if let Ok(meta) = tokio::fs::metadata(&cache_path).await {
         if let Ok(modified) = meta.modified() {
             if modified.elapsed().unwrap_or(Duration::MAX) < CACHE_MAX_AGE {
@@ -1142,6 +1138,7 @@ async fn load_umans_with_client(client: reqwest::Client) -> Result<Vec<Model>, C
     }
 
     // Fetch fresh copy.
+    let client = reqwest::Client::new();
     let mut req = client.get(UMANS_MODELS_URL);
 
     if let Ok(etag) = tokio::fs::read_to_string(&etag_path).await {
@@ -1337,16 +1334,12 @@ fn build_umans_thinking_variants(reasoning: Option<&UmansReasoning>) -> Vec<Thin
 /// the authed `/models` endpoint live (see `mew-provider-responses`), which
 /// refreshes this cache with the user's plan-filtered model set.
 pub async fn load_codex() -> Result<Vec<Model>, CatalogError> {
-    load_codex_with_client(reqwest::Client::new()).await
-}
-
-async fn load_codex_with_client(client: reqwest::Client) -> Result<Vec<Model>, CatalogError> {
     let cache_dir = cache_dir();
     tokio::fs::create_dir_all(&cache_dir).await?;
     let cache_path = codex_cache_path();
     let etag_path = cache_dir.join("catalog_codex.etag");
 
-    // Try cached copy first.
+    // Try cached copy first without building an HTTP/TLS client.
     if let Ok(meta) = tokio::fs::metadata(&cache_path).await {
         if let Ok(modified) = meta.modified() {
             if modified.elapsed().unwrap_or(Duration::MAX) < CACHE_MAX_AGE {
@@ -1359,6 +1352,7 @@ async fn load_codex_with_client(client: reqwest::Client) -> Result<Vec<Model>, C
     }
 
     // Fetch fresh copy.
+    let client = reqwest::Client::new();
     let mut req = client.get(CODEX_MODELS_URL);
 
     if let Ok(etag) = tokio::fs::read_to_string(&etag_path).await {

@@ -4351,9 +4351,9 @@ async fn test_streaming_tool_call_appends_with_parsed_input() {
         &serde_json::json!({"input": "hello"}),
         "after stream ends, state.input must be the parsed arguments, not Null"
     );
-    assert_eq!(
-        tool_call.raw_input, r#"{"input":"hello"}"#,
-        "raw_input should retain the full streamed payload for debugging"
+    assert!(
+        tool_call.raw_input.is_empty(),
+        "raw_input should be cleared once parsed into state.input"
     );
 }
 

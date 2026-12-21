@@ -665,12 +665,13 @@ async fn detach_connection_client(
     });
 }
 
-/// Poll a session workspace and notify its clients when filesystem entries
-/// change. This intentionally keeps the watcher dependency-free: daemon
-/// sessions can live on network filesystems where native watcher backends are
-/// not consistently available.
+const WORKSPACE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Poll a workspace root once and notify every subscribed session when entries
+/// change. Shares one watcher per canonical root and stays dependency-free for
+/// network filesystems where native watcher backends are unavailable.
 async fn watch_workspace(
-    session: std::sync::Weak<Session>,
+    entry: Arc<session::WorkspaceWatchEntry>,
     root: PathBuf,
     cancel: CancellationToken,
 ) {
@@ -680,7 +681,8 @@ async fn watch_workspace(
     })
     .await
     .unwrap_or_default();
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut interval = tokio::time::interval(WORKSPACE_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -695,8 +697,18 @@ async fn watch_workspace(
                 let changed = changed_workspace_paths(&previous, &next);
                 previous = next;
                 if !changed.is_empty() {
-                    let Some(session) = session.upgrade() else { break; };
-                    session.broadcast(ServerMessage::FsChanged { session_id: session.id.clone(), paths: changed }).await;
+                    let sessions = entry.live_sessions();
+                    if sessions.is_empty() {
+                        break;
+                    }
+                    for session in sessions {
+                        session
+                            .broadcast(ServerMessage::FsChanged {
+                                session_id: session.id.clone(),
+                                paths: changed.clone(),
+                            })
+                            .await;
+                    }
                 }
             }
         }
@@ -748,7 +760,18 @@ fn workspace_snapshot(root: &std::path::Path) -> std::collections::HashMap<Strin
                 continue;
             };
             if file_type.is_dir() {
-                if matches!(name.as_str(), ".git" | "target" | "node_modules" | ".venv") {
+                if matches!(
+                    name.as_str(),
+                    ".git"
+                        | "target"
+                        | "node_modules"
+                        | ".venv"
+                        | ".next"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                        | ".cache"
+                ) {
                     continue;
                 }
                 pending.push(path);
@@ -1004,7 +1027,7 @@ where
     ));
     let mut client_id: Option<u64> = None;
     let mut terminal: Option<terminal::TerminalHandle> = None;
-    let mut workspace_watch: Option<CancellationToken> = None;
+    let mut workspace_watch: Option<session::WorkspaceWatchGuard> = None;
     let mut model_list_update: Option<CancellationToken> = None;
     let guidance_slots = Arc::new(tokio::sync::Semaphore::new(16));
     let mut auto_title_enabled = *session_manager.auto_title_enabled.borrow();
@@ -3882,10 +3905,13 @@ where
                         });
                         continue;
                     };
-                    let cancel = CancellationToken::new();
-                    let task_cancel = cancel.clone();
-                    tokio::spawn(watch_workspace(Arc::downgrade(&session), root, task_cancel));
-                    workspace_watch = Some(cancel);
+                    let (guard, spawn) =
+                        session_manager.subscribe_workspace_watch(&session, root.clone());
+                    if let Some((entry, task_cancel)) = spawn {
+                        let canonical = std::fs::canonicalize(&root).unwrap_or(root);
+                        tokio::spawn(watch_workspace(entry, canonical, task_cancel));
+                    }
+                    workspace_watch = Some(guard);
                 }
             }
 

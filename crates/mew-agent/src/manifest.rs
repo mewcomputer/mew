@@ -101,15 +101,15 @@ fn classify_prefix(text: &str, model_id: &str) -> Vec<Segment> {
     }
 }
 
-/// Drop per-message and per-part history children before storing a manifest on
-/// a `Message` or persisting it to `session.jsonl`.
+/// Drop nested history and per-tool children before storing a manifest on a
+/// `Message` or persisting it to `session.jsonl`.
 ///
-/// The top-level `history (N messages)` segment keeps its `tokens` and
-/// `tokens_scaled` totals so the inspector summary and stacked bar stay intact
-/// while persisted transcripts remain O(1) per turn instead of O(n²).
+/// The top-level `tools (N)` and `history (N messages)` segments keep their
+/// `tokens` and `tokens_scaled` totals so the inspector summary and stacked bar
+/// stay intact while stored manifests remain small and O(1) per turn.
 pub fn compact_manifest(manifest: &mut TurnManifest) {
     for segment in &mut manifest.segments {
-        if segment.kind == SegmentKind::Message {
+        if matches!(segment.kind, SegmentKind::Message | SegmentKind::Tools) {
             segment.children.clear();
             segment.children.shrink_to_fit();
         }
@@ -1481,7 +1481,7 @@ fn main() {
     }
 
     #[test]
-    fn compact_manifest_drops_history_children_and_keeps_totals() {
+    fn compact_manifest_drops_history_and_tools_children_and_keeps_totals() {
         let mut manifest = TurnManifest {
             model: "test-model".into(),
             context_window: 128_000,
@@ -1491,6 +1491,14 @@ fn main() {
             cache_write_tokens: None,
             reasoning_tokens: None,
             segments: vec![
+                Segment {
+                    label: "scaffold".into(),
+                    kind: SegmentKind::Scaffold,
+                    source_id: None,
+                    tokens: 50,
+                    tokens_scaled: 60,
+                    children: vec![seg("system", SegmentKind::Scaffold, 50)],
+                },
                 Segment {
                     label: "tools (1)".into(),
                     kind: SegmentKind::Tools,
@@ -1516,9 +1524,13 @@ fn main() {
         compact_manifest(&mut manifest);
 
         assert_eq!(manifest.segments[0].children.len(), 1);
-        assert_eq!(manifest.segments[1].label, "history (2 messages)");
-        assert_eq!(manifest.segments[1].tokens, 900);
-        assert_eq!(manifest.segments[1].tokens_scaled, 880);
+        assert_eq!(manifest.segments[1].label, "tools (1)");
+        assert_eq!(manifest.segments[1].tokens, 100);
+        assert_eq!(manifest.segments[1].tokens_scaled, 120);
         assert!(manifest.segments[1].children.is_empty());
+        assert_eq!(manifest.segments[2].label, "history (2 messages)");
+        assert_eq!(manifest.segments[2].tokens, 900);
+        assert_eq!(manifest.segments[2].tokens_scaled, 880);
+        assert!(manifest.segments[2].children.is_empty());
     }
 }

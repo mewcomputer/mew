@@ -181,7 +181,12 @@ impl Agent {
                     return;
                 }
                 match serde_json::from_str(&p.raw_input) {
-                    Ok(value) => p.state.set_input(value),
+                    Ok(value) => {
+                        p.state.set_input(value);
+                        // Release the raw JSON copy once parsed into `state.input`.
+                        p.raw_input.clear();
+                        p.raw_input.shrink_to_fit();
+                    }
                     Err(e) => tracing::warn!(
                         part_id = %part_id,
                         raw_input = %p.raw_input,

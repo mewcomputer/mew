@@ -6557,3 +6557,16 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - `cargo test --locked -p mew-daemon --lib history` (12 passed; 1 failed from loopback `connect` EPERM inside the sandbox)
   - `cargo clippy --locked -p mew-daemon --lib -- -D warnings` (passed)
   - `cargo fmt -- --check crates/mew-daemon/src/history.rs` (passed)
+
+### Multi-session memory cuts: shared watcher, `raw_input`, tools manifest, lazy catalog HTTP (2026-12-20)
+- Shared `watch_workspace` per canonical workspace root via `SessionManager::subscribe_workspace_watch` / `WorkspaceWatchGuard` in `crates/mew-daemon/src/session.rs` and `crates/mew-daemon/src/lib.rs`, raised poll interval from 1s to 3s (skipping missed ticks), and additionally skipped `.next`, `dist`, `build`, `__pycache__`, and `.cache`. Deduplicates broadcasts per session and cleans up the poller when the last subscriber drops.
+- Cleared and shrank `ToolCallPart::raw_input` after successful parsing into `state.input` in `crates/mew-agent/src/events.rs` (preserving it on parse error) and updated `test_reconcile_tool_call_input_parses_streamed_arguments`.
+- Extended `mew_agent::manifest::compact_manifest` to drop nested `SegmentKind::Tools` children alongside `SegmentKind::Message`, preserving top-level totals/scaled counts.
+- Made `reqwest::Client::new()` lazy in `mew_catalog::load_umans` and `load_codex` so fresh cache hits skip HTTP/TLS allocation.
+- Left provider-wide `reqwest::Client` sharing and `tiktoken` removal deferred for now (noting `tiktoken` is only used for `manifest.rs` estimates and still has 6 calibration tests).
+- Verified (sandboxed with `RUSTC_WRAPPER=""`):
+  - `cargo test --locked -p mew-catalog --lib` (55/55 passed)
+  - `cargo test --locked -p mew-agent --lib -- compact_manifest raw_input reconcile_tool_call_input` (4/4 passed)
+  - `cargo test --locked -p mew-daemon --lib workspace_watch` (1/1 passed)
+  - `cargo clippy --locked -p mew-catalog -p mew-agent -p mew-daemon --lib -- -D warnings` (passed)
+  - `cargo fmt` clean on all modified files.
