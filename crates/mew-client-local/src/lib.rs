@@ -51,7 +51,20 @@ impl ClientTransport for LocalWebSocketTransport {
                 closed: false,
             }));
         }
-        let (socket, _) = connect_async_with_config(&self.url, Some(config), false)
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(&self.url)
+            .map_err(|error| {
+                TransportError::Other(format!("build request for {}: {error}", self.url))
+            })?;
+        if let Some(token) = mew_protocol::local_auth::loopback_port(&self.url)
+            .and_then(mew_protocol::local_auth::read_local_tcp_token)
+        {
+            let header = tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|error| TransportError::Other(format!("invalid local token: {error}")))?;
+            request
+                .headers_mut()
+                .insert(tungstenite::http::header::AUTHORIZATION, header);
+        }
+        let (socket, _) = connect_async_with_config(request, Some(config), false)
             .await
             .map_err(|error| TransportError::Other(format!("connect to {}: {error}", self.url)))?;
         Ok(Box::new(LocalWebSocketConnection {

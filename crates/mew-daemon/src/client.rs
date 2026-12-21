@@ -187,7 +187,18 @@ impl DaemonClient {
             max_frame_size: None,
             ..WebSocketConfig::default()
         };
-        let (mut ws_stream, _response) = connect_async_with_config(url, Some(config), false)
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(url)
+            .context("build daemon connection request")?;
+        if let Some(token) = mew_protocol::local_auth::loopback_port(url)
+            .and_then(mew_protocol::local_auth::read_local_tcp_token)
+        {
+            let header = tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+                .context("invalid local daemon bearer token")?;
+            request
+                .headers_mut()
+                .insert(tungstenite::http::header::AUTHORIZATION, header);
+        }
+        let (mut ws_stream, _response) = connect_async_with_config(request, Some(config), false)
             .await
             .context("connect to daemon")?;
 

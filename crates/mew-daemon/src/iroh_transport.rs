@@ -178,18 +178,8 @@ impl NodeIdAllowlist {
     }
 
     fn save_locked(&self, nodes: &[String]) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
         let json = serde_json::to_string_pretty(nodes)?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&tmp, &self.path)?;
+        mew_protocol::local_auth::write_private_file(&self.path, json.as_bytes())?;
         Ok(())
     }
 }

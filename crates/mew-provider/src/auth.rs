@@ -167,14 +167,34 @@ fn save_stored_auth(provider: &dyn OAuthProvider, auth: &StoredAuth) -> anyhow::
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(auth)?;
-    std::fs::write(&path, json)?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&path)?.permissions();
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&path, perms)?;
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(
+        ".{}.tmp.{pid}.{nanos}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("auth")
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
     }
 
     tracing::info!("oauth tokens saved to {}", path.display());

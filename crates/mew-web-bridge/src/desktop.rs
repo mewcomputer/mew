@@ -41,7 +41,7 @@ where
 
 #[derive(Clone)]
 enum RelayTarget {
-    Loopback(String),
+    Loopback { url: String, token: Option<String> },
     Upstream(UpstreamHandler),
 }
 
@@ -56,12 +56,25 @@ pub struct DesktopRelayRoutes {
 impl DesktopRelayRoutes {
     /// Register a loopback daemon WebSocket target under `key` and return its relay URL.
     pub fn register_loopback(&self, key: &str, daemon_url: String) -> Result<String> {
+        self.register_loopback_with_token(key, daemon_url, None)
+    }
+
+    /// Register a loopback daemon WebSocket target with an optional bearer token.
+    pub fn register_loopback_with_token(
+        &self,
+        key: &str,
+        daemon_url: String,
+        token: Option<String>,
+    ) -> Result<String> {
         validate_loopback_ws(&daemon_url)?;
         let route = self.route_for(key);
-        self.targets
-            .write()
-            .expect("relay routes lock")
-            .insert(route.clone(), RelayTarget::Loopback(daemon_url));
+        self.targets.write().expect("relay routes lock").insert(
+            route.clone(),
+            RelayTarget::Loopback {
+                url: daemon_url,
+                token,
+            },
+        );
         Ok(format!("{}{route}", self.base_url))
     }
 
@@ -127,6 +140,14 @@ pub struct DesktopRelay {
 
 impl DesktopRelay {
     pub fn bind(daemon_url: String, origin: &str) -> Result<Self> {
+        Self::bind_with_token(daemon_url, origin, None)
+    }
+
+    pub fn bind_with_token(
+        daemon_url: String,
+        origin: &str,
+        token: Option<String>,
+    ) -> Result<Self> {
         validate_loopback_ws(&daemon_url)?;
 
         let listener = StdListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -134,10 +155,13 @@ impl DesktopRelay {
         let prefix = format!("/{}/{}", ulid::Ulid::new(), ulid::Ulid::new());
         let base_url = format!("ws://{}", listener.local_addr()?);
         let targets = Arc::new(RwLock::new(HashMap::new()));
-        targets
-            .write()
-            .expect("relay routes lock")
-            .insert(prefix.clone(), RelayTarget::Loopback(daemon_url));
+        targets.write().expect("relay routes lock").insert(
+            prefix.clone(),
+            RelayTarget::Loopback {
+                url: daemon_url,
+                token,
+            },
+        );
         let default_url = format!("{base_url}{prefix}");
         let routes = DesktopRelayRoutes {
             base_url,
@@ -216,14 +240,31 @@ async fn relay(
     };
 
     match target {
-        RelayTarget::Loopback(daemon_url) => {
+        RelayTarget::Loopback {
+            url: daemon_url,
+            token,
+        } => {
             let config = WebSocketConfig {
                 max_frame_size: None,
                 ..WebSocketConfig::default()
             };
+            let Ok(mut request) =
+                tungstenite::client::IntoClientRequest::into_client_request(daemon_url)
+            else {
+                return;
+            };
+            if let Some(token) = token {
+                if let Ok(header) =
+                    tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+                {
+                    request
+                        .headers_mut()
+                        .insert(tungstenite::http::header::AUTHORIZATION, header);
+                }
+            }
             let Ok(Ok((daemon, _))) = tokio::time::timeout(
                 Duration::from_secs(5),
-                connect_async_with_config(daemon_url, Some(config), false),
+                connect_async_with_config(request, Some(config), false),
             )
             .await
             else {

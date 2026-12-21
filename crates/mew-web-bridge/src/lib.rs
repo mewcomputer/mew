@@ -17,9 +17,37 @@ pub use desktop::{
 static UI_DIST: Dir<'static> = include_dir!("$MEW_WEB_UI_DIST");
 
 const MAX_HEADER_BYTES: usize = 8192;
+const MAX_CONCURRENT_ASSET_CONNS: usize = 64;
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const RESPONSE_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let name = if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        ipv6
+    } else if let Some((name, port)) = trimmed.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        name
+    } else {
+        trimmed
+    };
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "::1"
+}
 
 /// Serve only embedded UI assets on the supplied listener.
 ///
@@ -27,13 +55,20 @@ use std::sync::Arc;
 /// Daemon connections and native operations belong to the caller's transport.
 pub async fn serve_assets(listener: TcpListener, session_dir: PathBuf) -> Result<()> {
     let session_dir = Arc::new(session_dir);
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ASSET_CONNS));
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, peer) = accepted.context("accept UI asset connection")?;
+                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                    warn!(%peer, "UI asset server at connection limit; dropping connection");
+                    drop(stream);
+                    continue;
+                };
                 let session_dir = Arc::clone(&session_dir);
                 connections.spawn(async move {
+                    let _permit = permit;
                     if let Err(error) = serve_asset_connection(stream, &session_dir).await {
                         warn!(%peer, %error, "UI asset request failed");
                     }
@@ -56,27 +91,31 @@ async fn serve_asset_connection(
     // oversized request without growing the per-connection buffer.
     let mut request = [0; MAX_HEADER_BYTES + 1];
     let mut length = 0;
-    let header_end = loop {
-        let read = stream.read(&mut request[length..]).await?;
-        if read == 0 {
-            return if length == 0 {
-                Ok(())
-            } else {
-                serve_error(stream, "400 Bad Request", "Bad Request").await
-            };
-        }
-        let search_start = length.saturating_sub(3);
-        length += read;
-        if let Some(end) = request[search_start..length]
-            .windows(4)
-            .position(|part| part == b"\r\n\r\n")
-            .map(|offset| search_start + offset + 4)
-        {
-            if end <= MAX_HEADER_BYTES {
-                break end;
+    let header_end = match tokio::time::timeout(HEADER_READ_TIMEOUT, async {
+        loop {
+            let read = stream.read(&mut request[length..]).await?;
+            if read == 0 {
+                return Ok::<Option<usize>, std::io::Error>(None);
+            }
+            let search_start = length.saturating_sub(3);
+            length += read;
+            if let Some(end) = request[search_start..length]
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+                .map(|offset| search_start + offset + 4)
+            {
+                if end <= MAX_HEADER_BYTES {
+                    return Ok(Some(end));
+                }
+            }
+            if length > MAX_HEADER_BYTES {
+                return Ok(Some(usize::MAX));
             }
         }
-        if length > MAX_HEADER_BYTES {
+    })
+    .await
+    {
+        Ok(Ok(Some(usize::MAX))) => {
             return serve_error(
                 stream,
                 "431 Request Header Fields Too Large",
@@ -84,15 +123,24 @@ async fn serve_asset_connection(
             )
             .await;
         }
+        Ok(Ok(Some(end))) => end,
+        Ok(Ok(None)) => {
+            return if length == 0 {
+                Ok(())
+            } else {
+                serve_error(stream, "400 Bad Request", "Bad Request").await
+            };
+        }
+        Ok(Err(e)) => return Err(e.into()),
+        Err(_) => {
+            return serve_error(stream, "408 Request Timeout", "Request Timeout").await;
+        }
     };
     let Ok(headers) = std::str::from_utf8(&request[..header_end]) else {
         return serve_error(stream, "400 Bad Request", "Bad Request").await;
     };
-    let mut parts = headers
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .split_whitespace();
+    let mut lines = headers.lines();
+    let mut parts = lines.next().unwrap_or_default().split_whitespace();
     let (Some(method), Some(path), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
@@ -101,7 +149,21 @@ async fn serve_asset_connection(
     if !path.starts_with('/') || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return serve_error(stream, "400 Bad Request", "Bad Request").await;
     }
-    serve_http_with_session_dir(stream, method, path, session_dir).await
+    let host_ok = lines
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("host").then_some(value)
+        })
+        .is_some_and(is_loopback_host);
+    if !host_ok {
+        return serve_error(stream, "403 Forbidden", "Forbidden").await;
+    }
+    tokio::time::timeout(
+        RESPONSE_WRITE_TIMEOUT,
+        serve_http_with_session_dir(stream, method, path, session_dir),
+    )
+    .await
+    .context("UI asset response timed out")?
 }
 
 async fn serve_error<S: AsyncWriteExt + Unpin>(
@@ -128,12 +190,6 @@ pub async fn serve_http_with_session_dir(
 ) -> Result<()> {
     let clean_path = path.split('?').next().unwrap_or("/");
     if let Some(artifact_rel) = clean_path.strip_prefix("/artifacts/") {
-        if method == "OPTIONS" {
-            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n";
-            stream.write_all(resp.as_bytes()).await?;
-            stream.shutdown().await?;
-            return Ok(());
-        }
         if method != "GET" {
             return serve_error(stream, "405 Method Not Allowed", "Method Not Allowed").await;
         }
@@ -159,16 +215,10 @@ pub async fn serve_http_with_session_dir(
         (index_html_bytes(), "text/html; charset=utf-8")
     };
 
-    let cors = if rel.starts_with("artifact-runtime/") {
-        "Access-Control-Allow-Origin: *\r\n"
-    } else {
-        ""
-    };
     let resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
         bytes.len(),
-        mime,
-        cors
+        mime
     );
     stream.write_all(resp.as_bytes()).await?;
     stream.write_all(bytes).await?;
@@ -287,9 +337,19 @@ async fn serve_artifact<S: AsyncWriteExt + Unpin>(
     }
 
     let manifest_path = canonical_root.join("manifest.json");
-    let (canonical_file, mime_key) = if let Ok(manifest_bytes) =
-        tokio::fs::read(&manifest_path).await
-    {
+    let manifest_bytes_opt = match tokio::fs::metadata(&manifest_path).await {
+        Ok(meta) if meta.is_file() && meta.len() > MAX_MANIFEST_BYTES => {
+            return serve_error(
+                stream,
+                "500 Internal Server Error",
+                "Artifact Manifest Too Large",
+            )
+            .await;
+        }
+        Ok(meta) if meta.is_file() => tokio::fs::read(&manifest_path).await.ok(),
+        _ => None,
+    };
+    let (canonical_file, mime_key) = if let Some(manifest_bytes) = manifest_bytes_opt {
         let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&manifest_bytes) else {
             return serve_error(
                 stream,
@@ -371,7 +431,7 @@ async fn serve_artifact<S: AsyncWriteExt + Unpin>(
 
     let mime = mime_type(&mime_key);
     let resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox allow-scripts allow-downloads allow-forms;\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox allow-scripts allow-downloads allow-forms;\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
         metadata.len(),
         mime
     );
@@ -442,7 +502,7 @@ mod tests {
         assert!(ok.contains(
             "Content-Security-Policy: sandbox allow-scripts allow-downloads allow-forms;"
         ));
-        assert!(ok.contains("Access-Control-Allow-Origin: *"));
+        assert!(!ok.contains("Access-Control-Allow-Origin"));
         assert!(ok.contains("X-Content-Type-Options: nosniff"));
         assert!(ok.ends_with("<h1>Sign Maker</h1>"));
 
@@ -488,5 +548,31 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(ok.contains("Content-Type: text/html; charset=utf-8\r\n"));
         assert!(ok.ends_with("<h1>Blob</h1>"));
+    }
+
+    #[test]
+    fn loopback_host_validation_rejects_dns_rebinding() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("localhost:1234"));
+        assert!(is_loopback_host("127.0.0.1:25566"));
+        assert!(is_loopback_host("[::1]:8080"));
+        assert!(!is_loopback_host("evil.com"));
+        assert!(!is_loopback_host("localhost.evil.com"));
+        assert!(!is_loopback_host(""));
+        assert!(!is_loopback_host("127.0.0.1:abc"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn artifact_serve_rejects_symlink_outside_session_dir() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("index.html"), "SECRET").unwrap();
+        let sessions = tempfile::tempdir().unwrap();
+        let art_dir = sessions.path().join("sess_s").join("artifacts");
+        std::fs::create_dir_all(&art_dir).unwrap();
+        std::os::unix::fs::symlink(outside.path(), art_dir.join("art_s")).unwrap();
+        let resp = run_serve_artifact("sess_s/art_s/index.html", sessions.path()).await;
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        assert!(!resp.contains("SECRET"));
     }
 }

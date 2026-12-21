@@ -389,7 +389,18 @@ fn probe_daemon(url: &str) -> Result<()> {
 fn probe_daemon_connection(url: &str, stream: TcpStream) -> Result<()> {
     stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
     stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
-    let (mut socket, _) = client(url, stream).context("complete daemon websocket handshake")?;
+    let mut request = tungstenite::client::IntoClientRequest::into_client_request(url)
+        .context("build daemon health check request")?;
+    if let Some(token) = mew_protocol::local_auth::loopback_port(url)
+        .and_then(mew_protocol::local_auth::read_local_tcp_token)
+    {
+        let header = tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+            .context("invalid local daemon bearer token")?;
+        request
+            .headers_mut()
+            .insert(tungstenite::http::header::AUTHORIZATION, header);
+    }
+    let (mut socket, _) = client(request, stream).context("complete daemon websocket handshake")?;
     socket
         .send(Message::Text(r#"{"type":"ping"}"#.into()))
         .context("send daemon health check")?;

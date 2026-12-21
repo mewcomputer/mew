@@ -60,9 +60,12 @@ async fn spawn_daemon_tcp() -> SocketAddr {
 }
 
 async fn connect_tcp(addr: SocketAddr) -> Ws {
+    let token = mew_protocol::local_auth::read_local_tcp_token(addr.port())
+        .expect("local tcp bearer token file must exist");
     let stream = TcpStream::connect(addr).await.expect("tcp connect");
     let req = ClientRequestBuilder::new(format!("ws://{addr}/").parse().unwrap())
         .with_header("Host", format!("{addr}"))
+        .with_header("Authorization", format!("Bearer {token}"))
         .with_header("Connection", "Upgrade")
         .with_header("Upgrade", "websocket")
         .with_header("Sec-WebSocket-Version", "13")
@@ -82,6 +85,29 @@ async fn native_tcp_listener_requires_browser_clients_to_use_a_host_relay() {
         result,
         Err(tokio_tungstenite::tungstenite::Error::Http(response))
             if response.status() == 403
+    ));
+
+    // Missing bearer token is rejected with 401.
+    let unauth_stream = TcpStream::connect(addr).await.unwrap();
+    let unauth_req = ClientRequestBuilder::new(format!("ws://{addr}/").parse().unwrap())
+        .with_header("Host", format!("{addr}"));
+    let unauth_res = client_async(unauth_req, unauth_stream).await;
+    assert!(matches!(
+        unauth_res,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            if response.status() == 401
+    ));
+
+    // Wrong bearer token is rejected with 401.
+    let wrong_stream = TcpStream::connect(addr).await.unwrap();
+    let wrong_req = ClientRequestBuilder::new(format!("ws://{addr}/").parse().unwrap())
+        .with_header("Host", format!("{addr}"))
+        .with_header("Authorization", "Bearer wrong-token");
+    let wrong_res = client_async(wrong_req, wrong_stream).await;
+    assert!(matches!(
+        wrong_res,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            if response.status() == 401
     ));
 
     let mut native = connect_tcp(addr).await;

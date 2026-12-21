@@ -31,6 +31,7 @@ fn default_history_page_limit() -> usize {
 }
 
 pub mod command_registry;
+pub mod local_auth;
 
 pub use command_registry::{is_known, lookup, CommandDef, CommandLocus, BUILTIN_COMMANDS};
 

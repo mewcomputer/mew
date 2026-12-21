@@ -585,7 +585,13 @@ pub async fn run() -> Result<()> {
     .await??;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let app_url = format!("http://{}/", listener.local_addr()?);
-    let relay = mew_web_bridge::DesktopRelay::bind(endpoint.websocket_url.clone(), "mew://app")?;
+    let local_token = mew_protocol::local_auth::loopback_port(&endpoint.websocket_url)
+        .and_then(mew_protocol::local_auth::read_local_tcp_token);
+    let relay = mew_web_bridge::DesktopRelay::bind_with_token(
+        endpoint.websocket_url.clone(),
+        "mew://app",
+        local_token,
+    )?;
     let routes = relay.routes();
     let cfg_dir = mew_config::config_dir();
     let registry = Arc::new(Mutex::new(DaemonRegistry::load(

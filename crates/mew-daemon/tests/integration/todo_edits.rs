@@ -221,7 +221,18 @@ async fn todo_edits_are_acknowledged_persisted_and_broadcast_while_a_turn_is_run
         notifications.recv().await,
         Some(ServerMessage::SessionReady { .. })
     ) {}
-    let (mut observer, _) = connect_async(&url).await.unwrap();
+    let mut observer_req =
+        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+            url.as_str(),
+        )
+        .unwrap();
+    if let Some(token) = mew_protocol::local_auth::read_local_tcp_token(addr.port()) {
+        observer_req.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+    }
+    let (mut observer, _) = connect_async(observer_req).await.unwrap();
     observer
         .send(Message::Text(
             mew_protocol::encode_json(&ClientMessage::AttachSession {

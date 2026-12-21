@@ -323,6 +323,12 @@ impl DaemonServer {
 
         let listener = UnixListener::bind(socket_path)
             .with_context(|| format!("bind socket {}", socket_path))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("set socket permissions on {}", socket_path))?;
+        }
         info!(socket = socket_path, "mew daemon listening");
 
         let session_manager = self.session_manager.clone();
@@ -360,6 +366,26 @@ impl DaemonServer {
                 accept_result = listener.accept() => {
                     match accept_result {
                         Ok((stream, _addr)) => {
+                            #[cfg(unix)]
+                            {
+                                // SAFETY: geteuid(2) is always safe and has no preconditions.
+                                let expected_uid = unsafe { nix::libc::geteuid() };
+                                match stream.peer_cred() {
+                                    Ok(cred) if cred.uid() == expected_uid => {}
+                                    Ok(cred) => {
+                                        warn!(
+                                            peer_uid = cred.uid(),
+                                            expected_uid,
+                                            "rejected unix socket connection from different uid"
+                                        );
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        warn!(error = %e, "failed to read unix socket peer credentials");
+                                        continue;
+                                    }
+                                }
+                            }
                             id_counter += 1;
                             let conn_id = id_counter;
                             let session_manager = session_manager.clone();
@@ -401,7 +427,16 @@ impl DaemonServer {
         let listener = TcpListener::bind(addr)
             .await
             .with_context(|| format!("bind tcp {addr}"))?;
-        info!(%addr, "mew daemon listening (tcp)");
+        let bound_addr = listener.local_addr().context("read bound tcp address")?;
+        let tcp_token = Arc::new(
+            mew_protocol::local_auth::generate_hex_token_256()
+                .context("generate local TCP bearer token")?,
+        );
+        let token_path = mew_protocol::local_auth::local_tcp_token_path(bound_addr.port());
+        mew_protocol::local_auth::write_private_file(&token_path, tcp_token.as_bytes())
+            .with_context(|| format!("write local TCP token {}", token_path.display()))?;
+        let _token_guard = LocalTcpTokenGuard(token_path);
+        info!(addr = %bound_addr, "mew daemon listening (tcp)");
 
         let session_manager = self.session_manager.clone();
         let groups_store = self.groups_store.clone();
@@ -444,12 +479,22 @@ impl DaemonServer {
                             let groups_store = groups_store.clone();
                             let thinking_setter = thinking_setter.clone();
                             let auto_summary_enabled = auto_summary_enabled.clone();
+                            let expected_token = Arc::clone(&tcp_token);
                             tokio::spawn(async move {
                                 info!(conn_id, %peer, "connection accepted (tcp)");
                                 let connection = async {
-                                    let socket = tokio_tungstenite::accept_hdr_async(stream, native_tcp_handshake)
-                                        .await
-                                        .context("native websocket handshake")?;
+                                    #[allow(clippy::result_large_err)]
+                                    let handshake = move |request: &tungstenite::handshake::server::Request,
+                                                          response: tungstenite::handshake::server::Response| {
+                                        native_tcp_handshake(request, response, expected_token.as_str())
+                                    };
+                                    let socket = tokio::time::timeout(
+                                        std::time::Duration::from_secs(10),
+                                        tokio_tungstenite::accept_hdr_async(stream, handshake),
+                                    )
+                                    .await
+                                    .context("native websocket handshake timed out")?
+                                    .context("native websocket handshake")?;
                                     handle_websocket(socket, session_manager, groups_store, thinking_setter, auto_summary_enabled, None, None, false, None).await
                                 };
                                 if let Err(e) = connection.await {
@@ -475,10 +520,19 @@ impl DaemonServer {
     }
 }
 
+struct LocalTcpTokenGuard(PathBuf);
+
+impl Drop for LocalTcpTokenGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[allow(clippy::result_large_err)]
 fn native_tcp_handshake(
     request: &tungstenite::handshake::server::Request,
     response: tungstenite::handshake::server::Response,
+    expected_token: &str,
 ) -> std::result::Result<
     tungstenite::handshake::server::Response,
     tungstenite::handshake::server::ErrorResponse,
@@ -489,6 +543,19 @@ fn native_tcp_handshake(
     {
         let mut denied = tungstenite::handshake::server::ErrorResponse::new(None);
         *denied.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+        return Err(denied);
+    }
+    let authorized = request
+        .headers()
+        .get(tungstenite::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| {
+            mew_protocol::local_auth::constant_time_eq(token.as_bytes(), expected_token.as_bytes())
+        });
+    if !authorized {
+        let mut denied = tungstenite::handshake::server::ErrorResponse::new(None);
+        *denied.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
         return Err(denied);
     }
     Ok(response)
@@ -533,6 +600,7 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
                 | ClientMessage::SetAutoTitle { .. }
                 | ClientMessage::SetAutoSummary { .. }
                 | ClientMessage::Prompt { .. }
+                | ClientMessage::Guide { .. }
                 | ClientMessage::SubmitPrompt { .. }
                 | ClientMessage::Cancel
                 | ClientMessage::PermissionResponse { .. }
@@ -624,18 +692,22 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
     }
 
     scope == RemoteScope::Collaborate
-        && matches!(
-            message,
-            ClientMessage::Prompt { .. }
-                | ClientMessage::SubmitPrompt { .. }
-                | ClientMessage::Cancel
-                | ClientMessage::PermissionResponse { .. }
-                | ClientMessage::AskUserResponse { .. }
-                | ClientMessage::UploadAttachment { .. }
-                | ClientMessage::EnqueueMessage { .. }
-                | ClientMessage::UpdateQueuedMessage { .. }
-                | ClientMessage::RemoveQueuedMessage { .. }
-        )
+        && match message {
+            ClientMessage::PermissionResponse { decision, .. } => {
+                *decision != mew_protocol::PermissionDecision::AllowSession
+            }
+            _ => matches!(
+                message,
+                ClientMessage::Prompt { .. }
+                    | ClientMessage::SubmitPrompt { .. }
+                    | ClientMessage::Cancel
+                    | ClientMessage::AskUserResponse { .. }
+                    | ClientMessage::UploadAttachment { .. }
+                    | ClientMessage::EnqueueMessage { .. }
+                    | ClientMessage::UpdateQueuedMessage { .. }
+                    | ClientMessage::RemoveQueuedMessage { .. }
+            ),
+        }
 }
 
 async fn detach_connection_client(
@@ -896,11 +968,59 @@ pub(crate) fn remote_token_authorizer(
         (Some(scope), Some(expected)) => {
             let expected = expected.to_owned();
             Some(Arc::new(move |token: Option<&str>, _device_name: &str| {
-                Ok((token == Some(expected.as_str())).then_some(scope))
+                let matched = token.is_some_and(|provided| {
+                    mew_protocol::local_auth::constant_time_eq(
+                        provided.as_bytes(),
+                        expected.as_bytes(),
+                    )
+                });
+                Ok(matched.then_some(scope))
             }) as RemoteAuthorizer)
         }
         _ => None,
     }
+}
+
+const REMOTE_AUTH_MAX_FAILURES: u32 = 5;
+const REMOTE_AUTH_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn remote_auth_failures(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>> {
+    static FAILURES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>>,
+    > = std::sync::OnceLock::new();
+    FAILURES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn remote_auth_rate_limited(peer: &str) -> bool {
+    let mut guard = remote_auth_failures()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = std::time::Instant::now();
+    guard.retain(|_, (_, first)| now.duration_since(*first) < REMOTE_AUTH_WINDOW);
+    guard
+        .get(peer)
+        .is_some_and(|(count, _)| *count >= REMOTE_AUTH_MAX_FAILURES)
+}
+
+fn record_remote_auth_failure(peer: &str) {
+    let mut guard = remote_auth_failures()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = std::time::Instant::now();
+    let entry = guard.entry(peer.to_owned()).or_insert((0, now));
+    if now.duration_since(entry.1) >= REMOTE_AUTH_WINDOW {
+        *entry = (1, now);
+    } else {
+        entry.0 = entry.0.saturating_add(1);
+    }
+}
+
+fn clear_remote_auth_failures(peer: &str) {
+    let mut guard = remote_auth_failures()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.remove(peer);
 }
 
 /// Resolve a remote connection's scope from its first protocol message.
@@ -955,7 +1075,10 @@ pub async fn handle_connection_with_authorizer<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let ws_stream = accept_async(stream).await.context("websocket handshake")?;
+    let ws_stream = tokio::time::timeout(std::time::Duration::from_secs(10), accept_async(stream))
+        .await
+        .context("websocket handshake timed out")?
+        .context("websocket handshake")?;
     handle_websocket(
         ws_stream,
         session_manager,
@@ -1035,13 +1158,13 @@ where
     let mut summary_updates = auto_summary_enabled.subscribe();
     let mut settings_updates = session_manager.settings_changed.subscribe();
     let mut observes_daemon_settings = false;
-    let authorization = remote_peer.and_then(|peer| {
+    let authorization = remote_peer.as_ref().and_then(|peer| {
         session_manager
             .remote_devices
             .get()
             .cloned()
             .map(|devices| RemoteAuthorization {
-                peer,
+                peer: peer.clone(),
                 devices,
                 revocation_receipt: Arc::new(std::sync::Mutex::new(())),
             })
@@ -1109,6 +1232,7 @@ where
         Title,
         Settings,
     }
+    let remote_hello_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     'connection: loop {
         if remote_ready && authorization_monitor.is_none() {
             if let Some(authorization) = authorization.clone() {
@@ -1130,10 +1254,16 @@ where
                 }));
             }
         }
+        let awaiting_remote_hello =
+            !remote_ready && (remote_scope.is_some() || remote_authorizer.is_some());
         let update = tokio::select! {
             // Deliver pending setting changes before the next client command.
             biased;
             _ = connection_lifetime.cancelled() => break,
+            _ = tokio::time::sleep_until(remote_hello_deadline), if awaiting_remote_hello => {
+                warn!("remote connection closed: RemoteHello handshake timed out");
+                break;
+            }
             changed = settings_updates.changed(), if observes_daemon_settings && remote_ready && remote_scope.is_none_or(|scope| scope == RemoteScope::Control) => {
                 if changed.is_err() { break; }
                 ConnectionUpdate::Settings
@@ -1248,6 +1378,13 @@ where
         }
         if remote_scope.is_some() || remote_authorizer.is_some() {
             if !remote_ready {
+                let peer_key = remote_peer.as_deref().unwrap_or("unknown");
+                if remote_auth_rate_limited(peer_key) {
+                    reply(ServerMessage::Error {
+                        message: "too many failed authentication attempts; try again later".into(),
+                    });
+                    break 'connection;
+                }
                 match &client_msg {
                     ClientMessage::RemoteHello { token, device_name }
                         if !device_name.trim().is_empty() =>
@@ -1258,29 +1395,32 @@ where
                             remote_scope
                         };
                         if let Some(authorized_scope) = authorized_scope {
+                            clear_remote_auth_failures(peer_key);
                             remote_scope = Some(authorized_scope);
                             remote_ready = true;
                             reply(ServerMessage::RemoteReady {
                                 scope: authorized_scope,
                             });
-                        } else {
-                            reply(ServerMessage::Error {
-                                message: "remote pairing credentials were rejected".into(),
-                            });
+                            continue;
                         }
-                        continue;
-                    }
-                    ClientMessage::RemoteHello { .. } => {
+                        record_remote_auth_failure(peer_key);
                         reply(ServerMessage::Error {
                             message: "remote pairing credentials were rejected".into(),
                         });
-                        continue;
+                        break 'connection;
+                    }
+                    ClientMessage::RemoteHello { .. } => {
+                        record_remote_auth_failure(peer_key);
+                        reply(ServerMessage::Error {
+                            message: "remote pairing credentials were rejected".into(),
+                        });
+                        break 'connection;
                     }
                     _ => {
                         reply(ServerMessage::Error {
                             message: "remote connection must authenticate before use".into(),
                         });
-                        continue;
+                        break 'connection;
                     }
                 }
             }

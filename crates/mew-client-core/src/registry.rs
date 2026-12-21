@@ -170,13 +170,8 @@ impl DaemonRegistry {
     }
 
     fn save(&self) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
         let json = serde_json::to_string_pretty(&self.entries)?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &self.path)?;
+        mew_protocol::local_auth::write_private_file(&self.path, json.as_bytes())?;
         Ok(())
     }
 }

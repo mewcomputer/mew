@@ -44,7 +44,19 @@ fn resolve_scoped(cwd: &Path, relative: Option<&str>) -> Result<PathBuf, String>
 
 fn filesystem_path_allowed(path: &Path, home: &Path) -> bool {
     let protected = ["/System", "/Library", "/private", "/Volumes"];
-    path.starts_with(home) && !protected.iter().any(|prefix| path.starts_with(prefix))
+    if !path.starts_with(home) || protected.iter().any(|prefix| path.starts_with(prefix)) {
+        return false;
+    }
+    if let Ok(rel) = path.strip_prefix(home) {
+        if rel.components().any(|comp| {
+            comp.as_os_str()
+                .to_str()
+                .is_some_and(|name| name.starts_with('.'))
+        }) {
+            return false;
+        }
+    }
+    true
 }
 
 fn filesystem_root_allowed(path: &Path) -> bool {

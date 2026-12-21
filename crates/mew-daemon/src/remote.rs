@@ -516,7 +516,11 @@ impl RemoteAccessStore {
     pub fn create_pairing(&self, scope: RemoteScope, now: u64, ttl_secs: u64) -> Result<String> {
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
-        let token = format!("mew_{}", ulid::Ulid::new());
+        let token = format!(
+            "mew_{}",
+            mew_protocol::local_auth::generate_hex_token_256()
+                .context("generate remote pairing token")?
+        );
         let pairing = RemotePairing {
             id: format!("pair_{}", ulid::Ulid::new()),
             token_sha256: digest_token(&token),
@@ -542,13 +546,18 @@ impl RemoteAccessStore {
         self.refresh_from_disk()?;
         let digest = digest_token(token);
         let mut state = self.state.lock().expect("remote state mutex poisoned");
-        let Some(index) = state
-            .pairings
-            .iter()
-            .position(|entry| entry.expires_at > now && entry.token_sha256 == digest)
-        else {
+        let Some(index) = state.pairings.iter().position(|entry| {
+            entry.expires_at > now
+                && mew_protocol::local_auth::constant_time_eq(
+                    entry.token_sha256.as_bytes(),
+                    digest.as_bytes(),
+                )
+        }) else {
+            let before = state.pairings.len();
             state.pairings.retain(|entry| entry.expires_at > now);
-            self.save_locked(&state)?;
+            if state.pairings.len() != before {
+                self.save_locked(&state)?;
+            }
             return Ok(None);
         };
         let pairing = state.pairings.remove(index);
@@ -606,17 +615,8 @@ impl RemoteAccessStore {
     }
 
     fn save_locked(&self, state: &RemoteAccessState) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(tmp, &self.path)?;
+        let bytes = serde_json::to_vec_pretty(state)?;
+        mew_protocol::local_auth::write_private_file(&self.path, &bytes)?;
         Ok(())
     }
 
