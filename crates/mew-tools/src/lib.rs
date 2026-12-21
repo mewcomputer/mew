@@ -11,12 +11,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sensitivity {
-    ReadOnly,
-    Mutating,
-    Dangerous,
-}
+pub use mew_hooks::Sensitivity;
 
 /// Session-shared state that every tool call sees. Built once at agent
 /// startup and cloned via `Arc` for each `ToolCtx`. Grows without bloating

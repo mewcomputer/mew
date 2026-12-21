@@ -1,36 +1,31 @@
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+pub use mew_message::SessionPolicy;
 
 use crate::SessionError;
 
-/// Runtime choices persisted independently of history and usage metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionPolicy {
-    pub model: Option<String>,
-    pub provider: Option<String>,
-    pub persona: Option<String>,
-    pub thinking_variant: Option<String>,
-    pub permission_mode: String,
+pub async fn read_policy(
+    root: &Path,
+    session_id: &str,
+) -> Result<Option<SessionPolicy>, SessionError> {
+    match tokio::fs::read(root.join(session_id).join("policy.json")).await {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
-impl SessionPolicy {
-    pub async fn read(root: &Path, session_id: &str) -> Result<Option<Self>, SessionError> {
-        match tokio::fs::read(root.join(session_id).join("policy.json")).await {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub async fn write(&self, root: &Path, session_id: &str) -> Result<(), SessionError> {
-        let directory = root.join(session_id);
-        tokio::fs::create_dir_all(&directory).await?;
-        let temporary = directory.join("policy.json.tmp");
-        tokio::fs::write(&temporary, serde_json::to_vec_pretty(self)?).await?;
-        tokio::fs::rename(temporary, directory.join("policy.json")).await?;
-        Ok(())
-    }
+pub async fn write_policy(
+    root: &Path,
+    session_id: &str,
+    policy: &SessionPolicy,
+) -> Result<(), SessionError> {
+    let directory = root.join(session_id);
+    tokio::fs::create_dir_all(&directory).await?;
+    let temporary = directory.join("policy.json.tmp");
+    tokio::fs::write(&temporary, serde_json::to_vec_pretty(policy)?).await?;
+    tokio::fs::rename(temporary, directory.join("policy.json")).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -40,10 +35,7 @@ mod tests {
     #[tokio::test]
     async fn absent_policy_preserves_legacy_defaults() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(
-            SessionPolicy::read(root.path(), "legacy").await.unwrap(),
-            None
-        );
+        assert_eq!(read_policy(root.path(), "legacy").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -59,9 +51,9 @@ mod tests {
             thinking_variant: None,
             permission_mode: "permissive".into(),
         };
-        policy.write(root.path(), "session").await.unwrap();
+        write_policy(root.path(), "session", &policy).await.unwrap();
         assert_eq!(
-            SessionPolicy::read(root.path(), "session").await.unwrap(),
+            read_policy(root.path(), "session").await.unwrap(),
             Some(policy)
         );
         assert_eq!(
@@ -81,7 +73,7 @@ mod tests {
         tokio::fs::create_dir_all(&directory).await.unwrap();
         let path = directory.join("policy.json");
         tokio::fs::write(&path, b"{invalid").await.unwrap();
-        assert!(SessionPolicy::read(root.path(), "session").await.is_err());
+        assert!(read_policy(root.path(), "session").await.is_err());
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"{invalid");
     }
 
@@ -95,12 +87,12 @@ mod tests {
             thinking_variant: Some("high".into()),
             permission_mode: "standard".into(),
         };
-        policy.write(root.path(), "session").await.unwrap();
+        write_policy(root.path(), "session", &policy).await.unwrap();
         policy.thinking_variant = None;
         policy.permission_mode = "auto_plus".into();
-        policy.write(root.path(), "session").await.unwrap();
+        write_policy(root.path(), "session", &policy).await.unwrap();
         assert_eq!(
-            SessionPolicy::read(root.path(), "session").await.unwrap(),
+            read_policy(root.path(), "session").await.unwrap(),
             Some(policy)
         );
         assert!(!root.path().join("session/policy.json.tmp").exists());

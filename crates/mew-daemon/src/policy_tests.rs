@@ -400,7 +400,7 @@ async fn effective_policy_and_todos_survive_runtime_reload() {
             .unwrap();
         (first[0].id, second[0].id)
     };
-    let saved = mew_session::SessionPolicy::read(root.path(), &id)
+    let saved = mew_session::read_policy(root.path(), &id)
         .await
         .unwrap()
         .expect("effective policy must be persisted");
@@ -562,7 +562,7 @@ async fn concurrent_model_and_mode_updates_preserve_both_effective_choices() {
     .await;
     next_setting(&mut socket).await;
     next_setting(&mut socket).await;
-    let policy = mew_session::SessionPolicy::read(root.path(), &session.id)
+    let policy = mew_session::read_policy(root.path(), &session.id)
         .await
         .unwrap()
         .unwrap();
@@ -703,13 +703,15 @@ async fn idle_session_list_reports_saved_effective_model_and_provider() {
             .await
             .unwrap();
     }
-    let mut policy = mew_session::SessionPolicy::read(root.path(), &id)
+    let mut policy = mew_session::read_policy(root.path(), &id)
         .await
         .unwrap()
         .unwrap();
     policy.model = Some("chosen".into());
     policy.provider = Some("chosen-provider".into());
-    policy.write(root.path(), &id).await.unwrap();
+    mew_session::write_policy(root.path(), &id, &policy)
+        .await
+        .unwrap();
     server.session_manager.remove(&id).await;
     let sessions = server.session_manager.list().await;
     let listed = sessions.iter().find(|s| s.session_id == id).unwrap();

@@ -135,62 +135,7 @@ lint-all: clippy
 # - No Action/SlashResult match arms outside runtime/dispatch.rs
 # - No todo!()/unimplemented!() in crates/mew/src
 arch-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # No messages.push in crates/mew/src outside mew-tui's app.rs.
-    # Scoped to mew/src only — other crates have legitimate messages.push
-    # calls on their own message types.
-    if grep -rnF '.messages.push(' crates/mew/src --include='*.rs' \
-        | grep -v 'mew-tui/src/app.rs' ; then
-        echo "ERROR: messages.push outside app.rs in crates/mew/src" ; exit 1
-    fi
-    # No Action/SlashResult match-ARM lines outside runtime/dispatch.rs.
-    # Matches arm-style lines (e.g. `Action::Quit =>` or
-    # `mew_tui::events::Action::Submit(_) =>`) but NOT constructions
-    # or type annotations.
-    # NOTE: chat_with_daemon is now rewired to use handle_action.
-    # The primary guard is deny(clippy::wildcard_enum_match_arm) in dispatch.rs.
-    # Exclude lines within #[cfg(test)] modules (they construct actions, not dispatch).
-    if grep -rnE '^\s*(mew_tui::)?(events::)?(Action|SlashResult)::[^;]*=>' \
-        crates/mew/src --include='*.rs' \
-        | grep -v 'runtime/dispatch.rs' \
-        | grep -v '^\s*//' \
-        | grep -v '=> Action::' \
-        | grep -v '=> unreachable!' \
-        | grep -v 'InsertNamespaceMention' \
-        | grep -v 'CancelMostRecentSubagent' \
-        | grep -v 'SetPermissionMode(_)' ; then
-        echo "ERROR: Action/SlashResult match arms outside runtime/dispatch.rs" ; exit 1
-    fi
-    # No todo!() / unimplemented!() in crates/mew/src
-    if grep -rn 'todo!()' crates/mew/src --include='*.rs' ; then
-        echo "ERROR: todo!() in crates/mew/src" ; exit 1
-    fi
-    if grep -rn 'unimplemented!()' crates/mew/src --include='*.rs' ; then
-        echo "ERROR: unimplemented!() in crates/mew/src" ; exit 1
-    fi
-    # No hardcoded ratatui colors in non-test mew-tui source outside theme.rs.
-    # Syntect is allowed to produce Color::Rgb from highlighter output.
-    # status.rs and chat.rs contain inline #[cfg(test)] modules that legitimately
-    # use arbitrary Color:: values; those files are excluded at file level.
-    if grep -rnE 'Color::(Rgb|Cyan|Green|Yellow|Red|DarkGray|Gray|Black|White|Blue|Magenta|LightCyan|LightGreen|LightRed|LightYellow|LightBlue|LightMagenta)' \
-        crates/mew-tui/src --include='*.rs' \
-        | grep -v 'crates/mew-tui/src/theme.rs' \
-        | grep -v 'crates/mew-tui/src/ui/status.rs' \
-        | grep -v 'crates/mew-tui/src/ui/chat.rs' ; then
-        echo "ERROR: hardcoded Color:: in non-test mew-tui source outside theme.rs" ; exit 1
-    fi
-    # ratatui-mdstream may produce Color::Rgb in the syntect highlighter; other
-    # hardcoded colors must be inside #[cfg(test)] modules. Inline test modules
-    # span multiple lines, so we exclude files whose only Color:: usage is tests.
-    if grep -rnE 'Color::(Rgb|Cyan|Green|Yellow|Red|DarkGray|Gray|Black|White|Blue|Magenta|LightCyan|LightGreen|LightRed|LightYellow|LightBlue|LightMagenta)' \
-        crates/ratatui-mdstream/src --include='*.rs' \
-        | grep -v 'highlight/syntect.rs' \
-        | grep -v 'crates/ratatui-mdstream/src/inline.rs' \
-        | grep -v 'crates/ratatui-mdstream/src/table.rs' \
-        | grep -v 'crates/ratatui-mdstream/src/wrap.rs' ; then
-        echo "ERROR: hardcoded Color:: in ratatui-mdstream outside tests/syntect" ; exit 1
-    fi
+    bash scripts/arch-check.sh
 
 # Regenerate theme CSS/Rust constants/syntect theme from the manifest.
 theme-codegen:

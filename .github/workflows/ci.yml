@@ -61,6 +61,12 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
+      - name: Architecture checks
+        run: bash scripts/arch-check.sh
+
+      - name: Theme codegen check
+        run: cargo run --locked -p mew-tui --bin theme_codegen -- --check
+
       - name: cargo clippy
         run: cargo clippy --locked --all -- -D warnings
 

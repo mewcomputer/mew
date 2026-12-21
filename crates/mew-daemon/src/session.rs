@@ -291,8 +291,7 @@ impl Session {
     }
 
     pub(crate) async fn save_policy(&self, policy: &mew_session::SessionPolicy) -> Result<()> {
-        policy
-            .write(&self.session_dir, &self.id)
+        mew_session::write_policy(&self.session_dir, &self.id, policy)
             .await
             .context("save session policy")
     }
@@ -1308,7 +1307,7 @@ impl SessionManager {
         } else {
             meta.cwd.clone().map(PathBuf::from)
         };
-        let policy = mew_session::SessionPolicy::read(&self.session_dir, session_id)
+        let policy = mew_session::read_policy(&self.session_dir, session_id)
             .await
             .context("read session policy")
             .map_err(AttachError::BuildAgent)?;
@@ -1597,9 +1596,7 @@ impl SessionManager {
                         if !has_messages {
                             continue;
                         }
-                        let policy = match mew_session::SessionPolicy::read(&self.session_dir, &id)
-                            .await
-                        {
+                        let policy = match mew_session::read_policy(&self.session_dir, &id).await {
                             Ok(policy) => policy,
                             Err(error) => {
                                 tracing::warn!(session_id = %id, error = %error, "failed to read listed session policy");

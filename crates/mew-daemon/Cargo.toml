@@ -25,7 +25,6 @@ mew-hooks = { workspace = true }
 mew-agent = { workspace = true }
 mew-subagents = { workspace = true }
 mew-provider = { workspace = true }
-mew-provider-fake = { workspace = true }
 mew-session = { workspace = true }
 mew-config = { workspace = true }
 mew-tools = { workspace = true }
@@ -46,6 +45,7 @@ iroh = ["dep:iroh"]
 reqwest = { workspace = true }
 toml = { workspace = true }
 mew-personas = { workspace = true }
+mew-provider-fake = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 tokio-tungstenite = { workspace = true }

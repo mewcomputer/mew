@@ -49,12 +49,9 @@ just build-web
 just lint-all                   # Rust clippy + web-client TypeScript check
 just dev-web                    # Vite UI + bridge; accepts --open and bridge flags
 just dev-ui                     # Vite UI only
-just desktop-dev                # native GPUI app with a debug daemon and CEF runtime
-just desktop-build              # release native GPUI app, daemon, and CEF runtime
 just desktop-electron-dev       # Electron shell with the shared React UI
 just desktop-electron-build     # package the Electron shell for macOS
 just site-dev
-just e2e                        # builds web assets and runs subprocess bridge tests
 just ios-core
 just ios-test
 mew tui-capture --help
@@ -95,7 +92,6 @@ agent runtime
   crates/mew-provider-openai       OpenAI-compatible chat/SSE adapter
   crates/mew-provider-anthropic    Anthropic-compatible adapter
   crates/mew-provider-responses    OpenAI Responses and Codex OAuth adapter
-  crates/mew-provider-router       tiered provider resolution for task/subagent use
   crates/mew-provider-fake          deterministic test/demo provider
   crates/mew-tools        built-in tools and tool context
   crates/mew-mcp          MCP stdio/HTTP clients and MCP tool wrappers
@@ -120,10 +116,9 @@ shared data and infrastructure
   crates/ratatui-mdstream  streaming markdown, wrapping, syntax highlighting, and tables
 
 other frontends
-  apps/mew-desktop         native GPUI desktop client and app-owned daemon supervisor
+  apps/mew-electron        Electron desktop shell using the shared React UI
   mew-web-client            TypeScript wire-protocol client
   mew-web-ui                React/Vite browser frontend
-  native/cef-host           macOS CEF helper used by the native desktop browser portal
   mew-ios                   Swift app using mew-mobile-core
   site                      Astro documentation/marketing site
 ```
@@ -151,32 +146,19 @@ The web path is `browser → mew-web-bridge → daemon`. The bridge relays WebSo
 frames to the daemon's Unix socket and serves the compiled React assets. The
 mobile path uses `mew-mobile-core` over iroh and the same protocol model.
 
-The desktop path is `apps/mew-desktop (GPUI) → transport → daemon`. The native
-client uses a shared loopback rendezvous port (`25566` by default, overridable
-with `MEW_DESKTOP_DAEMON_PORT`), performs a WebSocket health check, and attaches
-to an existing daemon without owning it. If no healthy daemon is present, the
-supervisor starts `mew daemon --port 127.0.0.1:<port>`, waits for a
-protocol-level health check, and owns that child for the app lifetime.
+The desktop path is `apps/mew-electron → mew desktop-host → transport → daemon`.
+`mew desktop-host` serves embedded UI assets, exposes a private loopback
+WebSocket relay (`mew-web-bridge::DesktopRelay`) for the `mew://app` renderer,
+and drives `mew-desktop-supervisor` to attach to a healthy daemon on loopback
+port `25566` (overridable with `MEW_DESKTOP_DAEMON_PORT`) or start an owned
+`mew daemon --port 127.0.0.1:<port>` child.
 `MEW_DESKTOP_DAEMON_URL` is attach-only; `MEW_DESKTOP_DAEMON_BINARY` selects an
-external executable for the app-owned launch path. Remote profiles use the
-same native client model over iroh.
+external executable for the app-owned launch path. Remote profiles use iroh.
 
-The browser frontend remains a separate React/Vite web client. Native desktop
-packaging is handled by `scripts/package-desktop-native.sh`; the native browser
-portal uses `native/cef-host` behind `mew-browser-host` and does not share the
-web client’s host bridge.
+The Electron shell owns the window, menus, and DOM browser guests (external
+guests run in a separate Session without preload/Node access).
 
-Each browser or new-tab view in a confirmed local desktop conversation owns a
-retained CEF page. Page callbacks carry the connection profile, session, tab and
-page generation; hidden pages keep the app's main-thread pump. The daemon's
-browser tool target follows the last selected browser tab for that conversation.
-Registration and revocation replies are drained before reusing a page identity.
-The daemon receives the ready loopback CDP endpoint and exact target before
-browser tools become available. Native packaging bundles the
-standalone `agent-browser` executable, version 0.34 or newer, beside the daemon.
-Remote profiles do not register native browser pages.
-
-Native clients negotiate protocol revision 4 before session commands. Nested
+Native clients negotiate protocol revision 5 before session commands. Nested
 Python tool events were added in revision 4; scoped prompt receipts require
 revision 3, and browser registration and session-diff commands were added in
 revision 2. Extension wire revision is independent. Review reads
@@ -408,7 +390,7 @@ manifest. See `docs/THEMING.md` for token conventions.
   @mew/web-client exec tsc --noEmit`.
 - React UI: `pnpm --filter mew-web-ui test` and
   `pnpm --filter mew-web-ui build`.
-- Daemon/bridge subprocess path: `just e2e`.
+- Electron host: `pnpm --filter @mew/electron test:unit`.
 - TUI appearance: golden frames under `crates/mew-tui/tests/golden/` and
   `mew tui-capture` screenshots.
 

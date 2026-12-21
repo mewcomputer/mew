@@ -435,8 +435,7 @@ async fn fake_builder_and_manager_restore_policy_and_todos_from_actual_storage()
         thinking_variant: None,
         ..saved()
     };
-    policy
-        .write(&directory.path().join("sessions"), &id)
+    mew_session::write_policy(&directory.path().join("sessions"), &id, &policy)
         .await
         .unwrap();
     server.session_manager.remove(&id).await;

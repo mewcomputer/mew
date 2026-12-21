@@ -15,9 +15,10 @@ struct AssetServer {
 impl AssetServer {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let session_dir = std::env::temp_dir().join("mew-web-bridge-assets-test");
         Self {
             address: listener.local_addr().unwrap(),
-            task: tokio::spawn(serve_assets(listener)),
+            task: tokio::spawn(serve_assets(listener, session_dir)),
         }
     }
 

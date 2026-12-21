@@ -916,11 +916,7 @@ async fn handle_resume_session<T: CommandTarget>(cx: &mut Ctx<'_, T>, id: &str) 
         handle_attach_session(cx, id).await;
         return;
     }
-    // For local mode, resume loads from disk. The target handles agent state;
-    // we handle app display state.
-    // We need the loaded messages to repopulate the app display.
-    // The LocalTarget loads them into the agent, but doesn't return them.
-    // For now, reload from disk for the display.
+    // Fallback path when not running in daemon mode: reload from disk directly.
     match mew_session::Reader::load(id).await {
         Ok(msgs) => {
             // Load into agent (target handles this for non-display state)

@@ -15,30 +15,12 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use mew_message::{Message, MessageId, Part, Role};
+pub use mew_message::{TurnSummary, TURN_SUMMARY_TEXT_LIMIT};
 
 use crate::{incomplete_record, SessionError};
-
-/// Longest prompt or reply snippet a [`TurnSummary`] carries, in characters.
-pub const TURN_SUMMARY_TEXT_LIMIT: usize = 300;
-
-/// One turn's preview text, numbered by position in the session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnSummary {
-    /// Id of the turn's first message. Stable across pages, so a frontend can
-    /// use it to key ticks, bookmarks, and scroll targets.
-    pub id: String,
-    /// Zero-based ordinal of the turn within the session.
-    pub index: usize,
-    /// Messages in the turn, so a minimap can space ticks by turn size.
-    pub message_count: usize,
-    /// Opening text of the user message.
-    pub prompt: String,
-    /// Opening text of the turn's assistant messages, joined in order.
-    pub reply: String,
-}
 
 /// Summarize every turn in a decoded transcript.
 pub fn turn_summaries(messages: &[Message]) -> Vec<TurnSummary> {

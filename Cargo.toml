@@ -5,7 +5,6 @@ members = [
     "crates/mew-provider",
     "crates/mew-provider-openai",
     "crates/mew-provider-anthropic",
-    "crates/mew-provider-router",
     "crates/mew-provider-fake",
     "crates/mew-provider-responses",
     "crates/mew-agy",

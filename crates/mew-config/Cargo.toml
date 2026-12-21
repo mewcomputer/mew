@@ -20,5 +20,4 @@ keyring = "3"
 globset = { workspace = true }
 shell-words = { workspace = true }
 mew-hooks = { workspace = true }
-mew-tools = { workspace = true }
 tempfile = "3"

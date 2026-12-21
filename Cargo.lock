@@ -3335,7 +3335,6 @@ dependencies = [
  "globset",
  "keyring",
  "mew-hooks",
- "mew-tools",
  "serde",
  "serde_json",
  "shell-words",
@@ -3601,11 +3600,9 @@ name = "mew-protocol"
 version = "0.2.0"
 dependencies = [
  "mew-diff",
- "mew-ext-broker",
  "mew-hooks",
  "mew-message",
  "mew-provider",
- "mew-session",
  "mew-subagents",
  "serde",
  "serde_json",
@@ -3717,22 +3714,6 @@ dependencies = [
  "tracing",
  "ulid",
  "wiremock",
-]
-
-[[package]]
-name = "mew-provider-router"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "futures",
- "mew-message",
- "mew-provider",
- "mew-provider-fake",
- "serde_json",
- "tokio",
- "tokio-test",
- "tracing",
- "ulid",
 ]
 
 [[package]]
@@ -3893,7 +3874,6 @@ dependencies = [
  "anyhow",
  "futures",
  "include_dir",
- "mew-session",
  "serde_json",
  "tempfile",
  "tokio",

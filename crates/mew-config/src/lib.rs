@@ -79,7 +79,7 @@ pub struct WebSearchConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
-    pub provider: mew_tools::tools::web_search::SearchProvider,
+    pub provider: mew_hooks::SearchProvider,
     /// Results per call unless the model asks for fewer. Clamped to the
     /// tool's limit at use time, so any u8 is accepted here.
     #[serde(default = "default_web_search_max_results")]
@@ -90,7 +90,7 @@ impl Default for WebSearchConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            provider: mew_tools::tools::web_search::SearchProvider::Tavily,
+            provider: mew_hooks::SearchProvider::Tavily,
             max_results: default_web_search_max_results(),
         }
     }
@@ -913,7 +913,7 @@ pub fn config_file_path() -> PathBuf {
 /// resulting settings. See [`update_web_search_at`].
 pub fn update_web_search(
     enabled: Option<bool>,
-    provider: Option<mew_tools::tools::web_search::SearchProvider>,
+    provider: Option<mew_hooks::SearchProvider>,
 ) -> Result<WebSearchConfig, ConfigError> {
     update_web_search_at(&config_file_path(), enabled, provider)
 }
@@ -925,7 +925,7 @@ pub fn update_web_search(
 pub fn update_web_search_at(
     path: &std::path::Path,
     enabled: Option<bool>,
-    provider: Option<mew_tools::tools::web_search::SearchProvider>,
+    provider: Option<mew_hooks::SearchProvider>,
 ) -> Result<WebSearchConfig, ConfigError> {
     use toml_edit::{value, Item, Table};
 
@@ -1397,7 +1397,7 @@ values = ["sk_test_deadbeef"]
 
     #[test]
     fn test_web_search_defaults_and_section_parsing() {
-        use mew_tools::tools::web_search::SearchProvider;
+        use mew_hooks::SearchProvider;
 
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.web_search, WebSearchConfig::default());
@@ -1416,7 +1416,7 @@ values = ["sk_test_deadbeef"]
 
     #[test]
     fn test_web_search_env_override_selects_provider() {
-        use mew_tools::tools::web_search::SearchProvider;
+        use mew_hooks::SearchProvider;
         std::env::set_var("MEW_WEB_SEARCH__PROVIDER", "exa");
         let cfg = load().expect("load should succeed");
         std::env::remove_var("MEW_WEB_SEARCH__PROVIDER");
@@ -1425,7 +1425,7 @@ values = ["sk_test_deadbeef"]
 
     #[test]
     fn test_update_web_search_preserves_other_content_and_comments() {
-        use mew_tools::tools::web_search::SearchProvider;
+        use mew_hooks::SearchProvider;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(

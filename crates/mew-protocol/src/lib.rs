@@ -12,7 +12,7 @@
 //! responds with `PermissionResponse` or `AskUserResponse` using the same ID.
 
 pub use mew_message::SubagentQuestionSource;
-pub use mew_session::TurnSummary;
+pub use mew_message::TurnSummary;
 
 use serde::{Deserialize, Serialize};
 
@@ -782,7 +782,7 @@ pub struct SessionInfo {
     pub group_id: Option<String>,
     /// Cumulative diff stats, if any file changes have been recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub change_stats: Option<mew_session::ChangeStats>,
+    pub change_stats: Option<mew_message::ChangeStats>,
     /// Cumulative token usage and cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsageWire>,
@@ -818,8 +818,8 @@ pub struct SessionUsageWire {
     pub turns: u32,
 }
 
-impl From<&mew_session::SessionUsage> for SessionUsageWire {
-    fn from(u: &mew_session::SessionUsage) -> Self {
+impl From<&mew_message::SessionUsage> for SessionUsageWire {
+    fn from(u: &mew_message::SessionUsage) -> Self {
         Self {
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
@@ -831,7 +831,7 @@ impl From<&mew_session::SessionUsage> for SessionUsageWire {
     }
 }
 
-impl From<SessionUsageWire> for mew_session::SessionUsage {
+impl From<SessionUsageWire> for mew_message::SessionUsage {
     fn from(u: SessionUsageWire) -> Self {
         Self {
             input_tokens: u.input_tokens,
@@ -1244,7 +1244,7 @@ pub enum ServerMessage {
     DaemonSettings {
         /// None denotes a change notification to other authorized clients.
         request_id: Option<String>,
-        defaults: Option<mew_session::SessionPolicy>,
+        defaults: Option<mew_message::SessionPolicy>,
         /// None when this daemon has no remote device manager.
         devices: Option<Vec<PairedDeviceInfo>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

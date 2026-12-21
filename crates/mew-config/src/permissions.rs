@@ -195,7 +195,7 @@ impl PermissionEngine {
         &self,
         tool_name: &str,
         input: &Value,
-        sensitivity: mew_tools::Sensitivity,
+        sensitivity: mew_hooks::Sensitivity,
         cwd: &Path,
     ) -> mew_hooks::PermissionDecision {
         // 0a. Dangerous mode: full override. No prompts, no rule checks,
@@ -328,7 +328,7 @@ impl PermissionEngine {
 
         // 8. Default based on sensitivity — Standard only.
         match sensitivity {
-            mew_tools::Sensitivity::ReadOnly => mew_hooks::PermissionDecision::AllowOnce,
+            mew_hooks::Sensitivity::ReadOnly => mew_hooks::PermissionDecision::AllowOnce,
             _ => mew_hooks::PermissionDecision::Prompt,
         }
     }
@@ -339,13 +339,13 @@ impl PermissionEngine {
     /// have already had their chance to fire.
     fn check_permissive_mode(
         &self,
-        sensitivity: mew_tools::Sensitivity,
+        sensitivity: mew_hooks::Sensitivity,
     ) -> mew_hooks::PermissionDecision {
         match sensitivity {
-            mew_tools::Sensitivity::ReadOnly | mew_tools::Sensitivity::Mutating => {
+            mew_hooks::Sensitivity::ReadOnly | mew_hooks::Sensitivity::Mutating => {
                 mew_hooks::PermissionDecision::AllowOnce
             }
-            mew_tools::Sensitivity::Dangerous => mew_hooks::PermissionDecision::Prompt,
+            mew_hooks::Sensitivity::Dangerous => mew_hooks::PermissionDecision::Prompt,
         }
     }
 
@@ -366,7 +366,7 @@ impl PermissionEngine {
     async fn check_compound_bash(
         &self,
         programs: &[crate::shell::ProgramInvocation],
-        sensitivity: mew_tools::Sensitivity,
+        sensitivity: mew_hooks::Sensitivity,
         cwd: &Path,
         input: &Value,
     ) -> mew_hooks::PermissionDecision {
@@ -418,7 +418,7 @@ impl PermissionEngine {
 
         // 4. Default based on sensitivity.
         match sensitivity {
-            mew_tools::Sensitivity::ReadOnly => mew_hooks::PermissionDecision::AllowOnce,
+            mew_hooks::Sensitivity::ReadOnly => mew_hooks::PermissionDecision::AllowOnce,
             _ => mew_hooks::PermissionDecision::Prompt,
         }
     }
@@ -722,7 +722,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -736,7 +736,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -750,7 +750,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("ls"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -771,7 +771,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("src/lib.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -792,7 +792,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("/etc/passwd"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -817,7 +817,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("ls"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -838,7 +838,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git status"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -848,7 +848,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("rm -rf /"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -866,7 +866,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -882,7 +882,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("ls"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -896,7 +896,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("ls"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -907,7 +907,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -932,7 +932,7 @@ mod tests {
             .check(
                 "read",
                 &make_input(".env"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -946,7 +946,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("certs/server.pem"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -970,7 +970,7 @@ mod tests {
             .check(
                 "read",
                 &make_input(".env"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -994,7 +994,7 @@ mod tests {
             .check(
                 "read",
                 &make_input(".env"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -1008,7 +1008,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("src/lib.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -1025,7 +1025,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat .env"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1038,7 +1038,7 @@ mod tests {
             .check(
                 "grep",
                 &serde_json::json!({"pattern": "x", "path": "."}),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -1093,7 +1093,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git log | grep fix"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1109,7 +1109,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git log | grep fix"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1127,7 +1127,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git log && rm -rf /"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1148,7 +1148,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git push && echo done"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1164,7 +1164,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("echo $(cat .env)"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1185,7 +1185,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git status"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1202,7 +1202,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git log | grep fix"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1246,7 +1246,7 @@ mod tests {
             .check(
                 "bash",
                 &serde_json::json!({"command": "grep -r 'foo' ./../*"}),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &parent,
             )
             .await;
@@ -1279,7 +1279,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat README.md"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1311,7 +1311,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat /etc/passwd"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1336,7 +1336,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat /etc/passwd"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1364,7 +1364,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("git log | grep ../foo"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1395,7 +1395,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("rm -r ../foo"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1435,7 +1435,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat /etc/passwd"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 workspace.path(),
             )
             .await;
@@ -1452,7 +1452,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat file.txt"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 workspace.path(),
             )
             .await;
@@ -1486,7 +1486,7 @@ mod tests {
                         .check(
                             tool,
                             &serde_json::json!({"command":command,"cwd":"nested"}),
-                            mew_tools::Sensitivity::Dangerous,
+                            mew_hooks::Sensitivity::Dangerous,
                             &project
                         )
                         .await,
@@ -1499,7 +1499,7 @@ mod tests {
                     .check(
                         tool,
                         &serde_json::json!({"command":"cat ./file.txt","cwd":"../"}),
-                        mew_tools::Sensitivity::Dangerous,
+                        mew_hooks::Sensitivity::Dangerous,
                         &project
                     )
                     .await,
@@ -1547,7 +1547,7 @@ mod tests {
                             .check(
                                 tool,
                                 &serde_json::json!({"command":format!("cat ./{file}")}),
-                                mew_tools::Sensitivity::Dangerous,
+                                mew_hooks::Sensitivity::Dangerous,
                                 root
                             )
                             .await,
@@ -1587,7 +1587,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat broken"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1624,7 +1624,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("find ./sub -name '*.txt'"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1646,7 +1646,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("find ./other -name '*.txt'"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1682,7 +1682,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("cat file.txt"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 root_b.path(),
             )
             .await;
@@ -1720,7 +1720,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("find . -name '*.txt'"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 tmp.path(),
             )
             .await;
@@ -1756,7 +1756,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("rm -rf /tmp/something"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1775,7 +1775,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -1805,7 +1805,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("rm -rf /"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1828,7 +1828,7 @@ mod tests {
             .check(
                 "read",
                 &make_input(".env"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -1848,7 +1848,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("eval $(cat .env)"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1870,7 +1870,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -1884,7 +1884,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -1903,7 +1903,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("ls"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -1930,7 +1930,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("/etc/passwd"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -1951,7 +1951,7 @@ mod tests {
             .check(
                 "read",
                 &make_input(".env"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -1980,7 +1980,7 @@ mod tests {
             .check(
                 "write",
                 &make_input("not/special.rs"),
-                mew_tools::Sensitivity::Mutating,
+                mew_hooks::Sensitivity::Mutating,
                 &test_cwd(),
             )
             .await;
@@ -2001,7 +2001,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -2029,7 +2029,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("rm -rf /"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;
@@ -2054,7 +2054,7 @@ mod tests {
             .check(
                 "read",
                 &make_input("foo.rs"),
-                mew_tools::Sensitivity::ReadOnly,
+                mew_hooks::Sensitivity::ReadOnly,
                 &test_cwd(),
             )
             .await;
@@ -2076,7 +2076,7 @@ mod tests {
             .check(
                 "bash",
                 &make_bash_input("rm -rf /"),
-                mew_tools::Sensitivity::Dangerous,
+                mew_hooks::Sensitivity::Dangerous,
                 &test_cwd(),
             )
             .await;

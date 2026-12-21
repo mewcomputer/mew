@@ -617,7 +617,7 @@ pub async fn run() -> Result<()> {
     )
     .await?;
     let result = tokio::select! {
-        result = mew_web_bridge::serve_assets(listener) => result.context("desktop UI asset server stopped"),
+        result = mew_web_bridge::serve_assets(listener, mew_session::session_dir()) => result.context("desktop UI asset server stopped"),
         result = relay.run() => result.context("desktop UI WebSocket relay stopped"),
         result = requests(bootstrap, nodes, output) => result,
     };

@@ -18,6 +18,46 @@ type StorageDeleteFn = Arc<dyn Fn(&str) + Send + Sync>;
 type SetUiFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
+/// Sensitivity tier of a tool, used by the permission engine to choose
+/// default allow/prompt behavior when no explicit rule matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sensitivity {
+    ReadOnly,
+    Mutating,
+    Dangerous,
+}
+
+/// Search backends behind the single `web_search` tool. Serialized lowercase
+/// in `config.toml` and on the wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchProvider {
+    #[default]
+    Tavily,
+    Exa,
+}
+
+impl SearchProvider {
+    pub const ALL: [SearchProvider; 2] = [SearchProvider::Tavily, SearchProvider::Exa];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            SearchProvider::Tavily => "tavily",
+            SearchProvider::Exa => "exa",
+        }
+    }
+
+    /// Credential reference resolved through the standard chain:
+    /// `MEW_CRED_<REF>`, the `mew` keyring, then `credentials.json`.
+    pub fn credential_ref(self) -> &'static str {
+        self.id()
+    }
+
+    pub fn parse_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.id() == id)
+    }
+}
+
 /// All hook points in the dispatcher, as a single source of truth.
 ///
 /// Eliminates the three places hook names used to live as separate string

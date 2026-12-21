@@ -18,18 +18,23 @@ static UI_DIST: Dir<'static> = include_dir!("$MEW_WEB_UI_DIST");
 
 const MAX_HEADER_BYTES: usize = 8192;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 /// Serve only embedded UI assets on the supplied listener.
 ///
 /// Dropping this future closes the listener and aborts its in-flight requests.
 /// Daemon connections and native operations belong to the caller's transport.
-pub async fn serve_assets(listener: TcpListener) -> Result<()> {
+pub async fn serve_assets(listener: TcpListener, session_dir: PathBuf) -> Result<()> {
+    let session_dir = Arc::new(session_dir);
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, peer) = accepted.context("accept UI asset connection")?;
+                let session_dir = Arc::clone(&session_dir);
                 connections.spawn(async move {
-                    if let Err(error) = serve_asset_connection(stream).await {
+                    if let Err(error) = serve_asset_connection(stream, &session_dir).await {
                         warn!(%peer, %error, "UI asset request failed");
                     }
                 });
@@ -43,7 +48,10 @@ pub async fn serve_assets(listener: TcpListener) -> Result<()> {
     }
 }
 
-async fn serve_asset_connection(mut stream: TcpStream) -> Result<()> {
+async fn serve_asset_connection(
+    mut stream: TcpStream,
+    session_dir: &std::path::Path,
+) -> Result<()> {
     // One extra byte distinguishes a complete maximum-sized header from an
     // oversized request without growing the per-connection buffer.
     let mut request = [0; MAX_HEADER_BYTES + 1];
@@ -93,7 +101,7 @@ async fn serve_asset_connection(mut stream: TcpStream) -> Result<()> {
     if !path.starts_with('/') || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return serve_error(stream, "400 Bad Request", "Bad Request").await;
     }
-    serve_http(stream, method, path).await
+    serve_http_with_session_dir(stream, method, path, session_dir).await
 }
 
 async fn serve_error<S: AsyncWriteExt + Unpin>(
@@ -110,13 +118,8 @@ async fn serve_error<S: AsyncWriteExt + Unpin>(
     Ok(())
 }
 
-/// Serve a static HTTP response for a non-WS GET/OPTIONS request, pulling files
+/// Serve a static HTTP response for a non-WS GET request, pulling files
 /// from the embedded `mew-web-ui/dist/` directory or session artifacts.
-pub async fn serve_http(stream: TcpStream, method: &str, path: &str) -> Result<()> {
-    serve_http_with_session_dir(stream, method, path, &mew_session::session_dir()).await
-}
-
-/// Like [`serve_http`], with an explicit session root directory for `/artifacts/*`.
 pub async fn serve_http_with_session_dir(
     mut stream: TcpStream,
     method: &str,

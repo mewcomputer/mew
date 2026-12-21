@@ -9,44 +9,14 @@
 
 use crate::{Sensitivity, Tool, ToolCtx, ToolError, ToolOutput};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+pub use mew_hooks::SearchProvider;
+use serde::Deserialize;
 use serde_json::Value;
 
-/// Search backends behind the single `web_search` tool. Serialized lowercase
-/// in `config.toml` and on the wire.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SearchProvider {
-    #[default]
-    Tavily,
-    Exa,
-}
-
-impl SearchProvider {
-    pub const ALL: [SearchProvider; 2] = [SearchProvider::Tavily, SearchProvider::Exa];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            SearchProvider::Tavily => "tavily",
-            SearchProvider::Exa => "exa",
-        }
-    }
-
-    /// Credential reference resolved through the standard chain:
-    /// `MEW_CRED_<REF>`, the `mew` keyring, then `credentials.json`.
-    pub fn credential_ref(self) -> &'static str {
-        self.id()
-    }
-
-    pub fn parse_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|provider| provider.id() == id)
-    }
-
-    fn endpoint(self) -> &'static str {
-        match self {
-            SearchProvider::Tavily => "https://api.tavily.com/search",
-            SearchProvider::Exa => "https://api.exa.ai/search",
-        }
+fn provider_endpoint(provider: SearchProvider) -> &'static str {
+    match provider {
+        SearchProvider::Tavily => "https://api.tavily.com/search",
+        SearchProvider::Exa => "https://api.exa.ai/search",
     }
 }
 
@@ -202,7 +172,7 @@ fn build_request(
         SearchProvider::Exa => ("x-api-key", api_key.to_owned()),
     };
     Request {
-        url: provider.endpoint(),
+        url: provider_endpoint(provider),
         auth,
         body: build_body(provider, query, max_results, time_range),
     }

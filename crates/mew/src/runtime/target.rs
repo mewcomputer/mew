@@ -1,7 +1,6 @@
 //! The `CommandTarget` trait — the backend abstraction for dispatch.
 //!
-//! `LocalTarget` implements it directly against the `Agent`.
-//! `DaemonTarget` (Phase 2) implements it against the `DaemonClient`.
+//! `DaemonTarget` implements it against the daemon client.
 //!
 //! `Unsupported` is the only sanctioned way to not implement an operation.
 //! It produces a visible alert, never a swallowed keypress.

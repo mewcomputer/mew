@@ -9,6 +9,7 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use tracing::debug;
 
 use mew_message::Message;
+pub use mew_message::{ChangeStats, SessionUsage};
 
 mod index;
 pub use index::{read_turn_index, turn_summaries, TurnSummary, TURN_SUMMARY_TEXT_LIMIT};
@@ -20,7 +21,7 @@ pub use blobs::{
 };
 
 mod policy;
-pub use policy::SessionPolicy;
+pub use policy::{read_policy, write_policy, SessionPolicy};
 
 #[derive(Error, Debug)]
 pub enum SessionError {
@@ -108,63 +109,6 @@ pub struct Meta {
     /// in tokens. A snapshot (not cumulative), refreshed on every request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
-}
-
-/// Cumulative token usage and cost accumulated over a session's lifetime.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SessionUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub cost: f64,
-    pub turns: u32,
-}
-
-impl SessionUsage {
-    /// Add a single message's usage delta.
-    pub fn add_message(
-        &mut self,
-        input: u64,
-        output: u64,
-        cache_read: u64,
-        cache_write: u64,
-        cost: f64,
-    ) {
-        self.input_tokens += input;
-        self.output_tokens += output;
-        self.cache_read_tokens += cache_read;
-        self.cache_write_tokens += cache_write;
-        self.cost += cost;
-    }
-
-    /// Increment the turn counter (called once per completed turn).
-    pub fn add_turn(&mut self) {
-        self.turns += 1;
-    }
-}
-
-/// Cumulative diff stats accumulated over a session's lifetime.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ChangeStats {
-    /// Total lines added across all file writes/edits.
-    pub added: u64,
-    /// Total lines removed across all file writes/edits.
-    pub removed: u64,
-    /// Distinct file paths that were modified.
-    #[serde(default)]
-    pub files: Vec<String>,
-}
-
-impl ChangeStats {
-    /// Merge a single file delta into the cumulative stats.
-    pub fn apply_delta(&mut self, path: &str, added: u64, removed: u64) {
-        self.added += added;
-        self.removed += removed;
-        if !self.files.iter().any(|f| f == path) {
-            self.files.push(path.to_string());
-        }
-    }
 }
 
 fn default_created_at() -> i64 {
