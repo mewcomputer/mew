@@ -670,29 +670,36 @@ impl Catalog {
 
 /// Fetches the catalog, using a local cache when fresh.
 pub async fn load() -> Result<Catalog, CatalogError> {
-    load_with_client(reqwest::Client::new()).await
+    load_filtered(|_| true, None).await
 }
 
-async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogError> {
+/// Fetches the catalog, retaining only providers matching `keep_provider`
+/// (and optional fallback `keep_model_id` entries for custom models without
+/// a matching configured provider).
+pub async fn load_filtered(
+    keep_provider: impl Fn(&str) -> bool,
+    keep_model_id: Option<&(dyn Fn(&str) -> bool + Sync)>,
+) -> Result<Catalog, CatalogError> {
     let cache_dir = cache_dir();
     tokio::fs::create_dir_all(&cache_dir).await?;
 
     let cache_path = cache_dir.join("catalog.json");
     let etag_path = cache_dir.join("catalog.etag");
 
-    // Try cached copy first.
+    // Try cached copy first without building an HTTP/TLS client.
     if let Ok(meta) = tokio::fs::metadata(&cache_path).await {
         if let Ok(modified) = meta.modified() {
             if modified.elapsed().unwrap_or(Duration::MAX) < CACHE_MAX_AGE {
                 if let Ok(data) = tokio::fs::read(&cache_path).await {
                     debug!("using fresh cached catalog");
-                    return parse(&data);
+                    return parse_filtered(&data, &keep_provider, keep_model_id);
                 }
             }
         }
     }
 
     // Fetch fresh copy.
+    let client = reqwest::Client::new();
     let mut req = client.get(CATALOG_URL);
 
     if let Ok(etag) = tokio::fs::read_to_string(&etag_path).await {
@@ -705,7 +712,7 @@ async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogErr
             warn!(?e, "network error fetching catalog");
             if let Ok(data) = tokio::fs::read(&cache_path).await {
                 debug!("falling back to stale cache after network error");
-                return parse(&data);
+                return parse_filtered(&data, &keep_provider, keep_model_id);
             }
             return Err(CatalogError::Network(e.to_string()));
         }
@@ -716,7 +723,7 @@ async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogErr
     if status == reqwest::StatusCode::NOT_MODIFIED {
         if let Ok(data) = tokio::fs::read(&cache_path).await {
             debug!("catalog not modified, using cached copy");
-            return parse(&data);
+            return parse_filtered(&data, &keep_provider, keep_model_id);
         }
     }
 
@@ -724,7 +731,7 @@ async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogErr
         warn!(%status, "non-success status fetching catalog");
         if let Ok(data) = tokio::fs::read(&cache_path).await {
             debug!("falling back to stale cache after non-success status");
-            return parse(&data);
+            return parse_filtered(&data, &keep_provider, keep_model_id);
         }
         return Err(CatalogError::FetchStatus(status.as_u16()));
     }
@@ -741,7 +748,7 @@ async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogErr
         Err(e) => {
             warn!(?e, "error reading catalog body");
             if let Ok(stale) = tokio::fs::read(&cache_path).await {
-                return parse(&stale);
+                return parse_filtered(&stale, &keep_provider, keep_model_id);
             }
             return Err(CatalogError::Network(e.to_string()));
         }
@@ -753,24 +760,18 @@ async fn load_with_client(client: reqwest::Client) -> Result<Catalog, CatalogErr
         let _ = tokio::fs::write(&etag_path, etag).await;
     }
 
-    parse(&data)
-}
-
-/// Parse a single model entry from the models.dev nested format.
-/// The models.dev API uses different field names than our `Model` struct:
-///   - `limit.context` → `context_window`
-///   - `limit.output` → `max_output`
-///   - `modalities.input` contains "image" → `vision = true`
-///   - `cost` → `pricing`
-///   - `provider` is the top-level key, not a field on the model
-#[derive(Deserialize)]
-struct ModelsDevProvider {
-    #[serde(default)]
-    models: HashMap<String, ModelsDevModel>,
+    parse_filtered(&data, &keep_provider, keep_model_id)
 }
 
 /// Typed models.dev entry so serde skips unused fields without allocating a
 /// `serde_json::Value` DOM tree for the multi-megabyte catalog.
+///
+/// Field mapping:
+/// - `limit.context` → `context_window`
+/// - `limit.output` → `max_output`
+/// - `modalities.input` containing `"image"` → `vision = true`
+/// - `cost` → `pricing`
+/// - `provider` is the enclosing top-level key
 #[derive(Deserialize)]
 struct ModelsDevModel {
     #[serde(default)]
@@ -864,7 +865,187 @@ impl ModelsDevModel {
     }
 }
 
+#[cfg(test)]
 fn parse(data: &[u8]) -> Result<Catalog, CatalogError> {
+    parse_filtered(data, &|_| true, None)
+}
+
+struct FilteredModelsDev<'a> {
+    keep_provider: &'a dyn Fn(&str) -> bool,
+    keep_model_id: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+struct FilteredModelsDevOutput {
+    saw_entries: bool,
+    models: HashMap<String, Model>,
+    fallback_models: Vec<Model>,
+    providers: HashMap<String, HashMap<String, Model>>,
+}
+
+struct FilteredProvider<'a> {
+    keep_model_id: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for FilteredProvider<'_> {
+    type Value = HashMap<String, ModelsDevModel>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ProviderVisitor<'a> {
+            keep_model_id: Option<&'a dyn Fn(&str) -> bool>,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ProviderVisitor<'_> {
+            type Value = HashMap<String, ModelsDevModel>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a models.dev provider object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut models = HashMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "models" {
+                        let filtered = map.next_value_seed(FilteredModelsMap {
+                            keep_model_id: self.keep_model_id,
+                        })?;
+                        models = filtered;
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(models)
+            }
+        }
+
+        deserializer.deserialize_map(ProviderVisitor {
+            keep_model_id: self.keep_model_id,
+        })
+    }
+}
+
+struct FilteredModelsMap<'a> {
+    keep_model_id: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for FilteredModelsMap<'_> {
+    type Value = HashMap<String, ModelsDevModel>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ModelsVisitor<'a> {
+            keep_model_id: Option<&'a dyn Fn(&str) -> bool>,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for ModelsVisitor<'_> {
+            type Value = HashMap<String, ModelsDevModel>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a models.dev models map")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut models = HashMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if self.keep_model_id.is_none_or(|keep| keep(&key)) {
+                        let model: ModelsDevModel = map.next_value()?;
+                        models.insert(key, model);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(models)
+            }
+        }
+
+        deserializer.deserialize_map(ModelsVisitor {
+            keep_model_id: self.keep_model_id,
+        })
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for FilteredModelsDev<'_> {
+    type Value = FilteredModelsDevOutput;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RootVisitor<'a> {
+            keep_provider: &'a dyn Fn(&str) -> bool,
+            keep_model_id: Option<&'a dyn Fn(&str) -> bool>,
+        }
+
+        impl<'de> serde::de::Visitor<'de> for RootVisitor<'_> {
+            type Value = FilteredModelsDevOutput;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a models.dev catalog object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = FilteredModelsDevOutput {
+                    saw_entries: false,
+                    models: HashMap::new(),
+                    fallback_models: Vec::new(),
+                    providers: HashMap::new(),
+                };
+                while let Some(provider_id) = map.next_key::<String>()? {
+                    out.saw_entries = true;
+                    if (self.keep_provider)(&provider_id) {
+                        let raw_models = map.next_value_seed(FilteredProvider {
+                            keep_model_id: None,
+                        })?;
+                        if raw_models.is_empty() {
+                            continue;
+                        }
+                        let mut provider_map = HashMap::with_capacity(raw_models.len());
+                        for (_model_key, raw_model) in raw_models {
+                            let model = raw_model.into_model(&provider_id);
+                            out.models.insert(model.id.clone(), model.clone());
+                            provider_map.insert(model.id.clone(), model);
+                        }
+                        out.providers.insert(provider_id, provider_map);
+                    } else if let Some(keep_model_id) = self.keep_model_id {
+                        let raw_models = map.next_value_seed(FilteredProvider {
+                            keep_model_id: Some(keep_model_id),
+                        })?;
+                        for (_model_key, raw_model) in raw_models {
+                            out.fallback_models.push(raw_model.into_model(&provider_id));
+                        }
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(RootVisitor {
+            keep_provider: self.keep_provider,
+            keep_model_id: self.keep_model_id,
+        })
+    }
+}
+
+fn parse_filtered(
+    data: &[u8],
+    keep_provider: &dyn Fn(&str) -> bool,
+    keep_model_id: Option<&(dyn Fn(&str) -> bool + Sync)>,
+) -> Result<Catalog, CatalogError> {
     // Array format: [...]
     if data.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'[') {
         let models_vec: Vec<Model> = serde_json::from_slice(data)?;
@@ -883,31 +1064,28 @@ fn parse(data: &[u8]) -> Result<Catalog, CatalogError> {
     }
 
     // models.dev nested format: { "provider_id": { "models": { "model_id": {...} } } }
-    if let Ok(raw_providers) = serde_json::from_slice::<HashMap<String, ModelsDevProvider>>(data) {
-        if raw_providers.is_empty() {
-            return Ok(Catalog::empty());
-        }
-        let mut models = HashMap::new();
-        let mut providers = HashMap::new();
-        for (provider_id, raw_provider) in raw_providers {
-            if raw_provider.models.is_empty() {
-                continue;
+    let mut deserializer = serde_json::Deserializer::from_slice(data);
+    let seed = FilteredModelsDev {
+        keep_provider,
+        keep_model_id: keep_model_id.map(|f| f as &dyn Fn(&str) -> bool),
+    };
+    if let Ok(mut out) = serde::de::DeserializeSeed::deserialize(seed, &mut deserializer) {
+        if deserializer.end().is_ok() {
+            if !out.saw_entries {
+                return Ok(Catalog::empty());
             }
-            let mut provider_map = HashMap::with_capacity(raw_provider.models.len());
-            for (_model_key, raw_model) in raw_provider.models {
-                let model = raw_model.into_model(&provider_id);
-                models.insert(model.id.clone(), model.clone());
-                provider_map.insert(model.id.clone(), model);
+            for model in out.fallback_models {
+                out.models.entry(model.id.clone()).or_insert(model);
             }
-            providers.insert(provider_id, provider_map);
-        }
-        if !models.is_empty() {
             debug!(
-                count = models.len(),
-                providers = providers.len(),
+                count = out.models.len(),
+                providers = out.providers.len(),
                 "parsed catalog (models.dev nested format)"
             );
-            return Ok(Catalog { models, providers });
+            return Ok(Catalog {
+                models: out.models,
+                providers: out.providers,
+            });
         }
     }
 
@@ -1875,6 +2053,30 @@ mod tests {
         }]);
         assert!(cat.providers["z-ai"].contains_key("glm-5.3"));
         assert_eq!(cat.providers["z-ai"]["glm-5.3"].shape, "anthropic");
+    }
+
+    #[test]
+    fn parse_filtered_skips_unconfigured_providers_and_keeps_custom_fallback() {
+        let json = br#"{
+            "configured": {
+                "models": {
+                    "keep-me": {"id": "keep-me", "limit": {"context": 200000}}
+                }
+            },
+            "unused": {
+                "models": {
+                    "drop-me": {"id": "drop-me", "limit": {"context": 32000}},
+                    "custom-base": {"id": "custom-base", "limit": {"context": 64000}}
+                }
+            }
+        }"#;
+        let keep_model = |id: &str| id == "custom-base";
+        let cat = parse_filtered(json, &|p| p == "configured", Some(&keep_model)).unwrap();
+        assert!(cat.providers.contains_key("configured"));
+        assert!(!cat.providers.contains_key("unused"));
+        assert!(cat.lookup("keep-me").is_some());
+        assert!(cat.lookup("drop-me").is_none());
+        assert_eq!(cat.lookup("custom-base").unwrap().context_window, 64_000);
     }
 
     #[test]

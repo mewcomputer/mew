@@ -6540,3 +6540,20 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - `VmRSS 81.7–83.7 MB`, `RssAnon 52.4–54.1 MB` (**-71 to -73 MB `RssAnon`**, -57%).
   - `jeprof --inuse_space` showed 13.4 MB live (remaining ~40 MB is mostly `reqwest`/TLS + jemalloc dirty pages at t=6s before the 10s decay window, plus `Catalog` cloning every `Model` into both `models` and `providers`).
 - Verified `cargo test --locked -p mew-catalog --lib` (54/54 passed) and `cargo clippy --locked -p mew-catalog --lib -- -D warnings`.
+
+### Provider-filtered catalog loading and lazy HTTP client (2026-12-20)
+- Added `mew_catalog::load_filtered` / `parse_filtered` in `crates/mew-catalog/src/lib.rs` using `DeserializeSeed` + `serde::de::IgnoredAny` so unconfigured `models.dev` providers are skipped without allocating, while optional `keep_model_id` fallbacks preserve base metadata for `cfg.models` entries.
+- Made `reqwest::Client::new()` lazy inside `load_filtered` so fresh cache hits do not initialize HTTP/TLS state.
+- Wired `load_catalog` in `crates/mew/src/setup/providers.rs` to filter by `cfg.providers` (via `catalog_provider_matches`) plus `cfg.models` IDs.
+- Added `parse_filtered_skips_unconfigured_providers_and_keeps_custom_fallback` in `crates/mew-catalog/src/lib.rs`.
+- Re-measured in Docker (`linux/aarch64`, `--features jemalloc-prof`, live 7.0 MB `models.dev/api.json`, 0 sessions):
+  - Cold HTTP fetch: `VmRSS 78.0 MB`, `RssAnon 46.5 MB`, `jeprof --inuse_space 1.7 MB` (down from 13.4 MB live).
+  - Cached restart: `VmRSS 46.9 MB`, `RssAnon 20.6 MB`, `jeprof --inuse_space 1.9 MB` (down from `VmRSS 156.8 MB` / `RssAnon 125.1 MB`).
+- Verified `cargo test --locked -p mew-catalog --lib` (55/55 passed), `cargo clippy --locked -p mew-catalog --lib -- -D warnings`, `cargo check --locked -p mew --bins`, and `cargo fmt -- --check crates/mew-catalog/src/lib.rs crates/mew/src/setup/providers.rs`.
+
+### Buffered blocking transcript scan for session attach (2026-12-20)
+- Moved `HistoryIndex::load` and `HistoryIndex::refresh` in `crates/mew-daemon/src/history.rs` onto a single `tokio::task::spawn_blocking` running `scan_sync` with a 256 KB `std::io::BufReader` and `serde_json::from_slice` (avoiding ~15,000 8 KB `tokio::fs::File` `spawn_blocking` round-trips and extra UTF-8 validation on complete lines for large transcripts).
+- Verified (sandboxed with `RUSTC_WRAPPER=""`):
+  - `cargo test --locked -p mew-daemon --lib history` (12 passed; 1 failed from loopback `connect` EPERM inside the sandbox)
+  - `cargo clippy --locked -p mew-daemon --lib -- -D warnings` (passed)
+  - `cargo fmt -- --check crates/mew-daemon/src/history.rs` (passed)

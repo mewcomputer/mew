@@ -276,7 +276,20 @@ fn build_custom_model(
 }
 
 pub(crate) async fn load_catalog(cfg: &Config) -> Option<Catalog> {
-    let mut cat = match mew_catalog::load().await {
+    let custom_ids: std::collections::HashSet<&str> =
+        cfg.models.iter().map(|cm| cm.id.as_str()).collect();
+    let keep_custom = |id: &str| custom_ids.contains(id);
+    let keep_provider = |catalog_provider: &str| {
+        cfg.providers
+            .keys()
+            .any(|configured| catalog_provider_matches(configured, catalog_provider))
+    };
+    let mut cat = match mew_catalog::load_filtered(
+        keep_provider,
+        (!custom_ids.is_empty()).then_some(&keep_custom as &(dyn Fn(&str) -> bool + Sync)),
+    )
+    .await
+    {
         Ok(c) => c,
         Err(e) => {
             warn!("catalog load failed: {}", e);

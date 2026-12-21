@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
-use std::io::{self, SeekFrom, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
@@ -13,8 +13,11 @@ use anyhow::{ensure, Context, Result};
 use mew_message::{Message, MessageId, TurnManifest};
 use serde::Deserialize;
 use tokio::fs::File;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio::sync::Mutex;
+
+/// Buffer size for synchronous transcript scans inside `spawn_blocking`.
+const HISTORY_SCAN_BUFFER_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy)]
 struct Record {
@@ -114,12 +117,14 @@ pub(crate) struct HistoryIndex {
 impl HistoryIndex {
     pub(crate) async fn load(file: &mut File) -> Result<(Self, Vec<Message>, HashSet<String>)> {
         let metadata = file.metadata().await?;
-        let mut index = Self::default();
-        let mut messages: Vec<Message> = Vec::new();
-        let mut retained_base = 0usize;
-        let mut accepted_requests = HashSet::new();
-        index
-            .scan(file, &metadata, |position, mut stored| {
+        let version = FileVersion::new(&metadata);
+        let std_file = file.try_clone().await?.into_std().await;
+        tokio::task::spawn_blocking(move || {
+            let mut index = Self::default();
+            let mut messages: Vec<Message> = Vec::new();
+            let mut retained_base = 0usize;
+            let mut accepted_requests = HashSet::new();
+            index.scan_sync(std_file, version, |position, mut stored| {
                 if let Some(request_id) = stored.prompt_request_id {
                     accepted_requests.insert(request_id);
                 }
@@ -169,9 +174,11 @@ impl HistoryIndex {
                         retained_base += keep_local;
                     }
                 }
-            })
-            .await?;
-        Ok((index, messages, accepted_requests))
+            })?;
+            Ok((index, messages, accepted_requests))
+        })
+        .await
+        .context("history scan task failed")?
     }
 
     pub(crate) async fn refresh(
@@ -190,22 +197,33 @@ impl HistoryIndex {
         {
             *index = Arc::new(Self::default());
         }
-        Arc::make_mut(index).scan(file, metadata, |_, _| {}).await
+        let std_file = file.try_clone().await?.into_std().await;
+        let mut owned = std::mem::take(Arc::make_mut(index));
+        let updated = tokio::task::spawn_blocking(move || {
+            owned.scan_sync(std_file, version, |_, _| {})?;
+            Ok::<_, anyhow::Error>(owned)
+        })
+        .await
+        .context("history refresh task failed")??;
+        *Arc::make_mut(index) = updated;
+        Ok(())
     }
 
-    async fn scan(
+    fn scan_sync(
         &mut self,
-        file: &mut File,
-        metadata: &Metadata,
+        mut file: std::fs::File,
+        version: FileVersion,
         mut on_record: impl FnMut(usize, mew_session::StoredMessage),
     ) -> Result<()> {
-        let version = FileVersion::new(metadata);
-        file.seek(SeekFrom::Start(self.offset)).await?;
-        let mut input = BufReader::new(file.take(version.len - self.offset));
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut input = std::io::BufReader::with_capacity(
+            HISTORY_SCAN_BUFFER_BYTES,
+            file.take(version.len - self.offset),
+        );
         let mut line = Vec::new();
         loop {
             line.clear();
-            let len = input.read_until(b'\n', &mut line).await?;
+            let len = input.read_until(b'\n', &mut line)?;
             if len == 0 {
                 ensure!(
                     self.offset == version.len,
@@ -214,13 +232,16 @@ impl HistoryIndex {
                 break;
             }
             let complete = line.last() == Some(&b'\n');
-            let text = match std::str::from_utf8(&line) {
-                Ok(text) => text,
-                Err(error) if !complete && error.error_len().is_none() => break,
-                Err(error) => return Err(error.into()),
-            };
-            if !text.trim().is_empty() {
-                let stored = match serde_json::from_str::<mew_session::StoredMessage>(text) {
+            if !complete {
+                if let Err(error) = std::str::from_utf8(&line) {
+                    if error.error_len().is_none() {
+                        break;
+                    }
+                    return Err(error.into());
+                }
+            }
+            if !line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                let stored = match serde_json::from_slice::<mew_session::StoredMessage>(&line) {
                     Ok(stored) => stored,
                     Err(error) if !complete && error.is_eof() => break,
                     Err(error) => return Err(error.into()),
