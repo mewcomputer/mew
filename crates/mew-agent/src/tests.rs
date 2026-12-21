@@ -9158,3 +9158,228 @@ read_msg()
     );
     assert_eq!(std::fs::read_to_string(&active_spill).unwrap(), large_spill);
 }
+
+#[tokio::test]
+async fn context_window_overflow_falls_back_to_smaller_tail() {
+    let provider = Arc::new(CapturingProvider::new(vec![FakeProvider::text_response(
+        "ok",
+    )]));
+    let mut agent = Agent::new(
+        provider.clone(),
+        Arc::new(NopDispatcher),
+        None,
+        vec![],
+        None,
+    );
+    agent.context_window = 600;
+    agent.keep_turns = 4;
+    agent.compaction_summarize_with_llm = false;
+    agent
+        .load_messages(vec![
+            context_message(Role::User, "old message ".repeat(100)),
+            context_message(Role::Assistant, "old reply ".repeat(100)),
+            context_message(Role::User, "recent question".into()),
+            context_message(Role::Assistant, "recent bulky reply ".repeat(260)),
+        ])
+        .await;
+
+    let mut events = agent.run("latest short prompt".into());
+    let mut got_error = None;
+    while let Some(ev) = events.recv().await {
+        if let AgentEvent::Error(msg) = ev {
+            got_error = Some(msg);
+        }
+    }
+
+    assert!(
+        got_error.is_none(),
+        "expected compaction fallback to fit request, got error: {got_error:?}"
+    );
+    let captured = provider.captured.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert!(captured[0].messages.iter().any(|m| {
+        m.parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(t) if t.text == "latest short prompt"))
+    }));
+    assert!(!captured[0].messages.iter().any(|m| {
+        m.parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(t) if t.text.contains("recent bulky reply")))
+    }));
+}
+
+#[tokio::test]
+async fn reactive_context_overflow_compacts_and_retries_once() {
+    struct OverflowOnceProvider {
+        calls: StdMutex<Vec<Request>>,
+        stream_error: bool,
+    }
+
+    #[async_trait]
+    impl Provider for OverflowOnceProvider {
+        fn name(&self) -> &str {
+            "overflow-once"
+        }
+
+        async fn stream(&self, req: Request) -> Result<EventStream, ProviderError> {
+            let mut calls = self.calls.lock().unwrap();
+            let attempt = calls.len();
+            calls.push(req);
+            if attempt == 0 {
+                if self.stream_error {
+                    return Ok(Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                        mew_message::MessageError {
+                            kind: mew_message::ErrorKind::ContextOverflow,
+                            message: "prompt is too long".into(),
+                        },
+                    )])));
+                }
+                return Err(ProviderError::Classified {
+                    kind: mew_message::ErrorKind::ContextOverflow,
+                    message: "prompt is too long".into(),
+                });
+            }
+            Ok(Box::pin(futures::stream::iter(
+                FakeProvider::text_response("recovered"),
+            )))
+        }
+    }
+
+    for stream_error in [false, true] {
+        let provider = Arc::new(OverflowOnceProvider {
+            calls: StdMutex::new(Vec::new()),
+            stream_error,
+        });
+        let mut agent = Agent::new(
+            provider.clone(),
+            Arc::new(NopDispatcher),
+            None,
+            vec![],
+            None,
+        );
+        agent.context_window = 0;
+        agent.keep_turns = 3;
+        agent.compaction_summarize_with_llm = false;
+        agent
+            .load_messages(vec![
+                context_message(Role::User, "old task".into()),
+                context_message(Role::Assistant, "old reply ".repeat(40)),
+                context_message(Role::User, "middle task".into()),
+                context_message(Role::Assistant, "middle reply ".repeat(40)),
+            ])
+            .await;
+
+        let mut events = agent.run("latest ask".into());
+        let mut text = String::new();
+        let mut errors = Vec::new();
+        let mut saw_compacting = false;
+        while let Some(ev) = events.recv().await {
+            match ev {
+                AgentEvent::Compacting { active: true, .. } => saw_compacting = true,
+                AgentEvent::Provider(ProviderEvent::PartDelta {
+                    field: "text",
+                    delta,
+                    ..
+                }) => text.push_str(&delta),
+                AgentEvent::Error(msg) => errors.push(msg),
+                _ => {}
+            }
+        }
+
+        assert!(
+            errors.is_empty(),
+            "stream_error={stream_error} unexpected errors: {errors:?}"
+        );
+        assert!(saw_compacting, "stream_error={stream_error}");
+        assert_eq!(text, "recovered", "stream_error={stream_error}");
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "stream_error={stream_error}");
+        assert!(!calls[1].messages.iter().any(|m| {
+            m.parts
+                .iter()
+                .any(|p| matches!(p, Part::Text(t) if t.text.contains("middle reply")))
+        }));
+    }
+}
+
+#[tokio::test]
+async fn reactive_context_overflow_without_compaction_room_reports_error() {
+    struct AlwaysOverflowProvider {
+        calls: StdMutex<usize>,
+    }
+
+    #[async_trait]
+    impl Provider for AlwaysOverflowProvider {
+        fn name(&self) -> &str {
+            "always-overflow"
+        }
+
+        async fn stream(&self, _req: Request) -> Result<EventStream, ProviderError> {
+            *self.calls.lock().unwrap() += 1;
+            Err(ProviderError::Classified {
+                kind: mew_message::ErrorKind::ContextOverflow,
+                message: "prompt is too long".into(),
+            })
+        }
+    }
+
+    let provider = Arc::new(AlwaysOverflowProvider {
+        calls: StdMutex::new(0),
+    });
+    let mut agent = Agent::new(
+        provider.clone(),
+        Arc::new(NopDispatcher),
+        None,
+        vec![],
+        None,
+    );
+    agent.context_window = 0;
+    agent.compaction_summarize_with_llm = false;
+
+    let mut events = agent.run("single huge message".into());
+    let mut errors = Vec::new();
+    while let Some(ev) = events.recv().await {
+        if let AgentEvent::Error(msg) = ev {
+            errors.push(msg);
+        }
+    }
+
+    assert_eq!(*provider.calls.lock().unwrap(), 1);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("prompt is too long"), "{errors:?}");
+}
+
+#[tokio::test]
+async fn manual_compact_falls_back_to_smaller_tail_when_over_budget() {
+    let provider = Arc::new(FakeProvider::new(vec![]));
+    let mut agent = Agent::new(provider, Arc::new(NopDispatcher), None, vec![], None);
+    agent.context_window = 400;
+    agent.keep_turns = 4;
+    agent.compaction_summarize_with_llm = false;
+    agent
+        .load_messages(vec![
+            context_message(Role::User, "old".into()),
+            context_message(Role::Assistant, "bulky old ".repeat(200)),
+            context_message(Role::User, "recent".into()),
+        ])
+        .await;
+
+    let (removed, _) = agent
+        .compact_context_with_instructions(None)
+        .await
+        .expect("manual compact should fall back to keep_count=1 when over budget");
+    assert_eq!(removed, 2);
+}
+
+#[test]
+fn default_compaction_threshold_leaves_headroom() {
+    let agent = Agent::new(
+        Arc::new(FakeProvider::new(vec![])),
+        Arc::new(NopDispatcher),
+        None,
+        vec![],
+        None,
+    );
+    assert!(agent.compaction_threshold <= 0.85);
+}

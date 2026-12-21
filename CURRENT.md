@@ -250,3 +250,28 @@ Not run in sandbox (requires network / non-sandboxed execution):
 - Verified:
   - `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.4' -only-testing:mewTests/ConversationActivityTests test` (failed before fix on all 4 assertions)
   - `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.4' -only-testing:mewTests test` (169/169 passed)
+
+### Compaction fallback, reactive overflow retry, and iOS slash commands (2026-12-21)
+- Classified HTTP `413` and context-overflow `400` bodies as `ErrorKind::ContextOverflow` in `crates/mew-provider/src/lib.rs` (`classify_error` / `is_context_overflow_body`).
+- Lowered default `Agent::compaction_threshold` from `0.95` to `0.85` in `crates/mew-agent/src/agent.rs` so long turns compact earlier with more headroom.
+- In `crates/mew-agent/src/turn.rs`:
+  - Allowed `fallback_start` (`keep_count = 1`) for `context_window` overflow (not just `replay_over`) in `fit_request_context_with_options`, `finish_fit_compaction`, and `compact_context_with_instructions`.
+  - Extracted `request_tool_defs` so manual `/compact` includes active tool definitions and `default_max_output_tokens` when sizing the request.
+  - Added single reactive compaction + retry in `turn_loop` when a provider returns `ErrorKind::ContextOverflow` (from `stream()` error or `ProviderEvent::Error` before any streamed assistant content), forcing `fallback_start` and returning the provider error if compaction removes 0 messages.
+- Updated `hooks_tests::request_budget_counts_a_hook_revision_of_a_previously_seen_message` to assert compaction runs and drops the oversized hook-revised message instead of relying on `keep_turns = 4` to skip compaction. Added unit tests in `mew-provider` and `mew-agent` for overflow classification, `context_window` tail fallback, manual `/compact` fallback, reactive overflow retry (both error paths and no-room fallback), and default compaction threshold.
+- On iOS (`mew-ios/mew/AppStore.swift`, `mew-ios/mew/ChatView.swift`):
+  - Added `AppStore.canSendSlashCommand` (reused by `canEnqueuePrompt`) and switched `sendSlashCommand` to use it so slash commands work while a turn is running.
+  - Moved the `/` check in `ChatView.send()` before the `isStreaming || hasPendingSubmission` enqueue branch so `/compact` and other commands are not queued as plain prompts when busy.
+  - Added a `/` command popover in `ChatBar` (sharing `suggestionPopover` with `@` mentions) listing the daemon-handled commands: `/compact`, `/clear`, `/goal`, and `/wiki`.
+- Verified:
+  - `cargo --config 'build.rustc-wrapper=""' test --locked -p mew-provider` (12/12 passed)
+  - Targeted `mew-agent` tests passed (`context_window_overflow_falls_back_to_smaller_tail`, `reactive_context_overflow_*`, `manual_compact_falls_back_to_smaller_tail_when_over_budget`, `default_compaction_threshold_leaves_headroom`, `request_budget_counts_a_hook_revision_of_a_previously_seen_message`); full sandboxed `mew-agent` suite ran 351 passed / 20 failed (17 sandbox/AGY/python-worker failures in the sandbox plus the 3 tests updated and re-verified above).
+  - `RUSTC_WRAPPER="" cargo clippy --locked -p mew-provider -p mew-agent -- -D warnings` (passed)
+  - `cargo fmt -- crates/mew-agent/src/turn.rs` (other modified Rust files already passed `cargo fmt -- --check`)
+  - `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.4' -only-testing:mewTests test` (169/169 passed)
+
+### Fix iOS artifact crash by restoring `@MainActor` on `AppStore` (2026-12-21)
+- Pulled 4 crash logs from the connected iPhone (`Retired/mew-2026-12-21-{030617,030622,121700,121702}.ips`). All 4 crashed inside `AppStore.readArtifactFile` (`withCheckedThrowingContinuationNonisolatedNonsending` → `Dictionary._Variant.setValue(_:forKey:)`) from concurrent unsynchronized mutation of `pendingArtifactRequests`.
+- Root cause: `@MainActor` in `mew-ios/mew/AppStore.swift` was accidentally attached to `enum FilePreviewState` instead of `final class AppStore: ObservableObject` after `FilePreviewState` and `StagedAttachment` were inserted between the attribute and `AppStore` in `70756e9`. As a result, `readArtifactFile`, `readMediaFile`, and `initializeCore` ran off the main actor.
+- Moved `@MainActor` back onto `final class AppStore: ObservableObject` (also fixing the same race on `pendingFileByteRequests` and off-main-thread `@Published` updates in `initializeCore`).
+- Verified `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.4' -only-testing:mewTests test` (169/169 passed).

@@ -239,11 +239,38 @@ impl RetryPolicy {
     }
 }
 
+fn is_context_overflow_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    [
+        "context length",
+        "context_length",
+        "context window",
+        "maximum context",
+        "prompt is too long",
+        "prompt too long",
+        "too many tokens",
+        "input is too long",
+        "exceeds the maximum number of tokens",
+        "request too large",
+        "token limit",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 pub fn classify_error(status_code: u16, body: &str) -> (ErrorKind, String) {
     match status_code {
         401 | 403 => (
             ErrorKind::ProviderAuth,
             format!("authentication failed: {body}"),
+        ),
+        413 => (
+            ErrorKind::ContextOverflow,
+            format!("context overflow ({status_code}): {body}"),
+        ),
+        400 if is_context_overflow_body(body) => (
+            ErrorKind::ContextOverflow,
+            format!("context overflow ({status_code}): {body}"),
         ),
         429 => (
             ErrorKind::ProviderRateLimit,
@@ -443,6 +470,21 @@ mod tests {
             (
                 ErrorKind::ProviderApi,
                 "client error (400): bad request".to_string()
+            )
+        );
+        assert_eq!(
+            classify_error(400, "prompt is too long: 210000 tokens > 200000 maximum"),
+            (
+                ErrorKind::ContextOverflow,
+                "context overflow (400): prompt is too long: 210000 tokens > 200000 maximum"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            classify_error(413, "payload too large"),
+            (
+                ErrorKind::ContextOverflow,
+                "context overflow (413): payload too large".to_string()
             )
         );
     }

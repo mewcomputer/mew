@@ -8,7 +8,7 @@ use mew_message::{
     CompactionPart, ErrorKind, Finish, Message, MessageError, Part, PartBase, Role, TextPart, Time,
     ToolResultPart, ToolState, ToolStateError, ToolTime,
 };
-use mew_provider::{ProviderEvent, Request, ToolDef};
+use mew_provider::{ProviderError, ProviderEvent, Request, ToolDef};
 use mew_subagents::ChildGuidanceError;
 use mew_tools::tools::flag_important::{FlagMode, FlaggedFile};
 
@@ -248,6 +248,9 @@ impl Agent {
         let mut turn_count: u32 = 0;
         let mut continuing_for_guidance = false;
         let mut continuing_for_user_guidance = false;
+        let mut overflow_error_message: Option<String> = None;
+        let mut force_overflow_compact = false;
+        let mut overflow_compacted = false;
         loop {
             if self.cancel_token.is_cancelled() {
                 let _ = ev_tx.send(AgentEvent::Error("aborted".into())).await;
@@ -270,36 +273,18 @@ impl Agent {
                 }
             }
             turn_count += 1;
-            let mut tool_defs: Vec<ToolDef> = self
-                .tools
-                .values()
-                .filter(|t| self.tool_available(t.name()))
-                .map(|t| ToolDef {
-                    name: t.name().to_string(),
-                    description: t.description().to_string(),
-                    schema: t.schema().clone(),
-                })
-                .collect();
-            sort_tool_defs(&mut tool_defs);
-            let direct_tool_defs = tool_defs.clone();
-            if self.uses_code_mode() {
-                tool_defs = if self.python_available() {
-                    vec![self.python_tool_definition()]
-                } else {
-                    // Without python, code mode has no tool to offer. Keeping
-                    // the direct definitions leaves the contract's terminal
-                    // tool reachable instead of stranding the model with none.
-                    tool_defs
-                };
-            }
+            let (tool_defs, direct_tool_defs) = self.request_tool_defs();
 
-            // Check if compaction is needed (forced or auto).
-            let force = {
+            // Check if compaction is needed (forced, overflow retry, or auto).
+            let force_flag = {
                 let mut flag = self.force_compact.lock().await;
                 let was = *flag;
                 *flag = false;
                 was
             };
+            let overflow_retry = std::mem::take(&mut force_overflow_compact);
+            let pending_overflow_error = overflow_error_message.take();
+            let force = force_flag || overflow_retry;
             // A configured retention window may make a deferred refresh safe
             // without compaction. Unknown retention remains conservative.
             self.apply_deferred_system_rebuild_if_safe();
@@ -392,10 +377,26 @@ impl Agent {
             }
 
             let mut manifest = match self
-                .fit_request_context_with_events(&mut req, force, None, Some(&ev_tx))
+                .fit_request_context_with_options(
+                    &mut req,
+                    force,
+                    overflow_retry,
+                    None,
+                    Some(&ev_tx),
+                )
                 .await
             {
-                Ok((manifest, _, _)) => manifest,
+                Ok((manifest, removed, _)) => {
+                    if overflow_retry && removed == 0 {
+                        let message = pending_overflow_error.unwrap_or_else(|| {
+                            "provider reported context overflow and nothing could be compacted"
+                                .into()
+                        });
+                        let _ = ev_tx.send(AgentEvent::Error(message)).await;
+                        return Ok(());
+                    }
+                    manifest
+                }
                 Err(message) => {
                     if continuing_for_guidance {
                         if let Some((admission, _)) =
@@ -456,8 +457,17 @@ impl Agent {
                     Ok(stream) => return Ok(stream),
                     Err(error) => error,
                 };
+                if matches!(
+                    primary_error,
+                    ProviderError::Classified {
+                        kind: ErrorKind::ContextOverflow,
+                        ..
+                    }
+                ) {
+                    return Err((true, format!("provider stream: {primary_error}")));
+                }
                 let Some((models, builder, request)) = fallback else {
-                    return Err(format!("provider stream: {primary_error}"));
+                    return Err((false, format!("provider stream: {primary_error}")));
                 };
 
                 let mut last_error = primary_error.to_string();
@@ -510,7 +520,10 @@ impl Agent {
                         Err(error) => last_error = error,
                     }
                 }
-                Err(format!("all fallback models exhausted: {last_error}"))
+                Err((
+                    false,
+                    format!("all fallback models exhausted: {last_error}"),
+                ))
             };
             let mut stream = tokio::select! {
                 biased;
@@ -520,7 +533,15 @@ impl Agent {
                 }
                 result = opening => match result {
                     Ok(stream) => stream,
-                    Err(error) => {
+                    Err((true, error)) if !overflow_compacted => {
+                        tracing::warn!("provider reported context overflow; compacting and retrying");
+                        overflow_compacted = true;
+                        force_overflow_compact = true;
+                        overflow_error_message = Some(error);
+                        turn_count = turn_count.saturating_sub(1);
+                        continue;
+                    }
+                    Err((_, error)) => {
                         let _ = ev_tx.send(AgentEvent::Error(error)).await;
                         return Ok(());
                     }
@@ -529,6 +550,7 @@ impl Agent {
 
             let mut assistant_msg: Option<Message> = None;
 
+            let mut retry_overflow: Option<String> = None;
             let finish = loop {
                 tokio::select! {
                     biased;
@@ -562,6 +584,15 @@ impl Agent {
                                 return Ok(());
                             }
                             Some(mut ev) => {
+                                if let ProviderEvent::Error(error) = &ev {
+                                    if error.kind == ErrorKind::ContextOverflow
+                                        && assistant_msg.is_none()
+                                        && !overflow_compacted
+                                    {
+                                        retry_overflow = Some(error.message.clone());
+                                        break Finish::Error;
+                                    }
+                                }
                                 if let ProviderEvent::MessageEnd { usage, cost, .. } = &mut ev {
                                     if !cost.is_finite() || *cost <= 0.0 {
                                         *cost = (f64::from(usage.input) * self.input_price
@@ -607,6 +638,18 @@ impl Agent {
                     }
                 }
             };
+
+            if let Some(error) = retry_overflow {
+                tracing::warn!(
+                    "provider stream reported context overflow; compacting and retrying"
+                );
+                overflow_compacted = true;
+                force_overflow_compact = true;
+                overflow_error_message = Some(error);
+                turn_count = turn_count.saturating_sub(1);
+                continue;
+            }
+            overflow_compacted = false;
 
             if finish == Finish::Error {
                 let _ = ev_tx
@@ -1120,20 +1163,43 @@ impl Agent {
         }
     }
 
+    fn request_tool_defs(&self) -> (Vec<ToolDef>, Vec<ToolDef>) {
+        let mut tool_defs: Vec<ToolDef> = self
+            .tools
+            .values()
+            .filter(|t| self.tool_available(t.name()))
+            .map(|t| ToolDef {
+                name: t.name().to_string(),
+                description: t.description().to_string(),
+                schema: t.schema().clone(),
+            })
+            .collect();
+        sort_tool_defs(&mut tool_defs);
+        let direct_tool_defs = tool_defs.clone();
+        if self.uses_code_mode() && self.python_available() {
+            // Without python, code mode has no tool to offer. Keeping the direct
+            // definitions leaves the contract's terminal tool reachable instead
+            // of stranding the model with none.
+            tool_defs = vec![self.python_tool_definition()];
+        }
+        (tool_defs, direct_tool_defs)
+    }
+
     async fn fit_request_context_with_instructions(
         &mut self,
         request: &mut Request,
         force: bool,
         focus: Option<&str>,
     ) -> Result<(mew_message::TurnManifest, usize, Option<String>), String> {
-        self.fit_request_context_with_events(request, force, focus, None)
+        self.fit_request_context_with_options(request, force, false, focus, None)
             .await
     }
 
-    async fn fit_request_context_with_events(
+    async fn fit_request_context_with_options(
         &mut self,
         request: &mut Request,
         force: bool,
+        aggressive_tail: bool,
         focus: Option<&str>,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) -> Result<(mew_message::TurnManifest, usize, Option<String>), String> {
@@ -1216,17 +1282,19 @@ impl Agent {
                 fallback_start = fallback_start.min(index);
             }
         }
-        // Retain the configured tail when possible. If the replay is already
-        // above its hard limit, retry with the smallest valid tail only when
-        // ordinary compaction cannot make enough room.
-        if start == 0 && replay_over {
-            start = fallback_start;
+        // Retain the configured tail when possible. If the request is already
+        // above its replay limit or context window, or this is an overflow
+        // retry, fall back to the smallest valid tail when ordinary compaction
+        // cannot make enough room.
+        let shrink_tail = replay_over || over_budget(estimated) || aggressive_tail;
+        if (aggressive_tail || start == 0) && shrink_tail {
+            start = fallback_start.max(start);
         }
         let dropped = before[..start]
             .iter()
             .filter(|message| !is_compaction_message(message))
             .count();
-        if start == 0 || (dropped == 0 && !force) {
+        if start == 0 || (dropped == 0 && (!force || aggressive_tail)) {
             return if replay_over {
                 Err("The request exceeds its provider's replay limit. Shorten the latest message or attachments.".into())
             } else if over_budget(estimated) {
@@ -1311,10 +1379,10 @@ impl Agent {
                     return Err(format!("Could not measure provider replay: {error}"));
                 }
             };
-            if replay_over
-                && compacted_replay.is_some_and(|(size, limit)| size > limit)
-                && fallback_start > start
-            {
+            let needs_smaller_tail = (replay_over
+                && compacted_replay.is_some_and(|(size, limit)| size > limit))
+                || (over_budget(estimated) && over_budget(compacted_estimate));
+            if needs_smaller_tail && fallback_start > start {
                 request.messages = previous;
                 start = fallback_start;
                 continue;
@@ -1696,13 +1764,32 @@ impl Agent {
         &mut self,
         instructions: Option<&str>,
     ) -> Result<(usize, Option<String>), String> {
+        let (tools, _) = self.request_tool_defs();
+        let default_max_tokens: Option<i32> = if self.default_max_output_tokens > 0 {
+            Some(self.default_max_output_tokens.clamp(1, i32::MAX as i64) as i32)
+        } else {
+            None
+        };
         let mut request = Request {
             session_id: Some(self.session_id),
             messages: self.prepare_messages().await,
+            tools,
             system: self.request_system().await,
+            params: default_max_tokens.map(|max_tokens| mew_provider::ChatParams {
+                temperature: None,
+                top_p: None,
+                max_tokens: Some(max_tokens),
+                tool_choice: None,
+            }),
             ..Request::default()
         };
-        let start = compaction_start(&request.messages, self.keep_turns);
+        let manifest = self.request_manifest(&request);
+        let over_budget = self.context_window > 0
+            && estimated_request_tokens(&request, &manifest) > self.context_window;
+        let mut start = compaction_start(&request.messages, self.keep_turns);
+        if over_budget && request.messages[..start].iter().all(is_compaction_message) {
+            start = compaction_start(&request.messages, 1);
+        }
         if request.messages[..start].iter().all(is_compaction_message) {
             return Ok((0, None));
         }

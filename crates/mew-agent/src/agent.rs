@@ -453,7 +453,7 @@ impl Agent {
             cache_write_price: 0.0,
             reasoning_price: 0.0,
             context_window: 0,
-            compaction_threshold: 0.95,
+            compaction_threshold: 0.85,
             keep_turns: 4,
             compaction_summarize_with_llm: true,
             max_turns: None,

@@ -506,17 +506,27 @@ async fn request_budget_counts_a_hook_revision_of_a_previously_seen_message() {
     *dispatcher.message_replacement.lock().unwrap() = Some((message_id, "expanded ".repeat(300)));
 
     let mut second = agent.run("follow up".into());
-    let mut overflow = None;
+    let mut saw_compacting = false;
     while let Some(event) = second.recv().await {
         match event {
-            AgentEvent::Error(message) => overflow = Some(message),
-            AgentEvent::Provider(event) => {
-                panic!("oversized request reached the provider: {event:?}")
-            }
+            AgentEvent::Compacting { active: true, .. } => saw_compacting = true,
+            AgentEvent::Error(message) => panic!("unexpected error after compaction: {message}"),
             _ => {}
         }
     }
-    assert!(overflow.is_some_and(|message| message.contains("context window")));
+    assert!(
+        saw_compacting,
+        "hook-revised oversized message must trigger compaction instead of hitting a stale cache"
+    );
+    assert!(
+        agent
+            .messages
+            .lock()
+            .await
+            .iter()
+            .all(|message| message.id != message_id),
+        "oversized hook-revised message should have been compacted away"
+    );
 }
 
 /// Multi-script provider for multi-turn tests.

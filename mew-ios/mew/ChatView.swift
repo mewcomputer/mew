@@ -765,21 +765,24 @@ struct ChatView: View {
     private func send() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+        if trimmed.hasPrefix("/") && pendingAttachments.isEmpty {
+            // Slash commands go to the daemon's slash handler even while a turn
+            // is running (the daemon serializes them behind turn_lock).
+            guard store.sendSlashCommand(trimmed) else { return }
+            inputText = ""
+            attachmentError = nil
+            return
+        }
         if store.isStreaming || store.hasPendingSubmission {
             guard !trimmed.isEmpty, store.enqueueMessage(trimmed, steer: false) else { return }
             inputText = ""
             return
         }
         guard store.canSendPrompt else { return }
-        if trimmed.hasPrefix("/") && pendingAttachments.isEmpty {
-            // Slash commands go to the daemon's slash handler, not the LLM.
-            guard store.sendSlashCommand(trimmed) else { return }
-        } else {
-            let wireAttachments = pendingAttachments.map {
-                PromptAttachment(path: $0.path, mime: $0.mime)
-            }
-            guard store.sendPrompt(trimmed, attachments: wireAttachments) else { return }
+        let wireAttachments = pendingAttachments.map {
+            PromptAttachment(path: $0.path, mime: $0.mime)
         }
+        guard store.sendPrompt(trimmed, attachments: wireAttachments) else { return }
         inputText = ""
         pendingAttachments = []
         attachmentError = nil
@@ -1292,10 +1295,79 @@ struct ChatBar: View {
         text.replaceSubrange(atIndex..., with: "@\(suggestion.insertText)\(suffix)")
     }
 
+    private struct SlashCommandOption: Identifiable {
+        let command: String
+        let description: String
+        let icon: String
+        let appendSpace: Bool
+        var id: String { command }
+    }
+
+    private static let daemonSlashCommands: [SlashCommandOption] = [
+        SlashCommandOption(
+            command: "/compact",
+            description: "Compact older context",
+            icon: "arrow.down.right.and.arrow.up.left",
+            appendSpace: false
+        ),
+        SlashCommandOption(
+            command: "/clear",
+            description: "Clear chat context",
+            icon: "trash",
+            appendSpace: false
+        ),
+        SlashCommandOption(
+            command: "/goal",
+            description: "View or set session goal",
+            icon: "target",
+            appendSpace: true
+        ),
+        SlashCommandOption(
+            command: "/wiki",
+            description: "Generate .mew/wiki.md",
+            icon: "book",
+            appendSpace: false
+        ),
+    ]
+
+    private var activeSlashQuery: String? {
+        guard text.hasPrefix("/"),
+              !text.contains(where: \.isWhitespace) else {
+            return nil
+        }
+        return text
+    }
+
+    private var slashSuggestions: [MentionSuggestion] {
+        guard let query = activeSlashQuery else { return [] }
+        return Self.daemonSlashCommands
+            .filter {
+                query.count == 1
+                    || $0.command.localizedCaseInsensitiveContains(query)
+                    || $0.description.localizedCaseInsensitiveContains(String(query.dropFirst()))
+            }
+            .map {
+                MentionSuggestion(
+                    id: "slash:\($0.command)",
+                    insertText: $0.command,
+                    label: $0.command,
+                    detail: $0.description,
+                    icon: $0.icon,
+                    appendSpace: $0.appendSpace
+                )
+            }
+    }
+
+    private func applySlash(_ suggestion: MentionSuggestion) {
+        text = suggestion.appendSpace ? "\(suggestion.insertText) " : suggestion.insertText
+    }
+
     var body: some View {
         VStack(spacing: 6) {
-            if !mentionSuggestions.isEmpty {
-                mentionPopover
+            if !slashSuggestions.isEmpty {
+                suggestionPopover(slashSuggestions, onSelect: applySlash)
+            } else if !mentionSuggestions.isEmpty {
+                suggestionPopover(mentionSuggestions, onSelect: applyMention)
             }
 
             if let attachmentError, !attachmentError.isEmpty {
@@ -1421,15 +1493,18 @@ struct ChatBar: View {
     }
 
     @ViewBuilder
-    private var mentionPopover: some View {
+    private func suggestionPopover(
+        _ suggestions: [MentionSuggestion],
+        onSelect: @escaping (MentionSuggestion) -> Void
+    ) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(spacing: 0) {
-            ForEach(Array(mentionSuggestions.enumerated()), id: \.element.id) { idx, item in
+            ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
                 if idx > 0 {
                     Divider().opacity(0.35).padding(.horizontal, 12)
                 }
                 Button {
-                    applyMention(item)
+                    onSelect(item)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: item.icon)

@@ -84,9 +84,6 @@ struct JobOutputDetail {
 
 // MARK: - App Store
 
-/// The single source of truth for the app, mirroring the web UI's session store.
-/// All CoreEvents are funneled through here; views subscribe via @Published.
-@MainActor
 enum FilePreviewState: Equatable {
     case loading
     case loaded(content: String, truncated: Bool, language: String?)
@@ -101,6 +98,9 @@ struct StagedAttachment: Identifiable, Equatable {
     let byteCount: Int
 }
 
+/// The single source of truth for the app, mirroring the web UI's session store.
+/// All CoreEvents are funneled through here; views subscribe via @Published.
+@MainActor
 final class AppStore: ObservableObject {
     @Published var daemons: [DaemonEntry] = []
     @Published var daemonStatuses: [String: DaemonStatus] = [:]
@@ -695,19 +695,21 @@ final class AppStore: ObservableObject {
     }
 
     var canSendPrompt: Bool {
-        guard sessionLoadError == nil, !isLoadingSession, !isStreaming, let daemonId = selectedDaemonId,
-              let sessionId = selectedSessionId,
-              case .connected? = daemonStatuses[daemonId.nodeId],
-              let snapshot = core?.snapshot(id: daemonId) else { return false }
-        return snapshot.attachedSession == sessionId && pendingSubmissions[daemonId.nodeId]?.contains(sessionId) != true
+        guard canSendSlashCommand, !isStreaming, let daemonId = selectedDaemonId,
+              let sessionId = selectedSessionId else { return false }
+        return pendingSubmissions[daemonId.nodeId]?.contains(sessionId) != true
     }
 
-    var canEnqueuePrompt: Bool {
+    var canSendSlashCommand: Bool {
         guard sessionLoadError == nil, !isLoadingSession, let daemonId = selectedDaemonId,
               let sessionId = selectedSessionId,
               case .connected? = daemonStatuses[daemonId.nodeId],
               let snapshot = core?.snapshot(id: daemonId) else { return false }
         return snapshot.attachedSession == sessionId
+    }
+
+    var canEnqueuePrompt: Bool {
+        canSendSlashCommand
     }
 
     var hasPendingSubmission: Bool {
@@ -829,7 +831,7 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func sendSlashCommand(_ command: String) -> Bool {
-        guard canSendPrompt, let daemonId = selectedDaemonId, let core else { return false }
+        guard canSendSlashCommand, let daemonId = selectedDaemonId, let core else { return false }
         return core.slashCommand(id: daemonId, command: command)
     }
 
