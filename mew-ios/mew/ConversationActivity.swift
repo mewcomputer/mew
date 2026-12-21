@@ -38,7 +38,7 @@ struct ConversationItem: Identifiable, Equatable {
         var run: [RunPart] = []
         var runCancelled = false
 
-        func deduplicatedIds(_ slice: ArraySlice<RunPart>) -> [String] {
+        func deduplicatedIds(_ slice: [RunPart]) -> [String] {
             var ids: [String] = []
             for entry in slice where ids.last != entry.messageId {
                 ids.append(entry.messageId)
@@ -52,45 +52,49 @@ struct ConversationItem: Identifiable, Equatable {
                 return
             }
             if let lastWorkIndex = run.lastIndex(where: { $0.part.kind == .toolCall || $0.part.kind == .reasoning }) {
-                let workSlice = run[...lastWorkIndex]
-                let trailingSlice = run[(lastWorkIndex + 1)...]
-                let hasTrailing = !trailingSlice.isEmpty
+                let rawWorkSlice = run[...lastWorkIndex]
+                // Lift artifacts out of the folded work slice so later reasoning or
+                // tool rounds never hide them inside WorkGroupRow (matches web turns.ts).
+                let liftedArtifacts = rawWorkSlice.filter { $0.part.kind == .artifact }
+                let workParts = rawWorkSlice.filter { $0.part.kind != .artifact }
+                let trailingParts = liftedArtifacts + run[(lastWorkIndex + 1)...]
+                let hasTrailing = !trailingParts.isEmpty
                 items.append(ConversationItem(
                     message: ChatMessage(
-                        id: "part:\(workSlice.first!.part.id)",
+                        id: "part:\(workParts.first!.part.id)",
                         role: "assistant",
-                        parts: workSlice.map(\.part),
-                        assistantMeta: workSlice.last?.meta,
-                        steered: workSlice.first?.steered ?? false,
+                        parts: workParts.map(\.part),
+                        assistantMeta: workParts.last?.meta,
+                        steered: workParts.first?.steered ?? false,
                         cancelled: hasTrailing ? false : runCancelled
                     ),
-                    sourceMessageIds: deduplicatedIds(workSlice)
+                    sourceMessageIds: deduplicatedIds(workParts)
                 ))
                 if hasTrailing {
                     items.append(ConversationItem(
                         message: ChatMessage(
-                            id: "part:\(trailingSlice.first!.part.id)",
+                            id: "part:\(trailingParts.first!.part.id)",
                             role: "assistant",
-                            parts: trailingSlice.map(\.part),
-                            assistantMeta: trailingSlice.last?.meta,
-                            steered: trailingSlice.first?.steered ?? false,
+                            parts: trailingParts.map(\.part),
+                            assistantMeta: trailingParts.last?.meta,
+                            steered: trailingParts.first?.steered ?? false,
                             cancelled: runCancelled
                         ),
-                        sourceMessageIds: deduplicatedIds(trailingSlice)
+                        sourceMessageIds: deduplicatedIds(trailingParts)
                     ))
                 }
             } else {
-                let allSlice = run[...]
+                let allParts = run
                 items.append(ConversationItem(
                     message: ChatMessage(
-                        id: "part:\(allSlice.first!.part.id)",
+                        id: "part:\(allParts.first!.part.id)",
                         role: "assistant",
-                        parts: allSlice.map(\.part),
-                        assistantMeta: allSlice.last?.meta,
-                        steered: allSlice.first?.steered ?? false,
+                        parts: allParts.map(\.part),
+                        assistantMeta: allParts.last?.meta,
+                        steered: allParts.first?.steered ?? false,
                         cancelled: runCancelled
                     ),
-                    sourceMessageIds: deduplicatedIds(allSlice)
+                    sourceMessageIds: deduplicatedIds(allParts)
                 ))
             }
             run.removeAll(keepingCapacity: true)

@@ -243,3 +243,10 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - `cargo test --locked -p mew-daemon --lib workspace_watch` (1/1 passed)
   - `cargo clippy --locked -p mew-catalog -p mew-agent -p mew-daemon --lib -- -D warnings` (passed)
   - `cargo fmt` clean on all modified files.
+
+### Fix hidden artifacts in iOS folded work rows (2026-12-20)
+- Updated `ConversationItem.grouped` in `mew-ios/mew/ConversationActivity.swift` to lift `.artifact` parts out of the folded `workSlice` to the front of the trailing response row (matching `mew-web-ui/src/lib/turns.ts`). Previously, any later `.reasoning` or `.toolCall` part in the same turn pulled the artifact into `workSlice`, where `WorkGroupRow` silently ignored `.artifact` parts even when expanded.
+- Added `testArtifactsBeforeLaterReasoningOrToolsLiftIntoResponseRow` in `mew-ios/mewTests/ConversationActivityTests.swift`.
+- Verified:
+  - `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.4' -only-testing:mewTests/ConversationActivityTests test` (failed before fix on all 4 assertions)
+  - `xcodebuild -project mew-ios/mew.xcodeproj -scheme mew -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.4' -only-testing:mewTests test` (169/169 passed)

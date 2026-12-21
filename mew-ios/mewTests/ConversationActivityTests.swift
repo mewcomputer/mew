@@ -17,6 +17,15 @@ final class ConversationActivityTests: XCTestCase {
             fileName: nil, fileMime: nil, fileUrl: nil, artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil, nestedCalls: [])
     }
 
+    private func artifact(_ id: String, title: String = "Demo", mode: String = "panel") -> MessagePart {
+        MessagePart(id: id, kind: .artifact, text: title, toolName: nil, toolState: nil,
+            toolInput: nil, toolOutput: nil, toolError: nil, toolCallId: nil,
+            toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil, compactionRemoved: nil,
+            fileName: nil, fileMime: nil, fileUrl: nil,
+            artifactId: "art_\(id)", artifactUrl: "/artifacts/s1/art_\(id)/index.html",
+            artifactMode: mode, artifactHeight: nil, nestedCalls: [])
+    }
+
     private func message(_ id: String, _ parts: [MessagePart], role: String = "assistant", steered: Bool = false, cancelled: Bool = false) -> ChatMessage {
         ChatMessage(id: id, role: role, parts: parts, assistantMeta: nil, steered: steered, cancelled: cancelled)
     }
@@ -168,6 +177,33 @@ final class ConversationActivityTests: XCTestCase {
         XCTAssertTrue(items[0].message.steered)
         XCTAssertEqual(items[1].message.parts[0].kind, .compaction)
         XCTAssertTrue(items[2].message.cancelled)
+    }
+
+    func testArtifactsBeforeLaterReasoningOrToolsLiftIntoResponseRow() {
+        let rows = ConversationItem.grouped(messages: [
+            message("prompt", [text("ask", "make a chart")], role: "user"),
+            message("r1", [
+                text("t1", "Building", kind: .reasoning),
+                tool("call-1", "present_artifact"),
+                artifact("a1", title: "Chart", mode: "inline")
+            ]),
+            message("carrier-1", [], role: "user"),
+            message("r2", [
+                text("t2", "Checking", kind: .reasoning),
+                text("answer", "Presented the chart.")
+            ])
+        ])
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows[1].message.parts.map(\.id), ["t1", "call-1", "t2"])
+        XCTAssertEqual(rows[2].message.parts.map(\.id), ["a1", "answer"])
+
+        let trailingOnly = ConversationItem.grouped(messages: [
+            message("r1", [tool("call-1", "present_artifact"), artifact("a1", title: "App")]),
+            message("r2", [tool("call-2", "bash"), artifact("a2", title: "Report")])
+        ])
+        XCTAssertEqual(trailingOnly.count, 2)
+        XCTAssertEqual(trailingOnly[0].message.parts.map(\.id), ["call-1", "call-2"])
+        XCTAssertEqual(trailingOnly[1].message.parts.map(\.id), ["a1", "a2"])
     }
 
     func testMarkdownSegmentSplitsClosedMermaidFences() {
