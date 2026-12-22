@@ -63,6 +63,77 @@ impl From<anyhow::Error> for AttachError {
     }
 }
 
+const MAX_PROMPT_RECEIPTS: usize = 256;
+
+pub(crate) struct PromptReceipts {
+    entries: HashMap<String, (mew_protocol::PromptStatus, Option<String>)>,
+    order: VecDeque<String>,
+}
+
+impl PromptReceipts {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&(mew_protocol::PromptStatus, Option<String>)> {
+        self.entries.get(id)
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        id: String,
+        value: (mew_protocol::PromptStatus, Option<String>),
+    ) {
+        if let Some(existing) = self.entries.get_mut(&id) {
+            *existing = value;
+            return;
+        }
+        while self.entries.len() >= MAX_PROMPT_RECEIPTS {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(id.clone());
+        self.entries.insert(id, value);
+    }
+
+    pub(crate) fn extend_accepted(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            self.insert(id, (mew_protocol::PromptStatus::Accepted, None));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct IdleSessionStamp {
+    meta: FileStamp,
+    policy: FileStamp,
+    jsonl: FileStamp,
+}
+
+struct CachedIdleSession {
+    stamp: IdleSessionStamp,
+    info: Option<SessionInfo>,
+}
+
+async fn file_stamp(path: &std::path::Path) -> FileStamp {
+    tokio::fs::metadata(path)
+        .await
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()))
+}
+
 /// One active session. Shared between all attached client connections.
 pub struct Session {
     pub id: String,
@@ -76,8 +147,7 @@ pub struct Session {
     pub(crate) provider_replay: Mutex<ProviderReplay>,
     pub(crate) activity: Mutex<crate::activity::SessionActivity>,
     pub(crate) job_observers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
-    pub(crate) prompt_receipts:
-        Mutex<HashMap<String, (mew_protocol::PromptStatus, Option<String>)>>,
+    pub(crate) prompt_receipts: Mutex<PromptReceipts>,
     /// Broadcast targets: (client_id, sender, kind) per attached client.
     pub clients: Mutex<Vec<(u64, ClientSender, mew_protocol::ClientKind)>>,
     pub(crate) last_usage: Mutex<Option<mew_protocol::SessionUsageWire>>,
@@ -312,7 +382,7 @@ impl Session {
             provider_replay: Mutex::new(ProviderReplay::default()),
             activity: Mutex::new(crate::activity::SessionActivity::default()),
             job_observers: Mutex::new(HashMap::new()),
-            prompt_receipts: Mutex::new(HashMap::new()),
+            prompt_receipts: Mutex::new(PromptReceipts::new()),
             clients: Mutex::new(Vec::new()),
             last_usage: Mutex::new(None),
             last_context_tokens: Mutex::new(None),
@@ -696,6 +766,7 @@ pub struct SessionManager {
     pub(crate) session_dir: PathBuf,
     pub(crate) project_pins: Arc<ProjectPinsStore>,
     pub(crate) active: Mutex<HashMap<String, Arc<Session>>>,
+    idle_list_cache: Mutex<HashMap<String, CachedIdleSession>>,
     python_sessions: Mutex<HashMap<String, mew_agent::PythonSession>>,
     python_cache: std::sync::OnceLock<mew_agent::PythonWorkerCache>,
     workspace_watchers: std::sync::Mutex<HashMap<PathBuf, Arc<WorkspaceWatchEntry>>>,
@@ -1095,6 +1166,7 @@ impl SessionManager {
             session_dir,
             project_pins,
             active: Mutex::new(HashMap::new()),
+            idle_list_cache: Mutex::new(HashMap::new()),
             python_sessions: Mutex::new(HashMap::new()),
             python_cache: std::sync::OnceLock::new(),
             workspace_watchers: std::sync::Mutex::new(HashMap::new()),
@@ -1192,9 +1264,11 @@ impl SessionManager {
                 .is_some_and(|name| name == session_id),
             "invalid session id"
         );
-        mew_session::Meta::update(&self.session_dir, session_id, change)
+        let updated = mew_session::Meta::update(&self.session_dir, session_id, change)
             .await?
-            .context("session not found")
+            .context("session not found")?;
+        self.idle_list_cache.lock().await.remove(session_id);
+        Ok(updated)
     }
 
     /// Persisted defaults apply only when creating a chat, never when resuming one.
@@ -1379,11 +1453,10 @@ impl SessionManager {
         session.scratch = is_scratch;
         session.writer_lease = Some(lease);
         *session.history_index.get_mut() = Arc::new(history_index);
-        session.prompt_receipts.get_mut().extend(
-            accepted_requests
-                .into_iter()
-                .map(|id| (id, (mew_protocol::PromptStatus::Accepted, None))),
-        );
+        session
+            .prompt_receipts
+            .get_mut()
+            .extend_accepted(accepted_requests);
         let session = Arc::new(session);
         session
             .save_policy(&session.policy(&*session.agent.lock().await).await)
@@ -1480,6 +1553,7 @@ impl SessionManager {
             session.browser_access.clear();
         }
         drop(active);
+        self.idle_list_cache.lock().await.remove(session_id);
         self.python_sessions.lock().await.remove(session_id);
         drop(_load);
         if let Err(error) = tokio::fs::remove_dir_all(tombstone).await {
@@ -1596,6 +1670,7 @@ impl SessionManager {
             });
         }
         // Idle sessions from disk.
+        let mut seen_idle_ids = std::collections::HashSet::new();
         if let Ok(entries) = tokio::fs::read_dir(&self.session_dir).await {
             let mut entries = entries;
             while let Ok(Some(entry)) = entries.next_entry().await {
@@ -1610,7 +1685,30 @@ impl SessionManager {
                 if self.active.lock().await.contains_key(&id) {
                     continue;
                 }
-                match mew_session::Meta::read(&self.session_dir, &id).await {
+                seen_idle_ids.insert(id.clone());
+                let stamp = IdleSessionStamp {
+                    meta: file_stamp(&path.join("meta.json")).await,
+                    policy: file_stamp(&path.join("policy.json")).await,
+                    jsonl: file_stamp(&path.join("session.jsonl")).await,
+                };
+                if let Some(cached) = self
+                    .idle_list_cache
+                    .lock()
+                    .await
+                    .get(&id)
+                    .filter(|cached| cached.stamp == stamp)
+                    .map(|cached| cached.info.clone())
+                {
+                    if let Some(mut info) = cached {
+                        info.workspace_path = crate::workspace::resolve_workspace_path(
+                            info.cwd.as_deref(),
+                            &workspace_roots,
+                        );
+                        infos.push(info);
+                    }
+                    continue;
+                }
+                let info = match mew_session::Meta::read(&self.session_dir, &id).await {
                     Ok(Some(meta)) if meta.depth == 0 => {
                         // Empty sessions don't need a sidebar entry.
                         let jsonl_path = path.join("session.jsonl");
@@ -1619,51 +1717,68 @@ impl SessionManager {
                             Err(_) => false,
                         };
                         if !has_messages {
-                            continue;
+                            None
+                        } else {
+                            let policy = match mew_session::read_policy(&self.session_dir, &id)
+                                .await
+                            {
+                                Ok(policy) => policy,
+                                Err(error) => {
+                                    tracing::warn!(session_id = %id, error = %error, "failed to read listed session policy");
+                                    None
+                                }
+                            };
+                            Some(SessionInfo {
+                                session_id: id.clone(),
+                                state: SessionState::Idle,
+                                model: policy
+                                    .as_ref()
+                                    .and_then(|policy| policy.model.clone())
+                                    .or_else(|| meta.model.clone()),
+                                provider: policy.and_then(|policy| policy.provider),
+                                created_at: meta.created_at,
+                                last_message_at: meta.last_message_at.or(Some(meta.created_at)),
+                                title: meta.custom_title.clone(),
+                                summary: meta.summary.clone(),
+                                client_count: 0,
+                                cwd: meta.cwd.clone(),
+                                scratch: meta.scratch,
+                                workspace_path: crate::workspace::resolve_workspace_path(
+                                    meta.cwd.as_deref(),
+                                    &workspace_roots,
+                                ),
+                                last_turn_failed: meta.last_turn_failed,
+                                archived: meta.archived,
+                                pinned: meta.pinned,
+                                group_id: meta.group_id.clone(),
+                                change_stats: meta.change_stats.clone(),
+                                usage: meta.usage.as_ref().map(Into::into),
+                                context_tokens: meta.context_tokens,
+                                pending_permissions: 0,
+                                pending_questions: 0,
+                                first_message: first_user_message_from_disk(&path).await,
+                                last_message: last_message_from_disk(&path).await,
+                            })
                         }
-                        let policy = match mew_session::read_policy(&self.session_dir, &id).await {
-                            Ok(policy) => policy,
-                            Err(error) => {
-                                tracing::warn!(session_id = %id, error = %error, "failed to read listed session policy");
-                                None
-                            }
-                        };
-                        infos.push(SessionInfo {
-                            session_id: id.clone(),
-                            state: SessionState::Idle,
-                            model: policy
-                                .as_ref()
-                                .and_then(|policy| policy.model.clone())
-                                .or_else(|| meta.model.clone()),
-                            provider: policy.and_then(|policy| policy.provider),
-                            created_at: meta.created_at,
-                            last_message_at: meta.last_message_at.or(Some(meta.created_at)),
-                            title: meta.custom_title.clone(),
-                            summary: meta.summary.clone(),
-                            client_count: 0,
-                            cwd: meta.cwd.clone(),
-                            scratch: meta.scratch,
-                            workspace_path: crate::workspace::resolve_workspace_path(
-                                meta.cwd.as_deref(),
-                                &workspace_roots,
-                            ),
-                            last_turn_failed: meta.last_turn_failed,
-                            archived: meta.archived,
-                            pinned: meta.pinned,
-                            group_id: meta.group_id.clone(),
-                            change_stats: meta.change_stats.clone(),
-                            usage: meta.usage.as_ref().map(Into::into),
-                            context_tokens: meta.context_tokens,
-                            pending_permissions: 0,
-                            pending_questions: 0,
-                            first_message: first_user_message_from_disk(&path).await,
-                            last_message: last_message_from_disk(&path).await,
-                        });
                     }
-                    _ => continue,
+                    _ => None,
+                };
+                self.idle_list_cache.lock().await.insert(
+                    id,
+                    CachedIdleSession {
+                        stamp,
+                        info: info.clone(),
+                    },
+                );
+                if let Some(info) = info {
+                    infos.push(info);
                 }
             }
         }
+        self.idle_list_cache
+            .lock()
+            .await
+            .retain(|id, _| seen_idle_ids.contains(id));
 
         infos
     }
@@ -2081,6 +2196,133 @@ mod tests {
             .workspace_watchers
             .lock()
             .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn prompt_receipts_evict_fifo_and_update_in_place() {
+        let mut receipts = PromptReceipts::new();
+        for i in 0..MAX_PROMPT_RECEIPTS {
+            receipts.insert(
+                format!("req-{i}"),
+                (mew_protocol::PromptStatus::Accepted, None),
+            );
+        }
+        assert_eq!(receipts.len(), MAX_PROMPT_RECEIPTS);
+
+        // Updating an existing key must not grow the queue or evict older keys.
+        receipts.insert(
+            "req-0".to_string(),
+            (
+                mew_protocol::PromptStatus::Rejected,
+                Some("updated".to_string()),
+            ),
+        );
+        assert_eq!(receipts.len(), MAX_PROMPT_RECEIPTS);
+        assert_eq!(
+            receipts.get("req-0"),
+            Some(&(
+                mew_protocol::PromptStatus::Rejected,
+                Some("updated".to_string()),
+            ))
+        );
+
+        // Inserting a new key evicts the oldest key (req-0).
+        receipts.insert(
+            "req-new".to_string(),
+            (mew_protocol::PromptStatus::Accepted, None),
+        );
+        assert_eq!(receipts.len(), MAX_PROMPT_RECEIPTS);
+        assert!(receipts.get("req-0").is_none());
+        assert!(receipts.get("req-1").is_some());
+        assert!(receipts.get("req-new").is_some());
+    }
+
+    #[tokio::test]
+    async fn idle_list_cache_populates_invalidates_and_prunes() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::request_tests::test_server(dir.path().to_path_buf());
+        let session = server.session_manager.create(None).await.unwrap();
+        let session_id = session.id.clone();
+
+        // Write a non-empty transcript so the session appears in list().
+        let jsonl = dir.path().join(&session_id).join("session.jsonl");
+        let msg_id = ulid::Ulid::new();
+        let sess_ulid =
+            ulid::Ulid::from_string(session_id.strip_prefix("sess_").unwrap_or(&session_id))
+                .unwrap_or_else(|_| ulid::Ulid::new());
+        let msg = mew_message::Message {
+            id: msg_id,
+            session_id: sess_ulid,
+            role: mew_message::Role::User,
+            parts: vec![mew_message::Part::Text(mew_message::TextPart {
+                base: mew_message::PartBase {
+                    id: ulid::Ulid::new(),
+                    message_id: msg_id,
+                    session_id: sess_ulid,
+                },
+                text: "hello world".into(),
+                synthetic: false,
+            })],
+            time: mew_message::Time {
+                created: 0,
+                completed: None,
+            },
+            assistant: None,
+        };
+        tokio::fs::write(
+            &jsonl,
+            format!("{}\n", serde_json::to_string(&msg).unwrap()),
+        )
+        .await
+        .unwrap();
+        drop(session);
+        server.session_manager.remove(&session_id).await;
+
+        let first = server.session_manager.list().await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].title, None);
+        assert!(server
+            .session_manager
+            .idle_list_cache
+            .lock()
+            .await
+            .contains_key(&session_id));
+
+        let second = server.session_manager.list().await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].session_id, session_id);
+
+        server
+            .session_manager
+            .update_metadata(&session_id, |meta| {
+                meta.custom_title = Some("Renamed Chat".to_string());
+            })
+            .await
+            .unwrap();
+        assert!(!server
+            .session_manager
+            .idle_list_cache
+            .lock()
+            .await
+            .contains_key(&session_id));
+
+        let updated = server.session_manager.list().await;
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].title.as_deref(), Some("Renamed Chat"));
+
+        server
+            .session_manager
+            .delete(&session_id, None, None)
+            .await
+            .unwrap();
+        let after_delete = server.session_manager.list().await;
+        assert!(after_delete.is_empty());
+        assert!(server
+            .session_manager
+            .idle_list_cache
+            .lock()
+            .await
             .is_empty());
     }
 }

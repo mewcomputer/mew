@@ -57,13 +57,25 @@ async function start() {
   const daemonUrl = new URL(support.bootstrap.websocketUrl);
   const { ports, unavailable } = browserProtection(support.appUrl, support.bootstrap.daemonUrl, endpoint, daemonUrl);
   const hostSession = session.fromPartition('persist:mew-ui');
-  hostSession.protocol.handle('mew', (request) => {
+  hostSession.protocol.handle('mew', async (request) => {
     if (!isAppUrl(request.url, appUrl) || !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return new Response(null, { status: 403 });
     const source = new URL(request.url);
     const asset = new URL(support.appUrl);
     asset.pathname = source.pathname;
     asset.search = source.search;
-    return net.fetch(asset.href, { method: request.method });
+    const upstream = await net.fetch(asset.href, { method: request.method });
+    if (source.pathname.startsWith('/artifacts/') || source.pathname.startsWith('/artifact-runtime/')) {
+      const headers = new Headers(upstream.headers);
+      if (!headers.has('access-control-allow-origin')) {
+        headers.set('Access-Control-Allow-Origin', '*');
+      }
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      });
+    }
+    return upstream;
   });
   hostSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     callback(hostPermissionAllowed(permission, details?.requestingUrl || webContents?.getURL?.(), appUrl));

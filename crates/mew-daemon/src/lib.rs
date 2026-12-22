@@ -2623,40 +2623,42 @@ where
                     .await
                     .get(&session_id)
                     .cloned();
-                let receipt = match session {
+                let in_memory = match session {
                     Some(session) => session
                         .prompt_receipts
                         .lock()
                         .await
                         .get(&request_id)
                         .cloned(),
-                    None if !request_id.is_empty()
-                        && request_id.len() <= 128
-                        && std::path::Path::new(&session_id)
-                            .file_name()
-                            .is_some_and(|name| name == session_id.as_str()) =>
+                    None => None,
+                };
+                let receipt = if in_memory.is_some() {
+                    in_memory
+                } else if !request_id.is_empty()
+                    && request_id.len() <= 128
+                    && mew_session::validate_session_id(&session_id).is_ok()
+                {
+                    match mew_session::Reader::has_prompt_receipt(
+                        &session_manager.session_dir,
+                        &session_id,
+                        &request_id,
+                    )
+                    .await
                     {
-                        match mew_session::Reader::has_prompt_receipt(
-                            &session_manager.session_dir,
-                            &session_id,
-                            &request_id,
-                        )
-                        .await
+                        Ok(true) => Some((mew_protocol::PromptStatus::Accepted, None)),
+                        Ok(false) => None,
+                        Err(mew_session::SessionError::Io(error))
+                            if error.kind() == std::io::ErrorKind::NotFound =>
                         {
-                            Ok(true) => Some((mew_protocol::PromptStatus::Accepted, None)),
-                            Ok(false) => None,
-                            Err(mew_session::SessionError::Io(error))
-                                if error.kind() == std::io::ErrorKind::NotFound =>
-                            {
-                                None
-                            }
-                            Err(error) => {
-                                tracing::warn!(%session_id, %error, "could not read persisted prompt receipt");
-                                None
-                            }
+                            None
+                        }
+                        Err(error) => {
+                            tracing::warn!(%session_id, %error, "could not read persisted prompt receipt");
+                            None
                         }
                     }
-                    None => None,
+                } else {
+                    None
                 };
                 let (status, message) = receipt.unwrap_or((mew_protocol::PromptStatus::Unknown, Some("submission could not be confirmed; inspect the conversation before retrying".into())));
                 reply(ServerMessage::PromptReceipt {

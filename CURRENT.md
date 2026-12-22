@@ -326,3 +326,17 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - Phase 4 (isolated temp `MEW_*_DIR`): `mew-provider-anthropic` 20/20, `mew-provider-openai` 24/24, `mew-provider-responses` 53/53, `mew-agent` targeted suite 155/155 (149/155 sandboxed + 6/6 isolated-python tests with `sandbox-exec` access).
   - Workspace gates: `cargo --config 'build.rustc-wrapper=""' fmt --all -- --check`, `RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER="" cargo clippy --offline --locked --all -- -D warnings`, `bash scripts/arch-check.sh`, and `theme_codegen -- --check` (all passed).
 - Deferred: `Session::prompt_receipts` cap, `SessionManager::idle_list_cache`, sqlite/blob store migration, splitting `mew-daemon/src/lib.rs` and `mew-mobile-core/src/lib.rs`, binary PTY / QUIC multi-stream, schema codegen, collapsing `mew-mobile-core`/`DaemonClient` into `mew-client-core`, and re-running `pnpm` checks when online.
+
+### Artifact CORS fix, `prompt_receipts` cap, `idle_list_cache`, and cross-app verification (2026-12-21)
+- `crates/mew-web-bridge/src/lib.rs`: added `Access-Control-Allow-Origin: *` on `/artifact-runtime/*` static responses (required by opaque-origin sandboxed artifact iframes loading `/artifact-runtime/preact.mjs`) while keeping `/` and `/artifacts/*` without wildcard CORS on the raw loopback server. Added regression test `artifact_runtime_sets_cors_while_app_root_does_not` in `crates/mew-web-bridge/tests/assets.rs`.
+- `apps/mew-electron/main.cjs`: added `Access-Control-Allow-Origin: *` in the `persist:mew-ui` `mew://` protocol handler for `/artifacts/*` and `/artifact-runtime/*` responses (not reachable from external browser tabs).
+- `crates/mew-daemon/src/session.rs` and `crates/mew-daemon/src/lib.rs`:
+  - Replaced `Session::prompt_receipts` `HashMap` with FIFO-bounded `PromptReceipts` (`MAX_PROMPT_RECEIPTS = 256`, in-place updates without duplicate queue entries), and fell back to `mew_session::Reader::has_prompt_receipt` (guarded by `validate_session_id`) when active in-memory lookup misses so evicted receipts still resolve.
+  - Added `SessionManager::idle_list_cache` keyed by `(meta.json, policy.json, session.jsonl)` `(mtime, len)` stamps, refreshing `workspace_path` on hits, pruning deleted/active entries in `list()`, and invalidating explicitly in `update_metadata` and `delete`.
+  - Added unit tests `prompt_receipts_evict_fifo_and_update_in_place` and `idle_list_cache_populates_invalidates_and_prunes`.
+- Verified:
+  - `mew-web-bridge`: lib 6/6, `assets` 8/8 (with loopback access).
+  - `mew-daemon`: `integration` 60/60 (with loopback access), lib targeted suite (`session::tests request_tests outbox remote terminal files attachments`) 85/85.
+  - JS/Electron suites: `@mew/electron test:unit` 36/36 (1 skipped), `@mew/web-client test` 64/64, `mew-web-ui test` 49 files / 396/396.
+  - Workspace gates: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --all -- -D warnings`, `bash scripts/arch-check.sh`, and `theme_codegen -- --check` (all passed).
+- Remaining deferred: sqlite/blob store migration, splitting `mew-daemon/src/lib.rs` and `mew-mobile-core/src/lib.rs`, binary PTY / QUIC multi-stream, schema codegen, collapsing `mew-mobile-core`/`DaemonClient` into `mew-client-core`, and iOS test/XCFramework rebuild (`just ios-core` / `just ios-test`, optional).

@@ -237,3 +237,17 @@ async fn cancelling_asset_server_closes_stalled_connections() {
         Err(error) => assert!(matches!(error.kind(), std::io::ErrorKind::ConnectionReset)),
     }
 }
+
+#[tokio::test]
+async fn artifact_runtime_sets_cors_while_app_root_does_not() {
+    let server = AssetServer::start().await;
+    let runtime = server.request("GET", "/artifact-runtime/preact.mjs").await;
+    assert!(runtime.headers.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(runtime
+        .headers
+        .contains("Access-Control-Allow-Origin: *\r\n"));
+
+    let index = server.request("GET", "/").await;
+    assert!(index.headers.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(!index.headers.contains("Access-Control-Allow-Origin"));
+}

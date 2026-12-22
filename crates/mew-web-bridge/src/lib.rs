@@ -215,8 +215,13 @@ pub async fn serve_http_with_session_dir(
         (index_html_bytes(), "text/html; charset=utf-8")
     };
 
+    let cors = if clean_path.starts_with("/artifact-runtime/") {
+        "Access-Control-Allow-Origin: *\r\n"
+    } else {
+        ""
+    };
     let resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\n{cors}Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
         bytes.len(),
         mime
     );
