@@ -264,13 +264,21 @@ impl PythonSession {
             return;
         }
         let session = self.clone();
-        let reset = move || {
-            let mut state = session.state.blocking_lock();
-            if session.policy_revision.load(Ordering::Acquire) == revision {
-                session.reset_for_policy(&mut state, available, isolated);
-            }
-        };
-        std::thread::spawn(reset);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut state = session.state.lock().await;
+                if session.policy_revision.load(Ordering::Acquire) == revision {
+                    session.reset_for_policy(&mut state, available, isolated);
+                }
+            });
+        } else {
+            std::thread::spawn(move || {
+                let mut state = session.state.blocking_lock();
+                if session.policy_revision.load(Ordering::Acquire) == revision {
+                    session.reset_for_policy(&mut state, available, isolated);
+                }
+            });
+        }
     }
 
     fn reset_for_policy(&self, state: &mut PythonSessionState, available: bool, isolated: bool) {
@@ -389,9 +397,7 @@ impl PythonWorker {
             command
         };
         #[cfg(unix)]
-        if !options.isolated {
-            command.process_group(0);
-        }
+        command.process_group(0);
         command
             .args(["-I", "-u", "-c", WORKER])
             .stdin(Stdio::piped())
@@ -809,13 +815,14 @@ impl crate::agent::Agent {
                 ctx,
             ));
         }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
         loop {
             let incoming = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     *worker = None;
                     return Err(ToolError::Execution("Python was cancelled; session state was lost".into()));
                 }
-                result = tokio::time::timeout(std::time::Duration::from_secs(600), process.receive()) => result,
+                result = tokio::time::timeout_at(deadline, process.receive()) => result,
             };
             let message = match incoming {
                 Ok(Ok(message)) => message,

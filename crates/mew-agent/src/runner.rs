@@ -41,6 +41,37 @@ enum SchemaCheck {
     InvalidSchema(String),
 }
 
+fn cached_schema_validator(
+    schema: &serde_json::Value,
+) -> Result<std::sync::Arc<jsonschema::Validator>, String> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    const MAX_SCHEMA_CACHE: usize = 64;
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<jsonschema::Validator>>>> = OnceLock::new();
+
+    let key = serde_json::to_string(schema).map_err(|e| format!("serialize schema: {e}"))?;
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Ok(existing);
+    }
+    let compiled = Arc::new(
+        jsonschema::validator_for(schema)
+            .map_err(|e| format!("def's output_schema is invalid: {e}"))?,
+    );
+    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.len() >= MAX_SCHEMA_CACHE {
+        guard.clear();
+    }
+    guard.insert(key, Arc::clone(&compiled));
+    Ok(compiled)
+}
+
 /// Validate a subagent's final text against its output schema: the text must
 /// parse as JSON (a surrounding ``` fence is tolerated) and satisfy the
 /// schema. Returns the validation error(s) on failure.
@@ -50,11 +81,9 @@ fn validate_against_schema(schema: &serde_json::Value, text: &str) -> SchemaChec
         Ok(v) => v,
         Err(e) => return SchemaCheck::InvalidOutput(format!("output is not valid JSON: {e}")),
     };
-    let validator = match jsonschema::validator_for(schema) {
+    let validator = match cached_schema_validator(schema) {
         Ok(v) => v,
-        Err(e) => {
-            return SchemaCheck::InvalidSchema(format!("def's output_schema is invalid: {e}"));
-        }
+        Err(msg) => return SchemaCheck::InvalidSchema(msg),
     };
     let errors: Vec<String> = validator
         .iter_errors(&instance)

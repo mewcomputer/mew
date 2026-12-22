@@ -27,7 +27,11 @@ impl Adapter {
             base_url: base_url.trim_end_matches('/').to_string(),
             model,
             api_key,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             dump: false,
         }
     }
@@ -548,9 +552,10 @@ impl Adapter {
             let Some(data) = line.strip_prefix("data: ") else {
                 continue;
             };
+            let event_name = std::mem::take(&mut current_event);
 
-            match current_event.as_str() {
-                "message_start" => {}
+            match event_name.as_str() {
+                "message_start" => Self::handle_message_start(data, &mut usage),
                 "content_block_start" => {
                     Self::handle_content_block_start(
                         data,
@@ -689,7 +694,7 @@ impl Adapter {
                 let part_id = part.base.id;
                 let _ = tx
                     .send(ProviderEvent::PartStart {
-                        part: Part::Reasoning(part),
+                        part: Part::Reasoning(part.clone()),
                     })
                     .await;
                 if let Some(data) = event.content_block.data {
@@ -701,8 +706,7 @@ impl Adapter {
                         })
                         .await;
                 }
-                // redacted_thinking has no text; clear any dangling state.
-                // content_block_stop will emit PartEnd.
+                *current_reasoning_part = Some(part);
             }
             "tool_use" => {
                 let part = ToolCallPart {
@@ -864,6 +868,22 @@ impl Adapter {
                     part_id: acc.part.base.id,
                 })
                 .await;
+        }
+    }
+
+    fn handle_message_start(data: &str, usage: &mut Tokens) {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(data) else {
+            return;
+        };
+        let u = &event["message"]["usage"];
+        if let Some(input) = u["input_tokens"].as_u64() {
+            usage.input = input as u32;
+        }
+        if let Some(cache_read) = u["cache_read_input_tokens"].as_u64() {
+            usage.cache_read = cache_read as u32;
+        }
+        if let Some(cache_write) = u["cache_creation_input_tokens"].as_u64() {
+            usage.cache_write = cache_write as u32;
         }
     }
 
@@ -2007,5 +2027,54 @@ mod tests {
             "tool_choice must be omitted when output_config.effort thinking is active, got {:?}",
             body_json.get("tool_choice")
         );
+    }
+
+    #[test]
+    fn handle_message_start_captures_input_and_cache_tokens() {
+        let mut usage = Tokens::default();
+        let data = serde_json::json!({
+            "type": "message_start",
+            "message": {
+                "usage": {
+                    "input_tokens": 120,
+                    "cache_read_input_tokens": 80,
+                    "cache_creation_input_tokens": 40
+                }
+            }
+        })
+        .to_string();
+        Adapter::handle_message_start(&data, &mut usage);
+        assert_eq!(usage.input, 120);
+        assert_eq!(usage.cache_read, 80);
+        assert_eq!(usage.cache_write, 40);
+    }
+
+    #[tokio::test]
+    async fn redacted_thinking_sets_current_reasoning_part_for_part_end() {
+        let (mut tx, mut rx) = mpsc::channel(8);
+        let mut text = None;
+        let mut reasoning = None;
+        let mut tool = None;
+        let data = serde_json::json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {
+                "type": "redacted_thinking",
+                "data": "opaque-payload"
+            }
+        })
+        .to_string();
+        Adapter::handle_content_block_start(&data, &mut tx, &mut text, &mut reasoning, &mut tool)
+            .await;
+        assert!(reasoning.is_some());
+        Adapter::handle_content_block_stop(&mut tx, &mut text, &mut reasoning, &mut tool).await;
+        assert!(reasoning.is_none());
+        let mut saw_end = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, ProviderEvent::PartEnd { .. }) {
+                saw_end = true;
+            }
+        }
+        assert!(saw_end, "expected PartEnd after redacted_thinking stop");
     }
 }

@@ -810,10 +810,12 @@ impl Agent {
         // (None means "couldn't parse" — let the next call try again).
         if let Some(d) = decision {
             if let Some(ref cache) = self.classifier_cache {
-                cache
-                    .lock()
-                    .expect("classifier cache poisoned")
-                    .insert(cache_key, d);
+                const MAX_CLASSIFIER_CACHE: usize = 512;
+                let mut guard = cache.lock().expect("classifier cache poisoned");
+                if guard.len() >= MAX_CLASSIFIER_CACHE {
+                    guard.clear();
+                }
+                guard.insert(cache_key, d);
             }
         }
         decision
@@ -1184,6 +1186,8 @@ impl Agent {
             if let mew_message::Part::Reasoning(rp) = part {
                 if let Some(new_text) = self.reasoning_truncator.maybe_truncate(&rp.text) {
                     rp.text = new_text;
+                    // Clear signature so Anthropic replay never rejects mutated thinking text.
+                    rp.signature = None;
                     truncated_any = true;
                 }
             }
@@ -1592,19 +1596,6 @@ impl Agent {
             ));
         }
 
-        // Concurrency cap: uncollected tasks (running or finished) count
-        // against it, so the model must collect results before spawning more.
-        if self.max_concurrent_subagents > 0 {
-            let active = self.subagent_tasks.lock().await.len() as u32;
-            if active >= self.max_concurrent_subagents {
-                return Err(format!(
-                    "subagent concurrency cap reached ({} of {} running or uncollected); \
-                     call subagent_wait (task_ids or all) to collect results first",
-                    active, self.max_concurrent_subagents
-                ));
-            }
-        }
-
         let runner = self
             .subagent_runner
             .clone()
@@ -1616,7 +1607,35 @@ impl Agent {
         // cascades to all subagents; cancelling a single subagent only stops
         // that one.
         let task_cancel = self.cancel_token.child_token();
-        let cancel = task_cancel.clone();
+        let child_session_id_slot = Arc::new(tokio::sync::Mutex::new(None::<String>));
+
+        // Check cap and reserve the task slot atomically before spawning.
+        {
+            let mut tasks = self.subagent_tasks.lock().await;
+            if self.max_concurrent_subagents > 0 {
+                let active = tasks.len() as u32;
+                if active >= self.max_concurrent_subagents {
+                    return Err(format!(
+                        "subagent concurrency cap reached ({} of {} running or uncollected); \
+                         call subagent_wait (task_ids or all) to collect results first",
+                        active, self.max_concurrent_subagents
+                    ));
+                }
+            }
+            tasks.insert(
+                task_id.clone(),
+                SubagentTask {
+                    name: name.to_string(),
+                    started_at: chrono::Utc::now().timestamp_millis(),
+                    result_rx: Some(result_rx),
+                    cancel: task_cancel.clone(),
+                    child_session_id: child_session_id_slot.clone(),
+                    todo_id,
+                },
+            );
+        }
+
+        let cancel = task_cancel;
         let prompt = prompt.to_string();
         let model = model.map(|s| s.to_string());
         let call_id = task_id.clone();
@@ -1753,19 +1772,6 @@ impl Agent {
             let _ = result_tx.send(result);
         });
 
-        let mut tasks = self.subagent_tasks.lock().await;
-        tasks.insert(
-            task_id.clone(),
-            SubagentTask {
-                name: name.to_string(),
-                started_at: chrono::Utc::now().timestamp_millis(),
-                result_rx: Some(result_rx),
-                cancel: task_cancel,
-                child_session_id: child_session_id_slot,
-                todo_id,
-            },
-        );
-        drop(tasks);
         Self::persist_subagent_registry(&self.subagent_tasks, &self.subagent_registry_path).await;
 
         Ok(task_id)
@@ -2076,10 +2082,12 @@ async fn run_shell_job(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
+    const MAX_SHELL_JOB_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
     let mut readers = tokio::task::JoinSet::new();
     if let Some(stdout) = stdout {
         let output = output.clone();
         let secrets = secrets.clone();
+        let output_incomplete = output_incomplete.clone();
         readers.spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             loop {
@@ -2088,6 +2096,12 @@ async fn run_shell_job(
                         let (redacted, _) =
                             mew_tools::secrets::redact_secret_words(&line, &secrets);
                         let mut out = output.lock().await;
+                        if out.len() >= MAX_SHELL_JOB_OUTPUT_BYTES {
+                            if !output_incomplete.swap(true, Ordering::AcqRel) {
+                                out.push_str("\n[output truncated at 2 MiB]\n");
+                            }
+                            continue;
+                        }
                         out.push_str(&redacted);
                         out.push('\n');
                     }
@@ -2100,6 +2114,7 @@ async fn run_shell_job(
     if let Some(stderr) = stderr {
         let output = output.clone();
         let secrets = secrets.clone();
+        let output_incomplete = output_incomplete.clone();
         readers.spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             loop {
@@ -2108,6 +2123,12 @@ async fn run_shell_job(
                         let (redacted, _) =
                             mew_tools::secrets::redact_secret_words(&line, &secrets);
                         let mut out = output.lock().await;
+                        if out.len() >= MAX_SHELL_JOB_OUTPUT_BYTES {
+                            if !output_incomplete.swap(true, Ordering::AcqRel) {
+                                out.push_str("\n[output truncated at 2 MiB]\n");
+                            }
+                            continue;
+                        }
                         out.push_str(&redacted);
                         out.push('\n');
                     }

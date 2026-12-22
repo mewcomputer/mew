@@ -306,3 +306,23 @@ Not run in sandbox (requires network / non-sandboxed execution):
   - `bash scripts/arch-check.sh` and `theme_codegen -- --check` (passed)
   - Unit/integration tests (isolated temp `MEW_*_DIR`): `mew-config` 115/115, `mew-protocol` 43/43, `mew-session` 26/26, `mew-context` 28/28, `mew-subagents` 15/15, `mew-provider` passed, `mew-agent` security/hook tests 32/32, `mew-daemon` attachments 2/2, `mew-web-bridge` lib 6/6 + assets 7/7 (via loopback access), `mew-daemon --test integration -- tcp todo_edits` 6/6 (via loopback access), `mew-tools` 136/136 non-sandbox + 11/11 loopback/process-group (1 ignored), `mew-mcp` 48/48 (3 live ignored).
   - Note: `@mew/web-client` JS scripts were not re-run in this sandbox due to `pnpm` `spawn EPERM` (no JS files changed after reverting `package.json`).
+
+### Phase 3 & Phase 4 refactor on `natb-c/daemon-security-refactor` (2026-12-21)
+- Phase 3 (`4874b0b`):
+  - `crates/mew-daemon/src/remote.rs`: replaced `create_new` lockfile retry loop with OS `flock` (`file.lock()`, keeping inode intact) and added metadata-stamp caching (`CachedRemoteState`) so `refresh_from_disk`, `read_state`, and `authorize_device` skip locking/parsing when unchanged.
+  - `crates/mew-daemon/src/{outbox,session,lib}.rs`: switched `ClientFrame.json` from `String` to `Arc<str>`, added `send_encoded` charging `json.len()` instead of capacity, and encoded `Session::broadcast` frames once per broadcast.
+  - `crates/mew-daemon/src/files.rs`: opened `handle_read_file_bytes` with `O_NONBLOCK` on Unix, checked metadata on the open fd, bounded reads with `.take(MAX_MEDIA_BYTES + 1)`, and moved `resolve_scoped`/`canonicalize` in dir/open handlers to `spawn_blocking`.
+  - `crates/mew-daemon/src/{lib,session}.rs`: moved `UploadAttachment`/`GetAttachment` base64 + `BlobStore` work into `spawn_blocking`, added `idle_summary_started: AtomicBool`, cleaned `python_sessions` and uncontended `loading` entries in `unload_detached`, and deleted newly created sessions on `NewSessionInGroup` failure.
+  - `crates/mew-daemon/src/terminal.rs`: merged PTY reads and commands into one bounded `mpsc::sync_channel(128)` and bounded `event_tx`, removing the 25ms `recv_timeout` poll floor.
+- Phase 4:
+  - `crates/mew-agent/src/events.rs`: appended `signature` and `encrypted_content` reasoning deltas instead of overwriting + unit test.
+  - `crates/mew-agent/src/agent.rs`: bounded `classifier_cache` at 512 entries, cleared `rp.signature` when reasoning truncation mutates `rp.text`, moved `start_subagent` cap check and slot insertion under the same lock to fix the TOCTOU race, and capped per-job `ShellJob` output buffers at 2 MiB with a single truncation notice.
+  - `crates/mew-agent/src/runner.rs`: cached compiled `jsonschema::Validator` instances (cap 64) in `cached_schema_validator`.
+  - `crates/mew-agent/src/python.rs`: switched `update_policy` to `Handle::try_current().spawn(...)` when on a Tokio runtime (keeping `std::thread::spawn` fallback), applied `process_group(0)` on Unix even when `options.isolated` is set, and enforced a single 600s wall-clock deadline with `timeout_at`.
+  - `crates/mew-provider-{anthropic,openai,responses}/src/lib.rs`: configured `connect_timeout(15s)` and `pool_idle_timeout(90s)` on `reqwest::Client`. In Anthropic: cleared `current_event` on every `data:` line, added `handle_message_start` capturing input/cache tokens, and set `current_reasoning_part` on `redacted_thinking` so `content_block_stop` emits `PartEnd` + unit tests.
+  - Left `crates/mew-agent/src/manifest.rs` unchanged after confirming `tiktoken` 3.8.3 already caches `&'static CoreBpe` internally.
+- Verified:
+  - Phase 3 (`4874b0b`): `mew-daemon --lib -- outbox remote terminal attachments files` passed (after updating `failed_device_revocation_keeps_the_authorized_device` to `chmod 0o555` parent dir on Unix) and pre-commit hook passed.
+  - Phase 4 (isolated temp `MEW_*_DIR`): `mew-provider-anthropic` 20/20, `mew-provider-openai` 24/24, `mew-provider-responses` 53/53, `mew-agent` targeted suite 155/155 (149/155 sandboxed + 6/6 isolated-python tests with `sandbox-exec` access).
+  - Workspace gates: `cargo --config 'build.rustc-wrapper=""' fmt --all -- --check`, `RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER="" cargo clippy --offline --locked --all -- -D warnings`, `bash scripts/arch-check.sh`, and `theme_codegen -- --check` (all passed).
+- Deferred: `Session::prompt_receipts` cap, `SessionManager::idle_list_cache`, sqlite/blob store migration, splitting `mew-daemon/src/lib.rs` and `mew-mobile-core/src/lib.rs`, binary PTY / QUIC multi-stream, schema codegen, collapsing `mew-mobile-core`/`DaemonClient` into `mew-client-core`, and re-running `pnpm` checks when online.

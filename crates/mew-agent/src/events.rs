@@ -146,9 +146,11 @@ impl Agent {
                     if field == "text" || field.is_empty() {
                         p.text.push_str(delta);
                     } else if field == "signature" {
-                        p.signature = Some(delta.to_string());
+                        p.signature.get_or_insert_with(String::new).push_str(delta);
                     } else if field == "encrypted_content" {
-                        p.encrypted_content = Some(delta.to_string());
+                        p.encrypted_content
+                            .get_or_insert_with(String::new)
+                            .push_str(delta);
                     }
                 }
                 Part::ToolCall(ref mut p) => match field {
@@ -237,6 +239,56 @@ impl Agent {
                 manifest,
                 nested_tool_calls: Vec::new(),
             }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mew_message::{PartBase, ReasoningPart};
+
+    #[test]
+    fn reasoning_signature_and_encrypted_content_deltas_append() {
+        let part_id = ulid::Ulid::new();
+        let mut msg = Message {
+            id: ulid::Ulid::new(),
+            session_id: ulid::Ulid::new(),
+            role: Role::Assistant,
+            parts: vec![Part::Reasoning(ReasoningPart {
+                base: PartBase {
+                    id: part_id,
+                    message_id: ulid::Ulid::new(),
+                    session_id: ulid::Ulid::new(),
+                },
+                text: String::new(),
+                signature: None,
+                encrypted_content: None,
+                provider_item_id: None,
+            })],
+            time: Time {
+                created: 0,
+                completed: None,
+            },
+            assistant: None,
+        };
+        let agent = Agent::new(
+            std::sync::Arc::new(mew_provider_fake::FakeProvider::new(vec![])),
+            std::sync::Arc::new(mew_hooks::NopDispatcher),
+            None,
+            vec![],
+            None,
+        );
+        agent.apply_delta(&mut msg, part_id, "signature", "sig-part-1");
+        agent.apply_delta(&mut msg, part_id, "signature", "-part-2");
+        agent.apply_delta(&mut msg, part_id, "encrypted_content", "enc-1");
+        agent.apply_delta(&mut msg, part_id, "encrypted_content", "-enc-2");
+        match &msg.parts[0] {
+            Part::Reasoning(rp) => {
+                assert_eq!(rp.signature.as_deref(), Some("sig-part-1-part-2"));
+                assert_eq!(rp.encrypted_content.as_deref(), Some("enc-1-enc-2"));
+            }
+            other => panic!("expected reasoning part, got {other:?}"),
         }
     }
 }
