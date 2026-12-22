@@ -20,7 +20,7 @@ pub struct ClientSender {
 pub struct ClientFrames(pub(crate) mpsc::Receiver<ClientFrame>);
 
 pub(crate) struct ClientFrame {
-    pub(crate) json: String,
+    pub(crate) json: Arc<str>,
     // Keep bytes charged until the socket finishes writing this frame.
     pub(crate) budget: OwnedSemaphorePermit,
 }
@@ -46,8 +46,19 @@ impl ClientSender {
     pub(crate) fn send_ref(&self, message: &ServerMessage) -> Result<()> {
         let result = (|| {
             ensure!(!self.lifetime.is_cancelled(), "connection closed");
-            let json = mew_protocol::encode_json(message)?;
-            let bytes = u32::try_from(json.capacity())?;
+            let json: Arc<str> = Arc::from(mew_protocol::encode_json(message)?);
+            self.send_encoded(json)
+        })();
+        if result.is_err() {
+            self.lifetime.cancel();
+        }
+        result
+    }
+
+    pub(crate) fn send_encoded(&self, json: Arc<str>) -> Result<()> {
+        let result = (|| {
+            ensure!(!self.lifetime.is_cancelled(), "connection closed");
+            let bytes = u32::try_from(json.len())?;
             let budget = self.bytes.clone().try_acquire_many_owned(bytes)?;
             self.sender
                 .try_send(ClientFrame { json, budget })
@@ -66,8 +77,8 @@ impl ClientSender {
             _ = self.lifetime.cancelled() => Err(anyhow::anyhow!("connection closed")),
             result = tokio::time::timeout(WRITE_TIMEOUT, async {
                 let budget = self.history_slot.clone().acquire_owned().await?;
-                let json = mew_protocol::encode_json(&message)?;
-                ensure!(json.capacity() <= MAX_QUEUED_BYTES, "history frame exceeds client queue");
+                let json: Arc<str> = Arc::from(mew_protocol::encode_json(&message)?);
+                ensure!(json.len() <= MAX_QUEUED_BYTES, "history frame exceeds client queue");
                 self.sender.send(ClientFrame { json, budget }).await
                     .map_err(|_| anyhow::anyhow!("connection closed"))
             }) => result.unwrap_or_else(|error| Err(error.into())),
@@ -132,4 +143,19 @@ async fn live_events_queue_while_the_next_history_page_waits_for_its_slot() {
         }
     ));
     assert!(!lifetime.is_cancelled());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn send_encoded_shares_arc_and_charges_len() {
+    let lifetime = CancellationToken::new();
+    let (sender, mut receiver) = ClientSender::channel(lifetime);
+    let mut padded = String::with_capacity(4096);
+    padded.push_str(r#"{"type":"ping"}"#);
+    let shared: Arc<str> = Arc::from(padded);
+    let expected_len = shared.len();
+    sender.send_encoded(Arc::clone(&shared)).unwrap();
+    let frame = receiver.0.recv().await.unwrap();
+    assert!(Arc::ptr_eq(&frame.json, &shared));
+    assert_eq!(frame.json.len(), expected_len);
 }

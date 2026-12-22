@@ -10,6 +10,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "iroh")]
 use std::time::Duration;
 
 pub use mew_protocol::RemoteScope;
@@ -387,8 +388,18 @@ pub struct RemotePairing {
 /// Persistence boundary for remote access state. The raw pairing token exists
 /// only in the invite payload and is never written to disk or logs.
 pub struct RemoteAccessStore {
-    state: Mutex<RemoteAccessState>,
+    state: Mutex<CachedRemoteState>,
     path: PathBuf,
+}
+
+struct CachedRemoteState {
+    data: RemoteAccessState,
+    stamp: Option<(std::time::SystemTime, u64)>,
+}
+
+fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl std::fmt::Debug for RemoteAccessStore {
@@ -401,42 +412,58 @@ impl std::fmt::Debug for RemoteAccessStore {
 
 impl RemoteAccessStore {
     pub fn load(path: PathBuf) -> Result<Self> {
-        let state = if path.exists() {
+        let (state, stamp) = if path.exists() {
+            let stamp = file_stamp(&path);
             let bytes = std::fs::read(&path)
                 .with_context(|| format!("read remote access state {}", path.display()))?;
-            serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            let parsed = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 tracing::warn!(%error, path = %path.display(), "remote access state is invalid; starting disabled");
                 RemoteAccessState::default()
-            })
+            });
+            (parsed, stamp)
         } else {
-            RemoteAccessState::default()
+            (RemoteAccessState::default(), None)
         };
         Ok(Self {
-            state: Mutex::new(state),
+            state: Mutex::new(CachedRemoteState { data: state, stamp }),
             path,
         })
     }
 
     pub fn new(path: PathBuf) -> Self {
         Self {
-            state: Mutex::new(RemoteAccessState::default()),
+            state: Mutex::new(CachedRemoteState {
+                data: RemoteAccessState::default(),
+                stamp: None,
+            }),
             path,
         }
     }
 
     /// Refresh state written by another process, such as `mew pair` while a
-    /// daemon is already running. Pairing state is intentionally file-backed
-    /// so the short-lived CLI command does not need to reach into the daemon.
+    /// daemon is already running. Skips reading and JSON-parsing when the
+    /// file's `(mtime, len)` stamp matches the cached state.
     fn refresh_from_disk(&self) -> Result<()> {
-        if !self.path.exists() {
-            *self.state.lock().expect("remote state mutex poisoned") = RemoteAccessState::default();
+        let current_stamp = file_stamp(&self.path);
+        {
+            let guard = self.state.lock().expect("remote state mutex poisoned");
+            if current_stamp == guard.stamp {
+                return Ok(());
+            }
+        }
+        if current_stamp.is_none() {
+            let mut guard = self.state.lock().expect("remote state mutex poisoned");
+            guard.data = RemoteAccessState::default();
+            guard.stamp = None;
             return Ok(());
         }
         let bytes = std::fs::read(&self.path)
             .with_context(|| format!("read remote access state {}", self.path.display()))?;
         let state = serde_json::from_slice(&bytes)
             .with_context(|| format!("decode remote access state {}", self.path.display()))?;
-        *self.state.lock().expect("remote state mutex poisoned") = state;
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
+        guard.data = state;
+        guard.stamp = file_stamp(&self.path).or(current_stamp);
         Ok(())
     }
 
@@ -444,10 +471,18 @@ impl RemoteAccessStore {
         self.state
             .lock()
             .expect("remote state mutex poisoned")
+            .data
             .clone()
     }
 
     pub fn read_state(&self) -> Result<RemoteAccessState> {
+        let current_stamp = file_stamp(&self.path);
+        {
+            let guard = self.state.lock().expect("remote state mutex poisoned");
+            if current_stamp == guard.stamp {
+                return Ok(guard.data.clone());
+            }
+        }
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
         Ok(self.snapshot())
@@ -461,11 +496,11 @@ impl RemoteAccessStore {
     ) -> Result<()> {
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
-        let mut state = self.state.lock().expect("remote state mutex poisoned");
-        state.enabled = enabled;
-        state.mode = mode;
-        state.endpoint_id = endpoint_id;
-        self.save_locked(&state)
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
+        guard.data.enabled = enabled;
+        guard.data.mode = mode;
+        guard.data.endpoint_id = endpoint_id;
+        self.save_locked(&mut guard)
     }
 
     /// Remember the remote toggle independently of whether a listener is live.
@@ -473,9 +508,9 @@ impl RemoteAccessStore {
     pub fn set_auto_start(&self, enabled: bool) -> Result<()> {
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
-        let mut state = self.state.lock().expect("remote state mutex poisoned");
-        state.auto_start = enabled;
-        self.save_locked(&state)
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
+        guard.data.auto_start = enabled;
+        self.save_locked(&mut guard)
     }
 
     pub fn revoke(&self, device_id: &str, now: u64) -> Result<bool> {
@@ -485,22 +520,27 @@ impl RemoteAccessStore {
     pub(crate) fn revoke_as(&self, device_id: &str, now: u64, actor: Option<&str>) -> Result<bool> {
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
-        let mut state = self.state.lock().expect("remote state mutex poisoned");
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
         if let Some(actor) = actor {
             anyhow::ensure!(
-                state.enabled
-                    && state
+                guard.data.enabled
+                    && guard
+                        .data
                         .active_devices(now)
                         .any(|device| device.node_id == actor
                             && device.scope == RemoteScope::Control),
                 "this device no longer has full control"
             );
         }
-        let mut next = state.clone();
+        let mut next = guard.data.clone();
         let changed = next.revoke(device_id, now);
         if changed {
-            self.save_locked(&next)?;
-            *state = next;
+            let mut next_cached = CachedRemoteState {
+                data: next,
+                stamp: guard.stamp,
+            };
+            self.save_locked(&mut next_cached)?;
+            *guard = next_cached;
         }
         Ok(changed)
     }
@@ -508,9 +548,9 @@ impl RemoteAccessStore {
     pub fn revoke_all(&self, now: u64) -> Result<()> {
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
-        let mut state = self.state.lock().expect("remote state mutex poisoned");
-        state.revoke_all(now);
-        self.save_locked(&state)
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
+        guard.data.revoke_all(now);
+        self.save_locked(&mut guard)
     }
 
     pub fn create_pairing(&self, scope: RemoteScope, now: u64, ttl_secs: u64) -> Result<String> {
@@ -528,10 +568,10 @@ impl RemoteAccessStore {
             created_at: now,
             expires_at: now.saturating_add(ttl_secs),
         };
-        let mut state = self.state.lock().expect("remote state mutex poisoned");
-        state.pairings.retain(|entry| entry.expires_at > now);
-        state.pairings.push(pairing);
-        self.save_locked(&state)?;
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
+        guard.data.pairings.retain(|entry| entry.expires_at > now);
+        guard.data.pairings.push(pairing);
+        self.save_locked(&mut guard)?;
         Ok(token)
     }
 
@@ -545,22 +585,22 @@ impl RemoteAccessStore {
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
         let digest = digest_token(token);
-        let mut state = self.state.lock().expect("remote state mutex poisoned");
-        let Some(index) = state.pairings.iter().position(|entry| {
+        let mut guard = self.state.lock().expect("remote state mutex poisoned");
+        let Some(index) = guard.data.pairings.iter().position(|entry| {
             entry.expires_at > now
                 && mew_protocol::local_auth::constant_time_eq(
                     entry.token_sha256.as_bytes(),
                     digest.as_bytes(),
                 )
         }) else {
-            let before = state.pairings.len();
-            state.pairings.retain(|entry| entry.expires_at > now);
-            if state.pairings.len() != before {
-                self.save_locked(&state)?;
+            let before = guard.data.pairings.len();
+            guard.data.pairings.retain(|entry| entry.expires_at > now);
+            if guard.data.pairings.len() != before {
+                self.save_locked(&mut guard)?;
             }
             return Ok(None);
         };
-        let pairing = state.pairings.remove(index);
+        let pairing = guard.data.pairings.remove(index);
         let device = RemoteDevice {
             id: format!("device_{}", ulid::Ulid::new()),
             name: device_name.trim().chars().take(80).collect(),
@@ -571,21 +611,34 @@ impl RemoteAccessStore {
             revoked_at: None,
         };
         let scope = device.scope;
-        state
+        guard
+            .data
             .devices
             .retain(|existing| existing.node_id != node_id || existing.revoked_at.is_some());
-        state.devices.push(device);
-        self.save_locked(&state)?;
+        guard.data.devices.push(device);
+        self.save_locked(&mut guard)?;
         Ok(Some(scope))
     }
 
     pub fn authorize_device(&self, node_id: &str, now: u64) -> Result<Option<RemoteScope>> {
+        let current_stamp = file_stamp(&self.path);
+        {
+            let guard = self.state.lock().expect("remote state mutex poisoned");
+            if current_stamp == guard.stamp {
+                return Ok(guard
+                    .data
+                    .active_devices(now)
+                    .find(|device| device.node_id == node_id)
+                    .map(|device| device.scope));
+            }
+        }
         let _lock = self.acquire_file_lock()?;
         self.refresh_from_disk()?;
         Ok(self
             .state
             .lock()
             .expect("remote state mutex poisoned")
+            .data
             .active_devices(now)
             .find(|device| device.node_id == node_id)
             .map(|device| device.scope))
@@ -614,9 +667,10 @@ impl RemoteAccessStore {
         self.authorize_device(node_id, now)
     }
 
-    fn save_locked(&self, state: &RemoteAccessState) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(state)?;
+    fn save_locked(&self, guard: &mut CachedRemoteState) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(&guard.data)?;
         mew_protocol::local_auth::write_private_file(&self.path, &bytes)?;
+        guard.stamp = file_stamp(&self.path);
         Ok(())
     }
 
@@ -630,24 +684,20 @@ pub(crate) fn acquire_file_lock(path: &Path) -> Result<RemoteFileLock> {
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    for _ in 0..100 {
-        match std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&lock_path)
-        {
-            Ok(_) => return Ok(RemoteFileLock { path: lock_path }),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    anyhow::bail!("timed out waiting for remote access state lock")
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("open remote access lock {}", lock_path.display()))?;
+    file.lock()
+        .with_context(|| format!("lock remote access state {}", lock_path.display()))?;
+    Ok(RemoteFileLock { _file: file })
 }
 
 pub(crate) struct RemoteFileLock {
-    path: PathBuf,
+    _file: std::fs::File,
 }
 
 #[derive(Debug, Clone)]
@@ -727,11 +777,8 @@ impl RemoteDeviceManager {
     }
 }
 
-impl Drop for RemoteFileLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
+// Dropping `RemoteFileLock` closes `_file`, releasing the kernel flock without
+// unlinking the inode so concurrent waiters synchronize on the same file.
 
 fn digest_token(token: &str) -> String {
     let mut digest = Sha256::new();
@@ -996,15 +1043,50 @@ mod tests {
     fn failed_device_revocation_keeps_the_authorized_device() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("remote.json");
-        let store = RemoteAccessStore::new(path);
+        let store = RemoteAccessStore::new(path.clone());
         let token = store.create_pairing(RemoteScope::Control, 100, 60).unwrap();
         store
             .authorize_token(&token, "phone", "My phone", 101)
             .unwrap();
         let device = store.snapshot().devices[0].id.clone();
-        std::fs::create_dir(root.path().join("remote.json.tmp")).unwrap();
-        assert!(store.revoke(&device, 102).is_err());
+        // Make the destination a read-only parent directory so rename fails cleanly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(root.path()).unwrap().permissions();
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let err = store.revoke(&device, 102);
+            std::fs::set_permissions(root.path(), orig).unwrap();
+            assert!(err.is_err());
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(store.revoke(&device, 102).is_err());
+        }
         assert_eq!(store.snapshot().active_devices(103).count(), 1);
+    }
+
+    #[test]
+    fn flock_releases_cleanly_and_authorize_device_sees_external_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("remote.json");
+        let a = RemoteAccessStore::new(path.clone());
+        let b = RemoteAccessStore::new(path.clone());
+        let token = b.create_pairing(RemoteScope::Observe, 100, 60).unwrap();
+        // Repeated locks never collide or leave stale lock errors.
+        let lock1 = a.acquire_file_lock().unwrap();
+        drop(lock1);
+        let lock2 = b.acquire_file_lock().unwrap();
+        drop(lock2);
+        // External write by `b` is observed by `a` on authorize_device.
+        assert_eq!(a.authorize_device("peer-x", 101).unwrap(), None);
+        b.authorize_token(&token, "peer-x", "X", 102).unwrap();
+        assert_eq!(
+            a.authorize_device("peer-x", 103).unwrap(),
+            Some(RemoteScope::Observe)
+        );
     }
 
     #[test]

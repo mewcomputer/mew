@@ -1581,6 +1581,9 @@ where
                                 })
                                 .await
                             {
+                                let failed_id = session.id.clone();
+                                drop(session);
+                                let _ = session_manager.delete(&failed_id, None, None).await;
                                 session_failure(
                                     mew_protocol::SessionOperation::Create,
                                     None,
@@ -1592,6 +1595,9 @@ where
                                 .assign_session(&session.id, Some(group_id.to_owned()))
                                 .await
                             {
+                                let failed_id = session.id.clone();
+                                drop(session);
+                                let _ = session_manager.delete(&failed_id, None, None).await;
                                 session_failure(
                                     mew_protocol::SessionOperation::Create,
                                     None,
@@ -3120,41 +3126,51 @@ where
                 filename: _,
                 data_base64,
             } => {
-                use base64::Engine;
-                match base64::engine::general_purpose::STANDARD.decode(data_base64.trim()) {
-                    Ok(bytes) => {
-                        let size = bytes.len() as u64;
-                        match mew_session::BlobStore::default_store().put(&bytes) {
-                            Ok(id) => reply(ServerMessage::AttachmentUploaded {
-                                request_id,
-                                url: mew_session::blob_url(&id),
-                                id,
-                                mime,
-                                size,
-                            }),
-                            Err(error) => reply(ServerMessage::Error {
-                                message: format!("attachment upload failed: {error}"),
-                            }),
-                        }
-                    }
+                let res = tokio::task::spawn_blocking(move || {
+                    use base64::Engine;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(data_base64.trim())
+                        .map_err(|error| format!("invalid attachment base64: {error}"))?;
+                    let size = bytes.len() as u64;
+                    let id = mew_session::BlobStore::default_store()
+                        .put(&bytes)
+                        .map_err(|error| format!("attachment upload failed: {error}"))?;
+                    Ok::<_, String>((id, size))
+                })
+                .await;
+                match res {
+                    Ok(Ok((id, size))) => reply(ServerMessage::AttachmentUploaded {
+                        request_id,
+                        url: mew_session::blob_url(&id),
+                        id,
+                        mime,
+                        size,
+                    }),
+                    Ok(Err(message)) => reply(ServerMessage::Error { message }),
                     Err(error) => reply(ServerMessage::Error {
-                        message: format!("invalid attachment base64: {error}"),
+                        message: format!("attachment upload failed: {error}"),
                     }),
                 }
             }
             ClientMessage::GetAttachment { request_id, id } => {
-                use base64::Engine;
-                match mew_session::BlobStore::default_store().get(&id) {
-                    Ok(bytes) => {
-                        let size = bytes.len() as u64;
-                        let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        reply(ServerMessage::AttachmentData {
-                            request_id,
-                            id,
-                            data_base64,
-                            size,
-                        });
-                    }
+                let res = tokio::task::spawn_blocking(move || {
+                    use base64::Engine;
+                    let bytes = mew_session::BlobStore::default_store()
+                        .get(&id)
+                        .map_err(|error| format!("attachment read failed: {error}"))?;
+                    let size = bytes.len() as u64;
+                    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    Ok::<_, String>((id, data_base64, size))
+                })
+                .await;
+                match res {
+                    Ok(Ok((id, data_base64, size))) => reply(ServerMessage::AttachmentData {
+                        request_id,
+                        id,
+                        data_base64,
+                        size,
+                    }),
+                    Ok(Err(message)) => reply(ServerMessage::Error { message }),
                     Err(error) => reply(ServerMessage::Error {
                         message: format!("attachment read failed: {error}"),
                     }),
@@ -5103,6 +5119,12 @@ async fn idle_summary_task(
     session_manager: std::sync::Arc<crate::session::SessionManager>,
     enabled: watch::Sender<bool>,
 ) {
+    if session_manager
+        .idle_summary_started
+        .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return;
+    }
     use std::time::Duration;
     let idle_threshold = Duration::from_secs(600); // 10 minutes
     let check_interval = Duration::from_secs(300); // 5 minutes
@@ -5740,7 +5762,7 @@ async fn send_msg<S: AsyncRead + AsyncWrite + Unpin + Send>(
         json,
         budget: _budget,
     } = msg;
-    ws_tx.send(Message::Text(json)).await?;
+    ws_tx.send(Message::Text(json.as_ref().to_owned())).await?;
     Ok(())
 }
 

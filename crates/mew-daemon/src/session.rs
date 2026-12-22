@@ -519,8 +519,24 @@ impl Session {
                 return;
             }
         }
+        let encoded: Option<Arc<str>> = {
+            let clients = self.clients.lock().await;
+            if clients.is_empty() {
+                None
+            } else {
+                match mew_protocol::encode_json(&msg) {
+                    Ok(json) => Some(Arc::from(json)),
+                    Err(_) => {
+                        return;
+                    }
+                }
+            }
+        };
+        let Some(encoded) = encoded else {
+            return;
+        };
         let mut clients = self.clients.lock().await;
-        clients.retain(|(_, sender, _)| sender.send_ref(&msg).is_ok());
+        clients.retain(|(_, sender, _)| sender.send_encoded(Arc::clone(&encoded)).is_ok());
     }
 
     /// Cancel the current turn, if any. Also drains pending requests so the
@@ -691,6 +707,7 @@ pub struct SessionManager {
     pub(crate) auto_title_enabled: tokio::sync::watch::Sender<bool>,
     pub(crate) auto_summary_enabled: tokio::sync::watch::Sender<bool>,
     pub(crate) automation_initialized: AtomicBool,
+    pub(crate) idle_summary_started: AtomicBool,
     automation_lock: Mutex<()>,
     pub(crate) automation_error: Option<String>,
     pub(crate) web_search: tokio::sync::watch::Sender<mew_config::WebSearchConfig>,
@@ -1089,6 +1106,7 @@ impl SessionManager {
             auto_title_enabled: tokio::sync::watch::channel(automation.auto_title_enabled).0,
             auto_summary_enabled: tokio::sync::watch::channel(automation.auto_summary_enabled).0,
             automation_initialized: AtomicBool::new(automation_initialized),
+            idle_summary_started: AtomicBool::new(false),
             automation_lock: Mutex::new(()),
             automation_error,
             // Seeded from `config.toml` by the caller right after construction.
@@ -1499,7 +1517,14 @@ impl SessionManager {
             return false;
         }
         active.remove(&session.id);
-        // Keep the resume lock: an attach may already be waiting on it.
+        drop(active);
+        self.python_sessions.lock().await.remove(&session.id);
+        let mut loading = self.loading.lock().await;
+        if let Some(lock) = loading.get(&session.id) {
+            if Arc::strong_count(lock) == 1 {
+                loading.remove(&session.id);
+            }
+        }
         true
     }
 

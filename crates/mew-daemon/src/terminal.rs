@@ -9,11 +9,11 @@ use anyhow::{Context, Result};
 use mew_pty::PtySession;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
-use std::time::Duration;
 
-const READ_POLL: Duration = Duration::from_millis(25);
+const COMMAND_QUEUE_CAP: usize = 128;
+const EVENT_QUEUE_CAP: usize = 128;
 
 #[derive(Debug)]
 pub enum TerminalEvent {
@@ -22,33 +22,35 @@ pub enum TerminalEvent {
     Failed(String),
 }
 
-enum TerminalCommand {
+enum WorkerMessage {
     Input(Vec<u8>),
     Resize { rows: u16, cols: u16 },
     Close,
+    PtyOutput(Vec<u8>),
+    PtyEof,
 }
 
 /// A handle to one daemon-owned shell process.
 pub struct TerminalHandle {
     pub id: String,
-    command_tx: Sender<TerminalCommand>,
+    command_tx: SyncSender<WorkerMessage>,
 }
 
 impl TerminalHandle {
     pub fn send_input(&self, bytes: Vec<u8>) -> Result<()> {
         self.command_tx
-            .send(TerminalCommand::Input(bytes))
+            .send(WorkerMessage::Input(bytes))
             .context("terminal worker is closed")
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         self.command_tx
-            .send(TerminalCommand::Resize { rows, cols })
+            .send(WorkerMessage::Resize { rows, cols })
             .context("terminal worker is closed")
     }
 
     pub fn close(&self) {
-        let _ = self.command_tx.send(TerminalCommand::Close);
+        let _ = self.command_tx.try_send(WorkerMessage::Close);
     }
 }
 
@@ -59,13 +61,14 @@ pub fn spawn(
     cols: u16,
 ) -> Result<(TerminalHandle, Receiver<TerminalEvent>)> {
     let id = ulid::Ulid::new().to_string();
-    let (command_tx, command_rx) = mpsc::channel();
-    let (event_tx, event_rx) = mpsc::channel();
+    let (command_tx, command_rx) = mpsc::sync_channel(COMMAND_QUEUE_CAP);
+    let (event_tx, event_rx) = mpsc::sync_channel(EVENT_QUEUE_CAP);
+    let reader_tx = command_tx.clone();
     let cwd = cwd.to_owned();
 
     thread::Builder::new()
         .name("mew-daemon-terminal".into())
-        .spawn(move || run_worker(cwd, rows, cols, command_rx, event_tx))
+        .spawn(move || run_worker(cwd, rows, cols, command_rx, reader_tx, event_tx))
         .context("spawn terminal worker")?;
 
     Ok((TerminalHandle { id, command_tx }, event_rx))
@@ -75,8 +78,9 @@ fn run_worker(
     cwd: impl AsRef<Path>,
     rows: u16,
     cols: u16,
-    command_rx: Receiver<TerminalCommand>,
-    event_tx: Sender<TerminalEvent>,
+    worker_rx: Receiver<WorkerMessage>,
+    reader_tx: SyncSender<WorkerMessage>,
+    event_tx: SyncSender<TerminalEvent>,
 ) {
     let mut session = match PtySession::spawn(cwd.as_ref()) {
         Ok(session) => session,
@@ -111,7 +115,6 @@ fn run_worker(
         }
     };
 
-    let (read_tx, read_rx) = mpsc::channel();
     if thread::Builder::new()
         .name("mew-daemon-terminal-reader".into())
         .spawn(move || {
@@ -119,11 +122,14 @@ fn run_worker(
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => {
-                        let _ = read_tx.send(None);
+                        let _ = reader_tx.send(WorkerMessage::PtyEof);
                         break;
                     }
                     Ok(count) => {
-                        if read_tx.send(Some(buffer[..count].to_vec())).is_err() {
+                        if reader_tx
+                            .send(WorkerMessage::PtyOutput(buffer[..count].to_vec()))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -145,8 +151,8 @@ fn run_worker(
     let mut exited = false;
     let mut should_kill = false;
     while !exited {
-        match command_rx.recv_timeout(READ_POLL) {
-            Ok(TerminalCommand::Input(bytes)) => {
+        match worker_rx.recv() {
+            Ok(WorkerMessage::Input(bytes)) => {
                 if writer
                     .write_all(&bytes)
                     .and_then(|_| writer.flush())
@@ -158,37 +164,23 @@ fn run_worker(
                     break;
                 }
             }
-            Ok(TerminalCommand::Resize { rows, cols }) => {
+            Ok(WorkerMessage::Resize { rows, cols }) => {
                 if let Err(error) = session.resize(rows, cols) {
                     let _ = event_tx.send(TerminalEvent::Failed(error.to_string()));
                 }
             }
-            Ok(TerminalCommand::Close) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                should_kill = true;
-                exited = true;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-
-        loop {
-            match read_rx.try_recv() {
-                Ok(Some(bytes)) => {
-                    if event_tx.send(TerminalEvent::Output(bytes)).is_err() {
-                        should_kill = true;
-                        exited = true;
-                        break;
-                    }
-                }
-                Ok(None) => {
-                    exited = true;
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
+            Ok(WorkerMessage::PtyOutput(bytes)) => {
+                if event_tx.send(TerminalEvent::Output(bytes)).is_err() {
                     should_kill = true;
                     exited = true;
-                    break;
                 }
+            }
+            Ok(WorkerMessage::PtyEof) => {
+                exited = true;
+            }
+            Ok(WorkerMessage::Close) | Err(_) => {
+                should_kill = true;
+                exited = true;
             }
         }
     }

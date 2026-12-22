@@ -74,8 +74,9 @@ pub async fn handle_list_filesystem_dir(path: Option<String>) -> Result<ServerMe
         None | Some("") | Some("~") => home,
         Some(value) => PathBuf::from(value),
     };
-    let target = target
-        .canonicalize()
+    let target = tokio::task::spawn_blocking(move || target.canonicalize())
+        .await
+        .map_err(|e| format!("canonicalize join: {e}"))?
         .map_err(|e| format!("path canonicalize: {e}"))?;
     if !filesystem_root_allowed(&target) {
         return Err(format!(
@@ -127,9 +128,18 @@ pub async fn handle_list_dir(
         .await
         .ok_or_else(|| "session has no cwd".to_string())?;
 
-    let target = resolve_scoped(&cwd, path.as_deref())?;
+    let cwd_for_resolve = cwd.clone();
+    let (target, canon_cwd) = tokio::task::spawn_blocking(move || {
+        let target = resolve_scoped(&cwd_for_resolve, path.as_deref())?;
+        let canon_cwd = cwd_for_resolve
+            .canonicalize()
+            .unwrap_or_else(|_| cwd_for_resolve.clone());
+        Ok::<_, String>((target, canon_cwd))
+    })
+    .await
+    .map_err(|e| format!("resolve join: {e}"))??;
     let display_path = target
-        .strip_prefix(cwd.canonicalize().unwrap_or(cwd.clone()))
+        .strip_prefix(&canon_cwd)
         .unwrap_or(&target)
         .display()
         .to_string();
@@ -280,8 +290,17 @@ pub async fn handle_read_file_bytes(
     };
     let requested = path.to_owned();
     let result = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
         let target = resolve_scoped(&cwd, Some(&requested))?;
-        let meta = std::fs::metadata(&target).map_err(|e| format!("file metadata: {e}"))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(nix::libc::O_NONBLOCK);
+        }
+        let file = opts.open(&target).map_err(|e| format!("open file: {e}"))?;
+        let meta = file.metadata().map_err(|e| format!("file metadata: {e}"))?;
         if !meta.is_file() {
             return Err("not a regular file".to_string());
         }
@@ -292,7 +311,16 @@ pub async fn handle_read_file_bytes(
                 MAX_MEDIA_BYTES / (1024 * 1024)
             ));
         }
-        let bytes = std::fs::read(&target).map_err(|e| format!("read file: {e}"))?;
+        let mut bytes = Vec::with_capacity(size.min(MAX_MEDIA_BYTES) as usize);
+        file.take(MAX_MEDIA_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("read file: {e}"))?;
+        if bytes.len() as u64 > MAX_MEDIA_BYTES {
+            return Err(format!(
+                "file exceeds {} MiB limit",
+                MAX_MEDIA_BYTES / (1024 * 1024)
+            ));
+        }
         let mime = crate::attachments::mime_type_for_path(&target.to_string_lossy()).to_string();
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         Ok::<_, String>((mime, data_base64, size))
@@ -453,7 +481,10 @@ pub async fn handle_open_path(
         .await
         .ok_or_else(|| "session has no cwd".to_string())?;
 
-    let target = resolve_scoped(&cwd, Some(path))?;
+    let path_owned = path.to_owned();
+    let target = tokio::task::spawn_blocking(move || resolve_scoped(&cwd, Some(&path_owned)))
+        .await
+        .map_err(|e| format!("resolve join: {e}"))??;
 
     #[cfg(target_os = "macos")]
     let cmd = "open";
