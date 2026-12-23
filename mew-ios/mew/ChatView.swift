@@ -200,7 +200,7 @@ struct ChatView: View {
                 ReviewView(daemon: daemonNodeId, sessionId: sessionId)
             }
             .sheet(isPresented: $showsTools) {
-                ToolHistoryView(messages: store.messages)
+                ToolHistoryView(messages: store.messages, liveNestedCalls: store.liveNestedCalls)
             }
             .sheet(isPresented: $showsActivity) {
                 ActivityView(daemon: daemonNodeId, sessionId: sessionId)

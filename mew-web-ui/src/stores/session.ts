@@ -65,6 +65,8 @@ export type MessagePart =
       input: unknown;
       state: ToolDisplayState;
       output?: string;
+      isError?: boolean;
+      images?: Array<{ mime: string; data: string }>;
       nestedCalls?: NestedToolCall[];
       time?: { start: number; end: number | null };
     }
@@ -167,6 +169,11 @@ function wirePartToMessagePart(part: Part, role?: Message["role"]): MessagePart 
           : part.state.status === "error"
             ? part.state.error
             : undefined;
+      const isError = part.state.status === "error";
+      const images =
+        part.state.status === "completed" && part.state.images?.length
+          ? part.state.images
+          : undefined;
       return {
         type: "tool-call",
         partId: part.id,
@@ -175,6 +182,8 @@ function wirePartToMessagePart(part: Part, role?: Message["role"]): MessagePart 
         input: part.state.input,
         state,
         output,
+        ...(isError ? { isError: true } : {}),
+        ...(images ? { images } : {}),
         time: part.state.time,
       };
     }
@@ -1049,6 +1058,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ? part.state.error
             : undefined;
 
+      const isError = part.state.status === "error";
+      const images =
+        part.state.status === "completed" && part.state.images?.length
+          ? part.state.images
+          : undefined;
+
       set((s) => {
         const msgs = [...s.messages];
         let previousCallId: string | undefined;
@@ -1062,8 +1077,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           if (existing.type !== "tool-call") continue;
           previousCallId = existing.callId;
           const parts = [...msg.parts];
-          parts[index] = { ...existing, partId, callId, toolName: part.tool_name, state: newState,
-            input: part.state.input, time: part.state.time, ...(output !== undefined ? { output } : {}) };
+          parts[index] = {
+            ...existing,
+            partId,
+            callId,
+            toolName: part.tool_name,
+            state: newState,
+            input: part.state.input,
+            time: part.state.time,
+            ...(output !== undefined ? { output } : {}),
+            isError,
+            ...(images ? { images } : {}),
+          };
           msgs[i] = { ...msg, parts };
           break;
         }

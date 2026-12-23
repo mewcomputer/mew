@@ -1683,4 +1683,37 @@ final class MultinodeParityTests: XCTestCase {
         XCTAssertEqual(AppStore.deriveContextTokens(from: [assistantWithManifest]), 18_000)
         XCTAssertNil(AppStore.deriveContextTokens(from: [assistantWithManifest, compactionMsg]))
     }
+
+    func testPythonActivitySummaryAndOrphanNestedToolEnd() {
+        let pyPart = MessagePart(
+            id: "py1", kind: .toolCall, text: nil,
+            toolName: "python", toolState: "completed",
+            toolInput: #"{"source":"tools.read({'path': 'src/main.rs'})\ntools.call('grep', {'pattern': 'needle'})"}"#,
+            toolOutput: "ok", toolError: nil, toolCallId: "call-py",
+            toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil,
+            compactionRemoved: nil, fileName: nil, fileMime: nil, fileUrl: nil,
+            artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil,
+            nestedCalls: []
+        )
+        XCTAssertEqual(ToolActivity.title(pyPart), "read main.rs, grep")
+        XCTAssertEqual(ToolActivity.summary([pyPart]), "Ran 1 Python cell")
+
+        let nested = [NestedToolCallInfo(
+            parentCallId: "call-py", callId: "n1", toolName: "read",
+            input: #"{"path":"crates/mew-daemon/src/session.rs"}"#,
+            state: "completed", error: nil, outputBytes: 2048
+        )]
+        XCTAssertEqual(ToolActivity.pythonSummary(part: pyPart, nestedCalls: nested), "read session.rs")
+
+        let store = AppStore()
+        store.selectedDaemonId = DaemonId(nodeId: "node-1")
+        store.selectedSessionId = "s1"
+        store.handleEvent(.nestedToolEnded(
+            daemon: "node-1", sessionId: "s1", parentCallId: "call-py",
+            callId: "orphan-1", success: false, error: "boom", outputBytes: 0
+        ))
+        XCTAssertEqual(store.liveNestedCalls["call-py"]?.first?.callId, "orphan-1")
+        XCTAssertEqual(store.liveNestedCalls["call-py"]?.first?.state, "error")
+        XCTAssertEqual(store.liveNestedCalls["call-py"]?.first?.error, "boom")
+    }
 }

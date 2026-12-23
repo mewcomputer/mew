@@ -302,6 +302,7 @@ export type ToolState =
       status: "completed";
       input: unknown;
       output: string;
+      images?: Array<{ mime: string; data: string }>;
       time: { start: number; end: number | null };
     }
   | {

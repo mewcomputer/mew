@@ -27,4 +27,17 @@ describe("parsePythonCalls", () => {
     const calls = parsePythonCalls("tools.read({'path': 'a'})\ntools.read({'path': 'b'})\ntools.write({'path': 'c'})\ntools.write({'path': 'd'})");
     expect(describePythonCalls(calls)).toBe("read a, read b, write c");
   });
+
+  it("handles tools.call and multiline arguments", () => {
+    const source = [
+      "tools.read(",
+      "    {'file_path': 'src/main.rs'}",
+      ")",
+      "tools.call('grep', {'pattern': 'needle'})",
+    ].join("\n");
+    expect(parsePythonCalls(source)).toEqual([
+      { name: "read", target: "src/main.rs" },
+      { name: "grep", target: "needle" },
+    ]);
+  });
 });

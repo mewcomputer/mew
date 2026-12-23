@@ -10,7 +10,7 @@ export interface PythonCall {
 
 const CALL_PATTERN = /tools\.([a-z_]+)\s*\(/g;
 const STRING_PATTERN = /(['"])(?:\\.|(?!\1).)*\1/g;
-const TARGET_KEYS = /["'](path|file_path|file|pattern|command|url)["']\s*:\s*["']([^"']*)["']/;
+const TARGET_KEYS = /["'](path|file_path|file|pattern|command|url|query)["']\s*:\s*["']([^"']*)["']/;
 const FIRST_QUOTED = /["']([^"']+)["']/;
 
 /** Ranges of string literals, so `"tools.read()"` in a message is not a call. */
@@ -22,9 +22,33 @@ function stringRanges(source: string): [number, number][] {
   return ranges;
 }
 
-/** The first argument of a call, favouring a path-like key. */
+/** Extract the call argument slice up to its matching closing paren (capped). */
+function argumentSlice(rest: string): string {
+  let depth = 1;
+  let quote: string | null = null;
+  const limit = Math.min(rest.length, 400);
+  for (let i = 0; i < limit; i++) {
+    const ch = rest[i]!;
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth === 0) return rest.slice(0, i);
+    }
+  }
+  return rest.slice(0, limit);
+}
+
+/** The first argument of a call, favouring a path-like key across lines. */
 function firstArgument(rest: string): string {
-  const argument = rest.split("\n")[0] ?? "";
+  const argument = argumentSlice(rest);
   const keyed = argument.match(TARGET_KEYS);
   if (keyed?.[2]) return keyed[2];
   return argument.match(FIRST_QUOTED)?.[1] ?? "";
@@ -34,11 +58,22 @@ export function parsePythonCalls(source: string): PythonCall[] {
   const calls: PythonCall[] = [];
   const ranges = stringRanges(source);
   for (const match of source.matchAll(CALL_PATTERN)) {
-    const name = match[1];
+    const rawName = match[1];
     const index = match.index ?? 0;
-    if (!name) continue;
+    if (!rawName) continue;
     if (ranges.some(([start, end]) => index >= start && index < end)) continue;
-    const target = firstArgument(source.slice(index + match[0].length));
+    const afterParen = source.slice(index + match[0].length);
+    let name = rawName;
+    let target = "";
+    if (rawName === "call") {
+      const slice = argumentSlice(afterParen);
+      const dynamic = slice.match(/^\s*["']([^"']+)["']\s*(?:,([\s\S]*))?$/);
+      if (!dynamic?.[1]) continue;
+      name = dynamic[1];
+      target = dynamic[2] ? firstArgument(dynamic[2] + ")") : "";
+    } else {
+      target = firstArgument(afterParen);
+    }
     if (!calls.some((call) => call.name === name && call.target === target)) {
       calls.push({ name, target });
     }

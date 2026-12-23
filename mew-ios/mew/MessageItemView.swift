@@ -449,6 +449,7 @@ private struct WorkGroupRow: View {
 
 struct ToolHistoryView: View {
     let messages: [ChatMessage]
+    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mewTheme) private var theme
@@ -472,7 +473,7 @@ struct ToolHistoryView: View {
                         description: Text(search.isEmpty ? "Tool activity from this conversation appears here." : "Try a tool name or text from its input or output."))
                 } else {
                     List(tools, id: \.id) { part in
-                        ToolCallRow(part: part, expandedCalls: $expandedCalls)
+                        ToolCallRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls)
                             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                             .listRowBackground(Color.clear)
                     }
@@ -496,6 +497,381 @@ struct ToolHistoryView: View {
 
 /// Compact, expandable row representing a `.toolCall` part.
 private struct ToolCallRow: View {
+    let part: MessagePart
+    @Binding var expandedCalls: Set<String>
+    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+
+    var body: some View {
+        if part.toolName == "python" {
+            PythonCellRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls)
+        } else {
+            GenericToolCallRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls)
+        }
+    }
+}
+
+/// Glanceable code-mode row: quiet 1-line summary with `py` badge, 1 live or
+/// error/reset sub-line when collapsed, and a 2-tab drawer (`Calls` with
+/// integrated output/error, and `Code` with extracted source + copy).
+private struct PythonCellRow: View {
+    let part: MessagePart
+    @Binding var expandedCalls: Set<String>
+    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.mewTheme) private var theme
+    @State private var activeTab: Tab = .calls
+    @State private var openNested = Set<String>()
+    @State private var copiedTarget: CopyTarget?
+
+    private enum Tab { case calls, code }
+    private enum CopyTarget { case output, code }
+
+    private var expanded: Bool { expandedCalls.contains(part.id) }
+    private var nestedCalls: [NestedToolCallInfo] {
+        AppStore.mergeNestedCalls(for: part, live: liveNestedCalls)
+    }
+    private var summary: String {
+        ToolActivity.pythonSummary(part: part, nestedCalls: nestedCalls)
+    }
+    private var source: String? {
+        ToolActivity.pythonSource(from: part.toolInput)
+    }
+    private var activeNestedLine: String? {
+        guard part.toolState == "running",
+              let active = nestedCalls.reversed().first(where: { $0.state == "running" }) else { return nil }
+        if let target = ToolActivity.nestedTarget(input: active.input) {
+            return "\(active.toolName) \(target)"
+        }
+        return active.toolName
+    }
+    private var errorText: String? {
+        if let error = part.toolError, !error.isEmpty { return error }
+        return nil
+    }
+    private var isReset: Bool {
+        let combined = [errorText, part.toolOutput].compactMap { $0 }.joined(separator: "\n")
+        return combined.range(
+            of: #"session state was lost|worker (?:restarted|exited|stopped)|python (?:was cancelled|timed out|reset)|reset required"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+    private var errorPreview: String? {
+        guard part.toolState == "error" || errorText != nil else { return nil }
+        let raw = errorText ?? part.toolOutput ?? ""
+        return raw.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                withAnimation(Theme.Motion.value(Theme.Motion.disclosure, reduced: reduceMotion)) {
+                    if expanded { expandedCalls.remove(part.id) } else { expandedCalls.insert(part.id) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("py")
+                        .font(.mewMono(11).weight(.semibold))
+                        .foregroundStyle(theme.textAccent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(theme.textAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                    statusDot
+
+                    Text(summary)
+                        .font(.subheadline)
+                        .foregroundStyle(part.toolState == "error" ? theme.textError : theme.foreground)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if !nestedCalls.isEmpty {
+                        Text("\(nestedCalls.count) call\(nestedCalls.count == 1 ? "" : "s")")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if part.toolState == "running" {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            durationLabel(now: context.date)
+                        }
+                    } else if part.toolTimeEnd != nil {
+                        durationLabel(now: Date())
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(part.toolState ?? "pending")
+
+            if !expanded, let line = activeNestedLine {
+                HStack(spacing: 6) {
+                    Text("↳")
+                    Text(line)
+                        .font(.mewMono(11))
+                        .lineLimit(1)
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 30)
+                .padding(.bottom, 2)
+            } else if !expanded, let preview = errorPreview {
+                Button {
+                    withAnimation(Theme.Motion.value(Theme.Motion.disclosure, reduced: reduceMotion)) {
+                        activeTab = .calls
+                        expandedCalls.insert(part.id)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isReset { Text("↻") }
+                        Text(preview)
+                            .lineLimit(1)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(isReset ? theme.textWarning : theme.textError)
+                    .padding(.leading, 30)
+                    .padding(.bottom, 2)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if expanded {
+                drawer
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(part.toolState == "error" ? theme.textError.opacity(0.4) : theme.toolBorder)
+                            .frame(width: 1)
+                            .padding(.leading, 3)
+                    }
+                    .padding(.bottom, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusDot: some View {
+        switch part.toolState ?? "" {
+        case "running":
+            ProgressView()
+                .controlSize(.mini)
+        case "error":
+            Circle().fill(theme.textError).frame(width: 7, height: 7)
+        case "completed":
+            Circle().fill(theme.textSuccess).frame(width: 7, height: 7)
+        default:
+            Circle().strokeBorder(theme.mutedForeground, lineWidth: 1).frame(width: 7, height: 7)
+        }
+    }
+
+    private func nestedColor(_ state: String) -> Color {
+        switch state {
+        case "running": return theme.textAccent
+        case "error": return theme.textError
+        default: return theme.textSuccess
+        }
+    }
+
+    private func formatBytes(_ bytes: UInt64) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
+        return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+    }
+
+    @ViewBuilder
+    private func durationLabel(now: Date) -> some View {
+        if let duration = FormatHelper.toolDuration(start: part.toolTimeStart, end: part.toolTimeEnd, now: now) {
+            Text(duration)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var drawer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                tabButton(.calls, label: nestedCalls.isEmpty ? "Calls" : "Calls (\(nestedCalls.count))")
+                tabButton(.code, label: "Code")
+            }
+
+            switch activeTab {
+            case .calls:
+                callsTabContent
+            case .code:
+                codeTabContent
+            }
+        }
+    }
+
+    private func tabButton(_ tab: Tab, label: String) -> some View {
+        let selected = activeTab == tab
+        return Button {
+            activeTab = tab
+        } label: {
+            Text(label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(selected ? theme.foreground : theme.mutedForeground)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(selected ? theme.toolBackground : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var callsTabContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !nestedCalls.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(nestedCalls, id: \.callId) { call in
+                        let isOpen = openNested.contains(call.callId)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button {
+                                if isOpen { openNested.remove(call.callId) } else { openNested.insert(call.callId) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(nestedColor(call.state))
+                                        .frame(width: 6, height: 6)
+                                    Text(call.toolName)
+                                        .font(.mewMono(12).weight(.medium))
+                                        .foregroundStyle(theme.foreground)
+                                        .lineLimit(1)
+                                    if let target = ToolActivity.nestedTarget(input: call.input) {
+                                        Text(target)
+                                            .font(.mewMono(11))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if let bytes = call.outputBytes {
+                                        Text(formatBytes(bytes))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if !isOpen, let error = call.error, !error.isEmpty {
+                                Text(error)
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.textError)
+                                    .lineLimit(1)
+                                    .padding(.leading, 12)
+                            }
+
+                            if isOpen {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if !call.input.isEmpty {
+                                        Text(FormatHelper.prettyJSON(call.input))
+                                            .font(.mewMono(11))
+                                            .foregroundStyle(.secondary)
+                                            .textSelection(.enabled)
+                                    }
+                                    if let error = call.error, !error.isEmpty {
+                                        Text(error)
+                                            .font(.mewMono(11))
+                                            .foregroundStyle(theme.textError)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                .padding(.leading, 10)
+                                .overlay(alignment: .leading) {
+                                    Rectangle().fill(theme.toolBorder).frame(width: 1).padding(.leading, 2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let output = part.toolOutput, !output.isEmpty {
+                outputBlock(label: isReset ? "Session reset" : "Output", text: output, isError: false, isWarning: isReset)
+            }
+            if let error = errorText {
+                outputBlock(label: isReset ? "Session reset" : "Error", text: error, isError: !isReset, isWarning: isReset)
+            }
+            if nestedCalls.isEmpty && (part.toolOutput?.isEmpty ?? true) && errorText == nil {
+                Text("No nested calls or output yet.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func outputBlock(label: String, text: String, isError: Bool, isWarning: Bool) -> some View {
+        let fg: Color = isWarning ? theme.textWarning : isError ? theme.textError : theme.foreground
+        let bg: Color = isWarning ? theme.textWarning.opacity(0.10) : isError ? theme.textError.opacity(0.10) : Color.clear
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isWarning ? theme.textWarning : isError ? theme.textError : .secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = text
+                    copiedTarget = .output
+                } label: {
+                    Text(copiedTarget == .output ? "Copied" : "Copy")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            ScrollView(.vertical) {
+                Text(text)
+                    .font(.mewMono(11))
+                    .foregroundStyle(fg)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding((isError || isWarning) ? 8 : 0)
+            }
+            .frame(maxHeight: 220)
+            .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var codeTabContent: some View {
+        let code = source ?? part.toolInput.map { FormatHelper.prettyJSON($0) } ?? ""
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    copiedTarget = .code
+                } label: {
+                    Text(copiedTarget == .code ? "Copied" : "Copy")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            ScrollView([.vertical, .horizontal]) {
+                Text(code)
+                    .font(.mewMono(11))
+                    .foregroundStyle(theme.foreground)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 260)
+        }
+    }
+}
+
+private struct GenericToolCallRow: View {
     let part: MessagePart
     @Binding var expandedCalls: Set<String>
     var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]

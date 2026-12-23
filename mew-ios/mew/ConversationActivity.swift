@@ -192,14 +192,16 @@ struct ToolDisclosures {
 }
 
 enum ToolActivity {
-    private enum Kind { case edit, command, read, search, other }
+    private enum Kind { case edit, write, command, read, search, python, other }
 
     private static func kind(_ part: MessagePart) -> Kind {
         switch part.toolName {
-        case "write", "edit", "edit_str_replace", "edit_hashline": return .edit
+        case "write": return .write
+        case "edit", "edit_str_replace", "edit_hashline": return .edit
         case "bash", "shell", "shell_background", "shell_monitor": return .command
         case "read": return .read
         case "grep", "glob", "search": return .search
+        case "python": return .python
         default: return .other
         }
     }
@@ -210,8 +212,95 @@ enum ToolActivity {
         return value
     }
 
+    static func jsonObject(from raw: String?) -> [String: Any] {
+        guard let data = raw?.data(using: .utf8),
+              let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return value
+    }
+
+    static func stringField(_ input: [String: Any], _ keys: String...) -> String? {
+        for key in keys {
+            if let value = input[key] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return value }
+            }
+        }
+        return nil
+    }
+
+    static func nestedTarget(input rawInput: String?) -> String? {
+        let obj = jsonObject(from: rawInput)
+        if let path = stringField(obj, "path", "file_path", "file") {
+            return (path as NSString).lastPathComponent
+        }
+        if let other = stringField(obj, "pattern", "command", "url", "query") {
+            return other
+        }
+        return nil
+    }
+
+    static func pythonSource(from rawInput: String?) -> String? {
+        stringField(jsonObject(from: rawInput), "source")
+    }
+
+    static func parsePythonCalls(source: String) -> [(name: String, target: String)] {
+        let pattern = #"tools\.([a-z_]+)\s*\(([^)\n]{0,200})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = source as NSString
+        let targetRegex = try? NSRegularExpression(pattern: #"["'](?:path|file_path|file|pattern|command|url|query)["']\s*:\s*["']([^"']+)["']"#)
+        let quotedRegex = try? NSRegularExpression(pattern: #"["']([^"']+)["']"#)
+        var calls: [(name: String, target: String)] = []
+        for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 3 else { continue }
+            var name = ns.substring(with: match.range(at: 1))
+            let argText = ns.substring(with: match.range(at: 2))
+            var target = ""
+            let argNS = argText as NSString
+            let argRange = NSRange(location: 0, length: argNS.length)
+            if name == "call",
+               let q = quotedRegex?.firstMatch(in: argText, range: argRange) {
+                name = argNS.substring(with: q.range(at: 1))
+            } else if let t = targetRegex?.firstMatch(in: argText, range: argRange), t.numberOfRanges >= 2 {
+                target = (argNS.substring(with: t.range(at: 1)) as NSString).lastPathComponent
+            } else if let q = quotedRegex?.firstMatch(in: argText, range: argRange), q.numberOfRanges >= 2 {
+                target = argNS.substring(with: q.range(at: 1))
+            }
+            if !calls.contains(where: { $0.name == name && $0.target == target }) {
+                calls.append((name, target))
+            }
+            if calls.count >= 3 { break }
+        }
+        return calls
+    }
+
+    static func pythonSummary(part: MessagePart, nestedCalls: [NestedToolCallInfo]) -> String {
+        if let desc = stringField(jsonObject(from: part.toolInput), "description", "reason") {
+            return desc
+        }
+        if !nestedCalls.isEmpty {
+            var seen = Set<String>()
+            var labels: [String] = []
+            for call in nestedCalls {
+                let target = nestedTarget(input: call.input)
+                let label = target.map { "\(call.toolName) \($0)" } ?? call.toolName
+                if seen.insert(label).inserted {
+                    labels.append(label)
+                }
+                if labels.count >= 3 { break }
+            }
+            return labels.joined(separator: ", ")
+        }
+        if let source = pythonSource(from: part.toolInput) {
+            let parsed = parsePythonCalls(source: source)
+            if !parsed.isEmpty {
+                return parsed.map { $0.target.isEmpty ? $0.name : "\($0.name) \($0.target)" }.joined(separator: ", ")
+            }
+        }
+        return "Python"
+    }
+
     private static func paths(_ part: MessagePart, input: [String: Any]) -> [String] {
-        if let path = input["path"] as? String, !path.isEmpty {
+        if let path = stringField(input, "path", "file_path", "file") {
             return [(path as NSString).standardizingPath]
         }
         guard part.toolName == "edit_hashline", let patch = input["patch"] as? String else { return [] }
@@ -228,6 +317,7 @@ enum ToolActivity {
         let paths: [String]
         let command: String?
         let query: String?
+        let description: String?
     }
 
     /// Retains only display fields, avoiding repeated decoding of large write inputs.
@@ -244,20 +334,24 @@ enum ToolActivity {
                 return entry.metadata
             }
             let input = ToolActivity.input(part)
-            let metadata = Metadata(paths: ToolActivity.paths(part, input: input),
-                command: input["command"] as? String, query: (input["pattern"] ?? input["query"]) as? String)
+            let metadata = Metadata(
+                paths: ToolActivity.paths(part, input: input),
+                command: input["command"] as? String,
+                query: (input["pattern"] ?? input["query"]) as? String,
+                description: ToolActivity.stringField(input, "description", "reason")
+            )
             entries[part.id] = Entry(name: part.toolName, input: part.toolInput, metadata: metadata)
             return metadata
         }
     }
 
     static func summary(_ parts: [MessagePart], cache: Cache = Cache()) -> String {
-        var edits = 0, commands = 0, reads = 0, searches = 0, other = 0
+        var edits = 0, commands = 0, reads = 0, searches = 0, pythonCalls = 0, other = 0
         var editedPaths = Set<String>(), readPaths = Set<String>()
         var unknownEdits = false, unknownReads = false
         for part in parts {
             switch kind(part) {
-            case .edit:
+            case .edit, .write:
                 edits += 1
                 let targets = cache.metadata(for: part).paths
                 unknownEdits = unknownEdits || targets.isEmpty
@@ -269,6 +363,7 @@ enum ToolActivity {
                 unknownReads = unknownReads || targets.isEmpty
                 readPaths.formUnion(targets)
             case .search: searches += 1
+            case .python: pythonCalls += 1
             case .other: other += 1
             }
         }
@@ -294,6 +389,9 @@ enum ToolActivity {
             }
         }
         if searches > 0 { phrases.append("\(completed ? "ran " : "")\(searches) \(searches == 1 ? "search" : "searches")") }
+        if pythonCalls > 0 {
+            phrases.append("\(completed ? "ran " : "")\(pythonCalls) Python \(pythonCalls == 1 ? "cell" : "cells")")
+        }
         if other > 0 { phrases.append("\(completed ? "made " : "")\(other) \(other == 1 ? "tool call" : "tool calls")") }
         guard let last = phrases.popLast() else { return "Tool activity" }
         let title = phrases.isEmpty ? last : phrases.joined(separator: ", ") + (phrases.count > 1 ? ", and " : " and ") + last
@@ -334,6 +432,9 @@ enum ToolActivity {
 
     static func title(_ part: MessagePart, cache: Cache = Cache()) -> String {
         let metadata = cache.metadata(for: part)
+        if let description = metadata.description {
+            return description
+        }
         let completed = part.toolState == "completed"
         let running = part.toolState == "running"
         let failed = part.toolState == "error"
@@ -341,6 +442,12 @@ enum ToolActivity {
         case .command:
             if let command = metadata.command, !command.isEmpty {
                 return "\(completed ? "Ran" : running ? "Running" : failed ? "Command failed:" : "Run") \(command)"
+            }
+        case .write:
+            let targets = metadata.paths
+            if !targets.isEmpty {
+                let target = (targets[0] as NSString).lastPathComponent
+                return "\(completed ? "Wrote" : running ? "Writing" : failed ? "Write failed:" : "Write") \(target)"
             }
         case .edit, .read:
             let targets = metadata.paths
@@ -356,6 +463,8 @@ enum ToolActivity {
             if let query = metadata.query, !query.isEmpty {
                 return "\(completed ? "Searched for" : running ? "Searching for" : failed ? "Search failed:" : "Search for") \(query)"
             }
+        case .python:
+            return pythonSummary(part: part, nestedCalls: [])
         case .other: break
         }
         return part.toolName ?? "Tool"
@@ -363,10 +472,12 @@ enum ToolActivity {
 
     static func symbol(_ part: MessagePart) -> String {
         switch kind(part) {
+        case .write: return "doc.badge.plus"
         case .edit: return "pencil"
         case .command: return "terminal"
         case .read: return "doc.text"
         case .search: return "magnifyingglass"
+        case .python: return "chevron.left.forwardslash.chevron.right"
         case .other: return "wrench.and.screwdriver"
         }
     }

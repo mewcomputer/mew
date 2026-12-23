@@ -1635,6 +1635,16 @@ final class AppStore: ObservableObject {
                     error: error,
                     outputBytes: outputBytes
                 )
+            } else {
+                list.append(NestedToolCallInfo(
+                    parentCallId: parentCallId,
+                    callId: callId,
+                    toolName: "tool",
+                    input: "",
+                    state: success ? "completed" : "error",
+                    error: error,
+                    outputBytes: outputBytes
+                ))
             }
             liveNestedCalls[parentCallId] = list
 

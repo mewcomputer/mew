@@ -162,23 +162,32 @@ it("keeps a running Python cell folded and names what it will call", () => {
   expect(screen.queryByLabelText("Nested tools")).toBeNull();
 });
 
-it("shows a Python cell and its nested call status and details", async () => {
+it("shows a Python cell with Calls (including output) and Code tabs", async () => {
   const user = userEvent.setup();
   render(<ToolCallCard part={toolPart({
-    toolName: "python", input: { source: "text(tools.read({'path': 'notes.txt'}))" }, state: "completed",
-    nestedCalls: [{ parent_call_id: "call-1", call_id: "nested-1", tool_name: "read", input: { path: "notes.txt" }, status: "error", error: "permission denied" }],
+    toolName: "python",
+    input: { source: "text(tools.read({'path': 'notes.txt'}))" },
+    state: "completed",
+    output: "hello from python",
+    nestedCalls: [{ parent_call_id: "call-1", call_id: "nested-1", tool_name: "read", input: { path: "notes.txt" }, status: "error", error: "permission denied", output_bytes: 2048 }],
   })} />);
-  expect(screen.getByRole("button", { name: "Show python details" }).textContent).toContain("read");
-  await user.click(screen.getByRole("button", { name: "Show python details" }));
-  expect(screen.getByLabelText("Python code").textContent).toContain("text(tools.read({'path': 'notes.txt'}))");
+  const row = screen.getByRole("button", { name: "Show python details" });
+  expect(row.textContent).toContain("read notes.txt");
+  expect(row.textContent).toContain("1 call");
+  await user.click(row);
+  // Calls tab is open by default and integrates output + nested calls.
   expect(screen.getByLabelText("Nested tools").textContent).toContain("read");
   expect(screen.getByText("notes.txt")).toBeTruthy();
+  expect(screen.getByText("2.0 KB")).toBeTruthy();
   expect(screen.getByText("permission denied")).toBeTruthy();
-  // The nested call's input is already visible in the Python source above it.
-  expect(screen.getByText("error").className).toContain("text-destructive");
+  expect(screen.getByText("hello from python")).toBeTruthy();
+  // Code tab shows the source cleanly without a duplicate Original Python section.
+  await user.click(screen.getByRole("tab", { name: "Code" }));
+  expect(screen.getByLabelText("Python code").textContent).toContain("text(tools.read({'path': 'notes.txt'}))");
+  expect(screen.queryByText("Original Python")).toBeNull();
 });
 
-it("names multiple executed tools on one row and retains Python source for inspection", async () => {
+it("names multiple executed tools with targets on one row and retains Python source on the Code tab", async () => {
   const user = userEvent.setup();
   const source = "value = tools.read({'path': 'a'})\nprint(value)";
   render(<ToolCallCard part={toolPart({
@@ -189,20 +198,22 @@ it("names multiple executed tools on one row and retains Python source for inspe
     ],
   })} />);
   const row = screen.getByRole("button", { name: "Show python details" });
-  expect(row.textContent).toContain("Python");
+  expect(row.textContent).toContain("py");
   expect(row.textContent).toContain("read, write");
   expect(screen.queryByText("Mutating")).toBeNull();
   await user.click(row);
+  await user.click(screen.getByRole("tab", { name: "Code" }));
   expect(screen.getByLabelText("Python code").textContent).toContain(source);
 });
 
-it("keeps the original Python available when display indentation changes", async () => {
+it("does not duplicate Original Python when display indentation changes", async () => {
   const user = userEvent.setup();
   const source = "if ready:\n    print('hello')";
   render(<ToolCallCard part={toolPart({ toolName: "python", input: { source } })} />);
   await user.click(screen.getByRole("button", { name: "Show python details" }));
+  await user.click(screen.getByRole("tab", { name: "Code" }));
   expect(screen.getByLabelText("Python code").textContent).toContain("if ready:\n  print('hello')");
-  expect(screen.getByText("Original Python").nextElementSibling?.textContent).toBe(source);
+  expect(screen.queryByText("Original Python")).toBeNull();
 });
 
 it("shows description on the collapsed row when provided and preserves underlying details", async () => {
@@ -239,7 +250,7 @@ it("shows description on the collapsed row when provided and preserves underlyin
   })} />);
   const pyRow = screen.getByRole("button", { name: "Show python details" });
   expect(pyRow.textContent).toContain("Inspect file header");
-  expect(pyRow.textContent).not.toContain("Python");
+  expect(pyRow.textContent).toContain("py");
   expect(screen.getByTitle("read a")).toBeTruthy();
 });
 
