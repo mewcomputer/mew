@@ -117,7 +117,7 @@ struct MessageItemView: View {
     private var assistantContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             if isWorkOnly {
-                WorkGroupRow(parts: message.parts, fontChoice: fontChoice, liveNestedCalls: liveNestedCalls, disclosures: $disclosures)
+                WorkGroupRow(parts: message.parts, fontChoice: fontChoice, sessionId: sessionId, liveNestedCalls: liveNestedCalls, disclosures: $disclosures)
             } else {
                 ForEach(message.parts, id: \.id) { part in
                     partView(part)
@@ -330,6 +330,7 @@ private extension View {
 private struct WorkGroupRow: View {
     let parts: [MessagePart]
     let fontChoice: MewFontChoice
+    var sessionId: String? = nil
     var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
     @Binding var disclosures: ToolDisclosures
 
@@ -396,6 +397,8 @@ private struct WorkGroupRow: View {
                                 reasoningRow(part)
                             } else if part.kind == .toolCall {
                                 ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls)
+                            } else if part.kind == .file {
+                                fileRow(part)
                             } else if part.kind == .text, let text = part.text,
                                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 MarkdownView(text: text, config: .mewReasoning(fontChoice: fontChoice))
@@ -408,6 +411,35 @@ private struct WorkGroupRow: View {
                 .padding(.leading, 6)
                 .padding(.bottom, 4)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func fileRow(_ part: MessagePart) -> some View {
+        let label = part.fileName ?? part.text ?? part.fileMime ?? "Attachment"
+        if let sessionId,
+           let url = part.fileUrl,
+           MediaKind.isLocalReference(url),
+           !url.hasPrefix("mew-blob://"),
+           MediaKind.classify(path: part.fileName ?? url, mime: part.fileMime) != .text {
+            InlineMediaCard(sessionId: sessionId, path: url, label: label, mimeHint: part.fileMime)
+        } else {
+            let isImage = part.fileMime?.hasPrefix("image/") == true
+            let isVideo = part.fileMime?.hasPrefix("video/") == true
+            HStack(spacing: 8) {
+                Image(systemName: isImage ? "photo" : isVideo ? "film" : "doc.fill")
+                    .font(.caption)
+                    .foregroundStyle(theme.textAccent)
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(theme.foreground)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
         }
     }
 
@@ -879,6 +911,7 @@ private struct GenericToolCallRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mewTheme) private var theme
     @State private var activityCache = ToolActivity.Cache()
+    @State private var copiedOutput = false
     private var expanded: Bool { expandedCalls.contains(part.id) }
     private var nestedCalls: [NestedToolCallInfo] {
         AppStore.mergeNestedCalls(for: part, live: liveNestedCalls)
@@ -932,9 +965,10 @@ private struct GenericToolCallRow: View {
                         durationLabel(now: Date())
                     }
 
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -951,9 +985,9 @@ private struct GenericToolCallRow: View {
 
     private func nestedColor(_ state: String) -> Color {
         switch state {
-        case "running": return .orange
-        case "error": return .red
-        default: return .green
+        case "running": return theme.textAccent
+        case "error": return theme.textError
+        default: return theme.textSuccess
         }
     }
 
@@ -1000,14 +1034,18 @@ private struct GenericToolCallRow: View {
                         Text("Input")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        Text(FormatHelper.prettyJSON(input))
-                            .font(.mewMono(12))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
-                            .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
+                        ScrollView(.vertical) {
+                            Text(FormatHelper.prettyJSON(input))
+                                .font(.mewMono(12))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        }
+                        .frame(maxHeight: 220)
+                        .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }
@@ -1051,17 +1089,33 @@ private struct GenericToolCallRow: View {
             // Output (completed or running)
             if let output = part.toolOutput, !output.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Output")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(output)
-                        .font(.mewMono(12))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
+                    HStack {
+                        Text("Output")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = output
+                            copiedOutput = true
+                        } label: {
+                            Text(copiedOutput ? "Copied" : "Copy")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    ScrollView(.vertical) {
+                        Text(output)
+                            .font(.mewMono(12))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    }
+                    .frame(maxHeight: 220)
+                    .background(theme.toolBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.toolBorder, lineWidth: 0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
 

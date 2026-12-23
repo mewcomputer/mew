@@ -1086,7 +1086,7 @@ private struct AskUserSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(ask.subagent == nil ? "Cancel" : "Close question") {
-                        if ask.subagent != nil { onCancel() }
+                        onCancel()
                         dismiss()
                     }
                 }

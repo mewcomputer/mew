@@ -2336,12 +2336,22 @@ fn translate_message(
                         });
                     }
                     ProviderEventWire::PartDelta { part_id, delta, .. } => {
-                        events.push(CoreEvent::TextDelta {
-                            daemon: d,
-                            session_id: ss.session_id.clone(),
-                            part_id: part_id.to_string(),
-                            delta: delta.clone(),
+                        let is_text = ss.shared.messages.iter().rev().find_map(|msg| {
+                            msg.parts.iter().find_map(|part| match part {
+                                Part::Text(tp) if tp.base.id == *part_id => Some(true),
+                                Part::Reasoning(rp) if rp.base.id == *part_id => Some(false),
+                                Part::ToolCall(tc) if tc.base.id == *part_id => Some(false),
+                                _ => None,
+                            })
                         });
+                        if is_text == Some(true) {
+                            events.push(CoreEvent::TextDelta {
+                                daemon: d,
+                                session_id: ss.session_id.clone(),
+                                part_id: part_id.to_string(),
+                                delta: delta.clone(),
+                            });
+                        }
                     }
                     ProviderEventWire::PartEnd { part_id } => {
                         events.push(CoreEvent::PartUpdated {
@@ -3210,10 +3220,46 @@ fn translate_message(
                 message: message.clone(),
             });
         }
-        ServerMessage::ToolStart { .. }
-        | ServerMessage::ToolEnd { .. }
-        | ServerMessage::ToolProgress { .. }
-        | ServerMessage::SubagentStart { .. }
+        ServerMessage::ToolStart { call_id }
+        | ServerMessage::ToolProgress { call_id, .. }
+        | ServerMessage::ToolEnd { call_id, .. } => {
+            let state = match msg {
+                ServerMessage::ToolEnd { success, .. } => {
+                    if *success {
+                        "completed"
+                    } else {
+                        "error"
+                    }
+                }
+                _ => "running",
+            };
+            let target = {
+                let client = conn_state.client_state.lock().unwrap();
+                client.attached_session.clone().and_then(|session_id| {
+                    let part_id = client.session(&session_id).and_then(|session| {
+                        session.messages.iter().rev().find_map(|msg| {
+                            msg.parts.iter().find_map(|part| match part {
+                                Part::ToolCall(tc) if tc.call_id == *call_id => {
+                                    Some(tc.base.id.to_string())
+                                }
+                                _ => None,
+                            })
+                        })
+                    })?;
+                    Some((session_id, part_id))
+                })
+            };
+            if let Some((session_id, part_id)) = target {
+                events.push(CoreEvent::PartUpdated {
+                    daemon: d,
+                    session_id,
+                    part_id,
+                    part_kind: "tool_call".into(),
+                    state: Some(state.into()),
+                });
+            }
+        }
+        ServerMessage::SubagentStart { .. }
         | ServerMessage::SubagentStatus { .. }
         | ServerMessage::JobUpdate { .. }
         | ServerMessage::SessionActivitySnapshot { .. }
@@ -4677,6 +4723,20 @@ mod tests {
         let id = core.add_daemon("saved-node".into(), "Original".into());
         core.rename_daemon(id.clone(), "Renamed".into()).unwrap();
         assert_eq!(core.list_daemons()[0].name, "Renamed");
+        #[cfg(unix)]
+        let _restore_perms = {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(dir.path()).unwrap().permissions();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            struct Restore(std::path::PathBuf, std::fs::Permissions);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = std::fs::set_permissions(&self.0, self.1.clone());
+                }
+            }
+            Restore(dir.path().to_path_buf(), orig)
+        };
+        #[cfg(not(unix))]
         std::fs::create_dir(dir.path().join("daemons.json.tmp")).unwrap();
 
         let error = core.rename_daemon(id, "Unsaved".into()).unwrap_err();
@@ -5246,6 +5306,115 @@ mod tests {
         assert_eq!(session.messages[0].parts[0].text.as_deref(), Some("hello"));
         assert_eq!(session.input_tokens, 7);
         assert_eq!(session.turns, 1);
+    }
+
+    #[test]
+    fn reasoning_deltas_do_not_emit_text_delta_and_tool_progress_emits_part_updated() {
+        let conn = Arc::new(ConnState::new());
+        let daemon = "node-abc".to_owned();
+        let mut prompt = None;
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let sess_ulid = ulid::Ulid::from_string(id).unwrap();
+        translate_message(
+            &ServerMessage::SessionReady {
+                session_id: id.into(),
+                cwd: None,
+                scratch: false,
+                model: None,
+                provider: None,
+                permission_mode: None,
+            },
+            &conn,
+            &mut prompt,
+            &daemon,
+        );
+        let msg_id = ulid::Ulid::new();
+        let reasoning_id = ulid::Ulid::new();
+        let tool_part_id = ulid::Ulid::new();
+        translate_message(
+            &ServerMessage::Provider {
+                event: ProviderEventWire::PartStart {
+                    part: Part::Reasoning(mew_message::ReasoningPart {
+                        base: mew_message::PartBase {
+                            id: reasoning_id,
+                            message_id: msg_id,
+                            session_id: sess_ulid,
+                        },
+                        text: String::new(),
+                        signature: None,
+                        encrypted_content: None,
+                        provider_item_id: None,
+                    }),
+                },
+            },
+            &conn,
+            &mut prompt,
+            &daemon,
+        );
+        let reasoning_events = translate_message(
+            &ServerMessage::Provider {
+                event: ProviderEventWire::PartDelta {
+                    part_id: reasoning_id,
+                    field: "text".into(),
+                    delta: "secret thought".into(),
+                },
+            },
+            &conn,
+            &mut prompt,
+            &daemon,
+        );
+        assert!(
+            !reasoning_events
+                .iter()
+                .any(|ev| matches!(ev, CoreEvent::TextDelta { .. })),
+            "reasoning delta must not leak as TextDelta"
+        );
+
+        translate_message(
+            &ServerMessage::Provider {
+                event: ProviderEventWire::PartStart {
+                    part: Part::ToolCall(mew_message::ToolCallPart {
+                        base: mew_message::PartBase {
+                            id: tool_part_id,
+                            message_id: msg_id,
+                            session_id: sess_ulid,
+                        },
+                        call_id: "call-1".into(),
+                        tool_name: "bash".into(),
+                        raw_input: String::new(),
+                        state: mew_message::ToolState::Running(mew_message::ToolStateRunning {
+                            input: serde_json::json!({"command": "echo hi"}),
+                            output: String::new(),
+                            time: mew_message::ToolTime {
+                                start: 1,
+                                end: None,
+                            },
+                        }),
+                    }),
+                },
+            },
+            &conn,
+            &mut prompt,
+            &daemon,
+        );
+        let progress_events = translate_message(
+            &ServerMessage::ToolProgress {
+                call_id: "call-1".into(),
+                chunk: "hi\n".into(),
+            },
+            &conn,
+            &mut prompt,
+            &daemon,
+        );
+        assert!(progress_events.iter().any(|ev| matches!(
+            ev,
+            CoreEvent::PartUpdated {
+                part_id,
+                part_kind,
+                state: Some(s),
+                ..
+            } if part_id == &tool_part_id.to_string() && part_kind == "tool_call" && s == "running"
+        )));
     }
 
     #[test]

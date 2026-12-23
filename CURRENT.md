@@ -357,3 +357,14 @@ Not run in sandbox (requires network / non-sandboxed execution):
 - `mew-ios/mew/ConversationActivity.swift`: added `.python` and `.write` (`"Wrote"`) kinds, `description`/`reason` support, `file_path`/`file` lookup, and `pythonSummary`/`parsePythonCalls`/`nestedTarget`/`pythonSource` helpers.
 - `mew-ios/mew/MessageItemView.swift`, `ChatView.swift`, and `AppStore.swift`: added `PythonCellRow` matching the desktop glanceable layout (2-tab `Calls` with integrated output/error/reset + `Code`, theme-tokenized status colors, bounded scroll, Copy buttons, expandable nested rows), passed `liveNestedCalls` into `ToolHistoryView`, and handled orphan `nestedToolEnded` events.
 - Verified: `@mew/web-client` 64/64 + `tsc --noEmit` + `build`, `mew-web-ui` 49 files / 398/398 + `tsc -b && vite build`, `mew-ios` `mewTests` 171/171 (after updating 3 `write` title assertions in `ConversationActivityTests` from `"Edited"`/`"Editing"` to `"Wrote"`/`"Writing"`).
+
+### iOS tool call parity and `mew-mobile-core` streaming fixes (2026-12-22)
+- `crates/mew-mobile-core/src/lib.rs`:
+  - Stopped reasoning/tool `PartDelta` events from leaking into `CoreEvent::TextDelta` (now checks the target part in `ss.shared.messages` is `Part::Text`).
+  - Forwarded `ServerMessage::ToolStart`, `ToolProgress`, and `ToolEnd` as `CoreEvent::PartUpdated { part_kind: "tool_call", state }` so live tool output refreshes instead of staying blank until completion.
+  - Added unit test `reasoning_deltas_do_not_emit_text_delta_and_tool_progress_emits_part_updated`.
+  - Updated `daemon_rename_reports_persistence_failures_through_the_mobile_api` to `chmod 0o555` parent dir on Unix (matching Phase 2B `write_private_file`'s unique sibling temp names).
+  - Note: these Rust changes take effect in the iOS app after rebuilding the XCFramework via `just ios-core`.
+- `mew-ios/mew/ChatView.swift`: invoked `onCancel()` in `AskUserSheet` Cancel for main-agent questions as well as subagent questions so cancelled prompts do not remain pending on the daemon.
+- `mew-ios/mew/MessageItemView.swift`: rendered `.file` parts inside `WorkGroupRow` (reusing `InlineMediaCard` / compact attachment pill), wrapped `GenericToolCallRow` `Input`/`Output` in bounded `ScrollView` (`maxHeight: 220`), added an Output `Copy` button, tokenized `nestedColor` with `theme` colors, and aligned the chevron to rotating `chevron.right`.
+- Verified: `mew-mobile-core --lib` 73/73 (with network/netmon access), `mew-ios` `mewTests` 171/171, `cargo fmt --all -- --check`, `cargo clippy --offline --locked --all -- -D warnings`, and `bash scripts/arch-check.sh`.
