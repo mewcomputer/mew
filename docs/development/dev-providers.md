@@ -93,9 +93,6 @@ MessageEnd { finish, usage, cost }
   -> `Part::Reasoning`, `tool_use` -> `Part::ToolCall` with `partial_json`).
 - **`mew-provider-responses`**: sends OpenAI Responses API requests using API
   keys for compatible endpoints or Codex OAuth for `codex`.
-- **`mew-provider-router`**: `Router` selects `deci` when message history
-  contains a tool result, `nano` for the initial turn if configured, and `micro`
-  otherwise; `Routed` preserves display labels.
 - **`mew-provider-fake`**: `FakeProvider::new(script)` replays `ProviderEvent`s
   at 10ms intervals (`text_response("hello")` emits `PartStart`, four-char
   `PartDelta` chunks, `PartEnd`, and `MessageEnd`; `tool_call` emits a

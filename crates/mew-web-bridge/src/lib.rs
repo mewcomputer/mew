@@ -10,7 +10,7 @@ use tracing::warn;
 mod desktop;
 pub use desktop::{
     pump_ws, send_error_and_close, DesktopRelay, DesktopRelayRoutes, DesktopRelayStream,
-    UpstreamHandler,
+    TokenProvider, UpstreamHandler,
 };
 
 /// The built React app, or an empty directory when its assets are unavailable.

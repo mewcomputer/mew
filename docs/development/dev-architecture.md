@@ -67,7 +67,6 @@ desktop-host`.
 | `mew-provider-openai` | OpenAI Chat Completions SSE adapter | `Adapter`, `ToolCallAccumulator`, `RetryPolicy` |
 | `mew-provider-anthropic` | Anthropic Messages SSE adapter | `Adapter` |
 | `mew-provider-responses` | OpenAI Responses and Codex OAuth adapter | `Adapter` |
-| `mew-provider-router` | Tiered router (`nano` / `micro` / `deci`) | `Router`, `Routed` |
 | `mew-provider-fake` | Deterministic scripted test provider | `FakeProvider` |
 | `mew-tools` | Tool trait and built-in tools | `Tool`, `ToolCtx`, `ToolOutput`, `Sensitivity` |
 | `mew-hashline` | Line-anchored edits and 3-way-merge recovery | `Patcher`, `SnapshotStore`, `Patch` |

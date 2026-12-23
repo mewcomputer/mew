@@ -6,7 +6,6 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-tokio = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 etcetera = { workspace = true }

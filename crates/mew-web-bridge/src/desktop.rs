@@ -39,9 +39,15 @@ where
     let _ = browser.close(None).await;
 }
 
+/// Resolves the bearer token sent on each upstream loopback daemon connect.
+pub type TokenProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 #[derive(Clone)]
 enum RelayTarget {
-    Loopback { url: String, token: Option<String> },
+    Loopback {
+        url: String,
+        token: Option<TokenProvider>,
+    },
     Upstream(UpstreamHandler),
 }
 
@@ -59,12 +65,25 @@ impl DesktopRelayRoutes {
         self.register_loopback_with_token(key, daemon_url, None)
     }
 
-    /// Register a loopback daemon WebSocket target with an optional bearer token.
+    /// Register a loopback daemon WebSocket target with an optional static bearer token.
     pub fn register_loopback_with_token(
         &self,
         key: &str,
         daemon_url: String,
         token: Option<String>,
+    ) -> Result<String> {
+        let provider: Option<TokenProvider> =
+            token.map(|value| Arc::new(move || Some(value.clone())) as TokenProvider);
+        self.register_loopback_with_token_provider(key, daemon_url, provider)
+    }
+
+    /// Register a loopback daemon WebSocket target whose bearer token is
+    /// resolved fresh on every upstream connection.
+    pub fn register_loopback_with_token_provider(
+        &self,
+        key: &str,
+        daemon_url: String,
+        token: Option<TokenProvider>,
     ) -> Result<String> {
         validate_loopback_ws(&daemon_url)?;
         let route = self.route_for(key);
@@ -147,6 +166,16 @@ impl DesktopRelay {
         daemon_url: String,
         origin: &str,
         token: Option<String>,
+    ) -> Result<Self> {
+        let provider: Option<TokenProvider> =
+            token.map(|value| Arc::new(move || Some(value.clone())) as TokenProvider);
+        Self::bind_with_token_provider(daemon_url, origin, provider)
+    }
+
+    pub fn bind_with_token_provider(
+        daemon_url: String,
+        origin: &str,
+        token: Option<TokenProvider>,
     ) -> Result<Self> {
         validate_loopback_ws(&daemon_url)?;
 
@@ -253,7 +282,7 @@ async fn relay(
             else {
                 return;
             };
-            if let Some(token) = token {
+            if let Some(token) = token.as_ref().and_then(|provider| provider()) {
                 if let Ok(header) =
                     tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
                 {
@@ -387,5 +416,56 @@ mod tests {
             connect_async(request).await,
             Err(tungstenite::Error::Http(response)) if response.status() == StatusCode::FORBIDDEN
         ));
+    }
+
+    #[tokio::test]
+    async fn token_provider_reloads_rotated_token_on_reconnect() {
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let origin = "mew://app";
+        let current = Arc::new(RwLock::new("token-v1".to_owned()));
+        let provider_state = current.clone();
+        let provider: TokenProvider =
+            Arc::new(move || Some(provider_state.read().unwrap().clone()));
+        let relay = DesktopRelay::bind_with_token_provider(
+            format!("ws://{}", upstream.local_addr().unwrap()),
+            origin,
+            Some(provider),
+        )
+        .unwrap();
+        let url = relay.url().to_owned();
+        let _relay = tokio::spawn(relay.run());
+
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        let capture = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = upstream.accept().await.unwrap();
+                let seen_tx = seen_tx.clone();
+                let _ = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    move |req: &Request, resp: Response| {
+                        let auth = req
+                            .headers()
+                            .get(tungstenite::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let _ = seen_tx.send(auth);
+                        Ok(resp)
+                    },
+                )
+                .await;
+            }
+        });
+
+        for expected in ["Bearer token-v1", "Bearer token-v2"] {
+            let mut request = url.as_str().into_client_request().unwrap();
+            request
+                .headers_mut()
+                .insert(ORIGIN, origin.parse().unwrap());
+            let (mut browser, _) = connect_async(request).await.unwrap();
+            assert_eq!(seen_rx.recv().await.unwrap().as_deref(), Some(expected));
+            let _ = browser.close(None).await;
+            *current.write().unwrap() = "token-v2".to_owned();
+        }
+        capture.await.unwrap();
     }
 }

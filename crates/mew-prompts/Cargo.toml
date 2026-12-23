@@ -8,7 +8,6 @@ description = "Central registry of every prompt mew sends to the LLM (system, pe
 
 [dependencies]
 include_dir = "0.7"
-mew-message = { workspace = true }
 mew-context = { workspace = true }
 mew-skills = { workspace = true }
 serde = { workspace = true }

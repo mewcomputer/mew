@@ -106,10 +106,6 @@ chrono = { version = "0.4", features = ["serde"] }
 # sse parsing for openai adapter
 eventsource-stream = "0.2"
 
-# http retry
-reqwest-retry = "0.7"
-reqwest-middleware = "0.4"
-
 # filesystem / pattern matching
 globset = "0.4"
 ignore = "0.4"
