@@ -583,6 +583,20 @@ function resetSessionState() {
   };
 }
 
+function resolveContextWindow(
+  models: ModelInfo[],
+  provider: string | null,
+  model: string | null,
+): number {
+  if (!model) return 0;
+  const fullId = provider ? `${provider}/${model}` : model;
+  const match =
+    models.find((m) => m.id === fullId) ??
+    models.find((m) => (!provider || m.provider === provider) && m.model === model) ??
+    models.find((m) => m.model === model || m.id === model);
+  return match?.context_window ?? 0;
+}
+
 let workspaceRefresh: { sessionId: string; timer: ReturnType<typeof setTimeout> } | undefined;
 
 export const useSessionStore = create<SessionState>((set, get) => ({
@@ -1112,11 +1126,25 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     }),
 
-  setAvailableModels: (models) => set({ availableModels: models }),
+  setAvailableModels: (models) =>
+    set((state) => {
+      const seeded = resolveContextWindow(models, state.currentProvider, state.currentModel);
+      return {
+        availableModels: models,
+        ...(seeded > 0 && state.contextWindow === 0 ? { contextWindow: seeded } : {}),
+      };
+    }),
   setMentionCandidates: (skills, subagents) => set({ mentionSkills: skills, mentionSubagents: subagents }),
 
   setCurrentModel: (provider, model) =>
-    set({ currentProvider: provider, currentModel: model }),
+    set((state) => {
+      const seeded = resolveContextWindow(state.availableModels, provider, model);
+      return {
+        currentProvider: provider,
+        currentModel: model,
+        ...(seeded > 0 ? { contextWindow: seeded } : {}),
+      };
+    }),
 
   setCurrentThinkingVariant: (variant) =>
     set({ currentThinkingVariant: variant }),
@@ -1463,6 +1491,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       totalInputTokens: 0,
       totalOutputTokens: 0,
       totalCost: 0,
+      contextTokens: 0,
+      contextTokensKnown: true,
     }),
 
   setSubagentDraft: (key, draft) =>
@@ -1707,6 +1737,9 @@ export function bridgeClientToStore(client: MewClient): () => void {
     const state = store.getState();
     const switching = state.sessionId !== data.session_id;
     const active = state.availableSessions.find((session) => session.session_id === data.session_id);
+    const nextProvider = data.provider ?? state.currentProvider;
+    const nextModel = data.model ?? state.currentModel;
+    const seededWindow = resolveContextWindow(state.availableModels, nextProvider, nextModel);
     useSessionStore.setState({
       ...(switching ? resetSessionState() : transientSessionState()),
       sessionId: data.session_id,
@@ -1715,6 +1748,7 @@ export function bridgeClientToStore(client: MewClient): () => void {
       sessionScratch: Boolean(data.scratch),
       contextTokensKnown: active?.context_tokens !== undefined,
       contextTokens: active?.context_tokens ?? 0,
+      ...(seededWindow > 0 ? { contextWindow: seededWindow } : {}),
       ...(data.model && data.provider
         ? { currentProvider: data.provider, currentModel: data.model }
         : {}),

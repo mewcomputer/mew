@@ -1444,7 +1444,7 @@ struct ChatBar: View {
                         personaChip
                             .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
                         Spacer(minLength: 0)
-                        if let usage, usage.turns > 0 {
+                        if let usage, usage.turns > 0 || usage.contextTokens != nil {
                             usageRing(usage)
                                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         }
@@ -1707,20 +1707,26 @@ struct ChatBar: View {
 
     @ViewBuilder
     private func usageRing(_ usage: SessionUsage) -> some View {
+        let currentTokens = usage.contextTokens
+        let contextWindow = model?.contextWindow ?? 0
         let contextFraction: Double = {
-            guard let ctx = model?.contextWindow, ctx > 0, usage.inputTokens > 0 else { return 0 }
-            return min(1.0, max(0.05, Double(usage.inputTokens) / Double(ctx)))
+            guard let currentTokens, currentTokens > 0, contextWindow > 0 else { return 0 }
+            return min(1.0, max(0.05, Double(currentTokens) / Double(contextWindow)))
         }()
-        let pctText: String? = {
-            guard let ctx = model?.contextWindow, ctx > 0, usage.inputTokens > 0 else { return nil }
-            let pct = min(100, Int(Double(usage.inputTokens) / Double(ctx) * 100))
-            return "\(pct)% context used"
+        let pctText: String = {
+            guard let currentTokens else { return "Context unknown" }
+            guard contextWindow > 0 else { return "\(formatTokenCount(currentTokens)) context tokens" }
+            let pct = min(100, Int((Double(currentTokens) / Double(contextWindow) * 100.0).rounded()))
+            return "\(formatTokenCount(currentTokens)) / \(formatTokenCount(UInt64(contextWindow))) (\(pct)%)"
+        }()
+        let ringColor: Color = {
+            if contextFraction >= 0.85 { return theme.textError }
+            if contextFraction >= 0.70 { return theme.textWarning }
+            return theme.foreground
         }()
 
         Menu {
-            if let pctText {
-                Text(pctText)
-            }
+            Text(pctText)
             Text(String(format: "$%.4f", usage.cost))
             Text("\(usage.turns) turn\(usage.turns == 1 ? "" : "s")")
         } label: {
@@ -1731,7 +1737,7 @@ struct ChatBar: View {
                     Circle()
                         .trim(from: 0, to: contextFraction)
                         .stroke(
-                            contextFraction > 0.85 ? theme.textError : theme.foreground,
+                            ringColor,
                             style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
@@ -1742,7 +1748,13 @@ struct ChatBar: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel("Session context and usage")
-        .accessibilityValue(pctText ?? String(format: "$%.4f", usage.cost))
+        .accessibilityValue(pctText)
+    }
+
+    private func formatTokenCount(_ count: UInt64) -> String {
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000.0) }
+        if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000.0) }
+        return "\(count)"
     }
 
     @ViewBuilder

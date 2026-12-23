@@ -239,6 +239,20 @@ mod tests {
         let path = dir.path().join("daemons.json");
         let mut registry = DaemonRegistry::load(path.clone()).unwrap();
         let id = registry.add("node1".into(), "Original".into());
+        #[cfg(unix)]
+        let _restore_perms = {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(dir.path()).unwrap().permissions();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            struct Restore(std::path::PathBuf, std::fs::Permissions);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = std::fs::set_permissions(&self.0, self.1.clone());
+                }
+            }
+            Restore(dir.path().to_path_buf(), orig)
+        };
+        #[cfg(not(unix))]
         std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
 
         assert!(registry.rename(&id, "Unsaved".into()).is_err());
@@ -321,6 +335,20 @@ mod tests {
         let path = dir.path().join("daemons.json");
         let mut registry = DaemonRegistry::load(path.clone()).unwrap();
         let id = registry.add_with_token("node1".into(), "Homelab".into(), "invite".into());
+        #[cfg(unix)]
+        let _restore_perms = {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(dir.path()).unwrap().permissions();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            struct Restore(std::path::PathBuf, std::fs::Permissions);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = std::fs::set_permissions(&self.0, self.1.clone());
+                }
+            }
+            Restore(dir.path().to_path_buf(), orig)
+        };
+        #[cfg(not(unix))]
         std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
 
         assert!(registry.clear_pairing_token(&id).is_err());

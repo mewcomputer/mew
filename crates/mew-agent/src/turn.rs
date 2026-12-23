@@ -595,7 +595,10 @@ impl Agent {
                                 }
                                 if let ProviderEvent::MessageEnd { usage, cost, .. } = &mut ev {
                                     if !cost.is_finite() || *cost <= 0.0 {
-                                        *cost = (f64::from(usage.input) * self.input_price
+                                        let uncached_input = usage.input.saturating_sub(
+                                            usage.cache_read.saturating_add(usage.cache_write),
+                                        );
+                                        *cost = (f64::from(uncached_input) * self.input_price
                                             + f64::from(usage.output) * self.output_price
                                             + f64::from(usage.reasoning) * self.reasoning_price
                                             + f64::from(usage.cache_read) * self.cache_read_price

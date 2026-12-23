@@ -1638,6 +1638,9 @@ impl ClientState {
                 session.usage.output_tokens += usage.output as u64;
                 session.usage.cost += cost;
                 session.usage.turns += 1;
+                if usage.input > 0 {
+                    session.context_tokens = Some(usage.input as u64);
+                }
                 if let Some(message) = session
                     .messages
                     .iter_mut()

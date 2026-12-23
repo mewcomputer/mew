@@ -3323,7 +3323,25 @@ where
                         match cmd {
                             "/clear" => match agent.clear_context().await {
                                 Ok(()) => {
+                                    *session.last_context_tokens.lock().await = None;
+                                    if let Err(error) = session_manager_clone
+                                        .update_metadata(&session.id, |meta| {
+                                            meta.context_tokens = None;
+                                        })
+                                        .await
+                                    {
+                                        tracing::warn!(session_id = %session.id, %error, "could not reset context usage after clear");
+                                    }
+                                    let usage =
+                                        session.last_usage.lock().await.clone().unwrap_or_default();
                                     session.broadcast(ServerMessage::SessionCleared).await;
+                                    session_manager_clone
+                                        .broadcast_all(ServerMessage::SessionUsageChanged {
+                                            session_id: session.id.clone(),
+                                            usage,
+                                            context_tokens: None,
+                                        })
+                                        .await;
                                     Some("context cleared".to_string())
                                 }
                                 Err(error) => Some(format!("Could not clear context. {error}")),
@@ -5723,6 +5741,9 @@ async fn translate_event(
             summary,
         } => {
             *session.is_compacting.lock().await = active;
+            if !active && removed.is_some_and(|n| n > 0) {
+                *session.last_context_tokens.lock().await = None;
+            }
             vec![ServerMessage::SessionCompacting {
                 session_id: session.id.clone(),
                 active,

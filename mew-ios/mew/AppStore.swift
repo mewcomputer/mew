@@ -1155,6 +1155,20 @@ final class AppStore: ObservableObject {
             // providerMessageEnded event fires for this session).
             for session in sessions {
                 lastTurnFailed[session.sessionId] = session.lastTurnFailed
+                if let ctxTokens = session.contextTokens {
+                    if var existing = sessionUsage[session.sessionId] {
+                        existing.contextTokens = ctxTokens
+                        sessionUsage[session.sessionId] = existing
+                    } else {
+                        sessionUsage[session.sessionId] = SessionUsage(
+                            inputTokens: 0,
+                            outputTokens: 0,
+                            cost: 0,
+                            turns: 0,
+                            contextTokens: ctxTokens
+                        )
+                    }
+                }
             }
 
         case .projectList(let daemon, let projects):
@@ -1308,6 +1322,17 @@ final class AppStore: ObservableObject {
             guard selectedDaemonId?.nodeId == daemon, selectedSessionId == sessionId else { return }
             isCompacting = active
             guard !active, let removed, removed > 0 else { return }
+            if var existing = sessionUsage[sessionId] {
+                existing.contextTokens = nil
+                sessionUsage[sessionId] = existing
+            }
+            // Pull the Rust core's snapshot first so we reuse its stable-Ulid
+            // live_compactions message instead of creating a duplicate UUID row.
+            refreshMessages()
+            let alreadyHasCompaction = messages.last?.parts.contains(where: {
+                $0.kind == .compaction && $0.compactionRemoved == removed
+            }) == true
+            if alreadyHasCompaction { return }
             let compactionMsg = ChatMessage(
                 id: UUID().uuidString,
                 role: "system",
@@ -1369,11 +1394,13 @@ final class AppStore: ObservableObject {
             } else {
                 turns = (sessionUsage[sessionId]?.turns ?? 0) + 1
             }
+            let previousContext = sessionUsage[sessionId]?.contextTokens
             sessionUsage[sessionId] = SessionUsage(
                 inputTokens: inputTokens,
                 outputTokens: outputTokens,
                 cost: cost,
-                turns: turns
+                turns: turns,
+                contextTokens: inputTokens > 0 ? inputTokens : previousContext
             )
             // Refresh messages from snapshot
             refreshMessages()
@@ -1706,11 +1733,14 @@ final class AppStore: ObservableObject {
             }
             // Seed usage + todos from snapshot
             if let sessionId = session.sessionId.isEmpty ? nil : Optional(session.sessionId) {
+                let resolvedContext = sessionUsage[sessionId]?.contextTokens
+                    ?? Self.deriveContextTokens(from: session.messages)
                 sessionUsage[sessionId] = SessionUsage(
                     inputTokens: session.inputTokens,
                     outputTokens: session.outputTokens,
                     cost: session.usageCost,
-                    turns: session.turns
+                    turns: session.turns,
+                    contextTokens: resolvedContext
                 )
                 todos[sessionId] = session.todos
                 flaggedFilesBySession[sessionId] = snap.flaggedFiles
@@ -1735,6 +1765,20 @@ final class AppStore: ObservableObject {
             availablePersonas[daemonId] = snap.availablePersonas
             groupsByDaemon[daemonId] = snap.groups
         }
+    }
+
+    /// Infer current context occupancy from the latest assistant manifest,
+    /// returning `nil` if a compaction divider appears after it.
+    static func deriveContextTokens(from messages: [ChatMessage]) -> UInt64? {
+        for message in messages.reversed() {
+            if message.parts.contains(where: { $0.kind == .compaction }) {
+                return nil
+            }
+            if let input = message.assistantMeta?.manifest?.inputTokens, input > 0 {
+                return UInt64(input)
+            }
+        }
+        return nil
     }
 
     private func refreshMessages() {
@@ -1825,6 +1869,7 @@ struct SessionUsage: Equatable {
     var outputTokens: UInt64
     var cost: Double
     var turns: UInt32
+    var contextTokens: UInt64? = nil
 }
 
 // MARK: - CoreListener Bridge

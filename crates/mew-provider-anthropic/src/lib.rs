@@ -876,14 +876,19 @@ impl Adapter {
             return;
         };
         let u = &event["message"]["usage"];
-        if let Some(input) = u["input_tokens"].as_u64() {
-            usage.input = input as u32;
-        }
+        let uncached_input = u["input_tokens"].as_u64().map(|v| v as u32);
         if let Some(cache_read) = u["cache_read_input_tokens"].as_u64() {
             usage.cache_read = cache_read as u32;
         }
         if let Some(cache_write) = u["cache_creation_input_tokens"].as_u64() {
             usage.cache_write = cache_write as u32;
+        }
+        // Normalize usage.input to total prompt tokens (uncached + cached),
+        // matching OpenAI/Responses and manifest accounting.
+        if let Some(input) = uncached_input {
+            usage.input = input
+                .saturating_add(usage.cache_read)
+                .saturating_add(usage.cache_write);
         }
     }
 
@@ -895,7 +900,11 @@ impl Adapter {
             *finish = Some(map_finish_reason(stop_reason));
         }
         if let Some(input) = delta["usage"]["input_tokens"].as_u64() {
-            usage.input = input as u32;
+            if input > 0 {
+                usage.input = (input as u32)
+                    .saturating_add(usage.cache_read)
+                    .saturating_add(usage.cache_write);
+            }
         }
         if let Some(output) = delta["usage"]["output_tokens"].as_u64() {
             usage.output = output as u32;
@@ -2044,7 +2053,7 @@ mod tests {
         })
         .to_string();
         Adapter::handle_message_start(&data, &mut usage);
-        assert_eq!(usage.input, 120);
+        assert_eq!(usage.input, 240);
         assert_eq!(usage.cache_read, 80);
         assert_eq!(usage.cache_write, 40);
     }

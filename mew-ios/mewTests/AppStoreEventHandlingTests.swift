@@ -1611,4 +1611,76 @@ final class MultinodeParityTests: XCTestCase {
         XCTAssertFalse(rewritten.contains("](out/demo.mp4)"))
         XCTAssertFalse(rewritten.contains("](dist/app.zip)"))
     }
+
+    func testContextTokensTrackLatestMessageAndClearOnCompaction() {
+        let mock = MockMobileCore()
+        let store = AppStore()
+        store.injectCore(mock)
+        let daemonId = "node-1"
+        let sessionId = "s-ctx"
+        store.selectedDaemonId = DaemonId(nodeId: daemonId)
+        store.selectedSessionId = sessionId
+
+        // Latest message event sets contextTokens to single-message inputTokens (not cumulative).
+        store.handleEvent(.providerMessageEnded(
+            daemon: daemonId,
+            sessionId: sessionId,
+            inputTokens: 12_500,
+            outputTokens: 400,
+            cost: 0.02,
+            failed: false,
+            manifest: nil
+        ))
+        XCTAssertEqual(store.sessionUsage[sessionId]?.contextTokens, 12_500)
+
+        // Compaction clears contextTokens to unknown.
+        store.handleEvent(.sessionCompacting(
+            daemon: daemonId,
+            sessionId: sessionId,
+            active: false,
+            removed: 4,
+            summary: "summary"
+        ))
+        XCTAssertNil(store.sessionUsage[sessionId]?.contextTokens)
+
+        // deriveContextTokens returns nil when a compaction divider follows an assistant manifest.
+        let assistantWithManifest = ChatMessage(
+            id: "a1",
+            role: "assistant",
+            parts: [],
+            assistantMeta: MobileAssistantMeta(
+                modelId: "claude-sonnet-4",
+                cost: 0.01,
+                manifest: MobileTurnManifest(
+                    model: "claude-sonnet-4",
+                    contextWindow: 200_000,
+                    inputTokens: 18_000,
+                    outputTokens: 300,
+                    cacheReadTokens: nil,
+                    cacheWriteTokens: nil,
+                    reasoningTokens: nil,
+                    segments: []
+                )
+            ),
+            steered: false,
+            cancelled: false
+        )
+        let compactionMsg = ChatMessage(
+            id: "c1",
+            role: "system",
+            parts: [MessagePart(
+                id: "p1", kind: .compaction, text: "summary",
+                toolName: nil, toolState: nil, toolInput: nil, toolOutput: nil, toolError: nil,
+                toolCallId: nil, toolTimeStart: nil, toolTimeEnd: nil, toolSensitivity: nil,
+                compactionRemoved: 4, fileName: nil, fileMime: nil, fileUrl: nil,
+                artifactId: nil, artifactUrl: nil, artifactMode: nil, artifactHeight: nil,
+                nestedCalls: []
+            )],
+            assistantMeta: nil,
+            steered: false,
+            cancelled: false
+        )
+        XCTAssertEqual(AppStore.deriveContextTokens(from: [assistantWithManifest]), 18_000)
+        XCTAssertNil(AppStore.deriveContextTokens(from: [assistantWithManifest, compactionMsg]))
+    }
 }

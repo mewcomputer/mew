@@ -1191,4 +1191,27 @@ describe("compacting, retry_wait, steered, and cancelled lifecycle", () => {
     store().onSessionHistory([preservedMsg, referencedMsg, userTypedMsg]);
     expect(store().messages.map((m) => m.id)).toEqual(["user-1"]);
   });
+
+  it("seeds contextWindow from availableModels and clears contextTokens on session clear", () => {
+    useSessionStore.setState({
+      currentProvider: "anthropic",
+      currentModel: "claude-sonnet-4",
+      contextWindow: 0,
+      contextTokens: 42_000,
+      contextTokensKnown: true,
+    });
+    store().setAvailableModels([
+      {
+        id: "anthropic/claude-sonnet-4",
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        context_window: 200_000,
+      },
+    ]);
+    expect(store().contextWindow).toBe(200_000);
+
+    store().onSessionCleared();
+    expect(store().contextTokens).toBe(0);
+    expect(store().contextTokensKnown).toBe(true);
+  });
 });
