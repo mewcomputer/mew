@@ -557,7 +557,10 @@ impl Agent {
                         .rsplit('/')
                         .next()
                         .and_then(|name| name.split_once('-'))
-                        .is_some_and(|(family, _)| family.eq_ignore_ascii_case("deepseek"))
+                        .is_some_and(|(family, _)| {
+                            family.eq_ignore_ascii_case("deepseek")
+                                || family.eq_ignore_ascii_case("gemini")
+                        })
             },
             |mode| mode == mew_config::CodeMode::Full,
         )

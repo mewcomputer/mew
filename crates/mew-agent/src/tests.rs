@@ -401,6 +401,34 @@ fn deepseek_models_default_to_code_mode_across_providers() {
 }
 
 #[test]
+fn gemini_models_default_to_code_mode_across_providers() {
+    let mut agent = Agent::new(
+        Arc::new(FakeProvider::new(vec![])),
+        Arc::new(NopDispatcher),
+        None,
+        vec![],
+        None,
+    );
+    for (provider, model) in [
+        ("google", "gemini-2.5-pro"),
+        ("openrouter", "google/gemini-2.5-flash"),
+        ("antigravity", "gemini-4-neon"),
+        ("opencode", "gemini-4-hydrogen"),
+        ("vertex", "Gemini-3-Pro"),
+    ] {
+        agent.set_model_info(model, provider);
+        assert!(agent.uses_code_mode(), "{provider}/{model}");
+    }
+    for (provider, model) in [("other", "not-gemini-2.5"), ("other", "geminix-1")] {
+        agent.set_model_info(model, provider);
+        assert!(!agent.uses_code_mode(), "{provider}/{model}");
+    }
+    agent.set_model_info("gemini-2.5-pro", "google");
+    agent.code_mode.mode = Some(mew_config::CodeMode::Off);
+    assert!(!agent.uses_code_mode());
+}
+
+#[test]
 fn deepseek_default_yields_to_explicit_model_and_global_settings() {
     let mut agent = Agent::new(
         Arc::new(FakeProvider::new(vec![])),

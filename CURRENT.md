@@ -376,6 +376,11 @@ Not run in sandbox (requires network / non-sandboxed execution):
 - Rebuilt `mew-ios/MewMobileCore/XCFramework/mew_mobile_core.xcframework` and Swift bindings via `just ios-core` so the `mew-mobile-core` reasoning-delta leak and live `ToolProgress` fixes are live in the iOS app.
 - Verified: `cargo clippy --offline --locked --all -- -D warnings` (0 warnings), `bash scripts/arch-check.sh`, `theme_codegen -- --check`, `mew-web-bridge` lib 7/7 + `assets` 8/8 (against rebuilt `mew-web-ui/dist/`), `just ios-core` succeeded, and `mew-ios` `mewTests` 171/171 passed against the rebuilt XCFramework.
 
+### Default code mode for Gemini models (2026-12-23)
+- `crates/mew-agent/src/agent.rs`: extended `Agent::uses_code_mode_for` to default `gemini-*` models to code mode across providers alongside `deepseek-*` (still overridden by explicit `[code_mode]` / `[code_mode.models]` settings).
+- Added unit test `gemini_models_default_to_code_mode_across_providers` in `crates/mew-agent/src/tests.rs`.
+- Verified: `mew-agent --lib -- gemini_models_default_to_code_mode deepseek_models_default_to_code_mode` (2/2) and `cargo clippy --offline --locked -p mew-agent -- -D warnings` (0 warnings).
+
 ### AGY replay budget normalization and truncation ceiling fix (2026-12-22)
 - `crates/mew/src/setup/antigravity.rs`: extracted `LocalAgyProvider::normalize_request` (resolving default model/effort and taking `request.reasoning`) and called it from `replay_budget` as well as `stream` and `stream_auxiliary`. Previously `replay_budget` forwarded `request.reasoning` untouched, causing `AgyProvider::checked` to fail and silently fall back to full-replay sizing on sessions with a thinking variant, which triggered `prune_stale_tool_outputs` and broke ACP continuity (`HistoryPrefixChanged`).
 - `crates/mew-agy/src/provider.rs`: added `tracing::debug!` logs when `AgyProvider::replay_budget` skips delta budgeting due to `checked(request)` errors or `match_continuity` mismatches.
