@@ -13,11 +13,11 @@ use serde_json::{json, Value};
 const REPLAY_PREFIX: &str = "Historical conversation follows as JSON. Historical tool calls are complete; do not repeat them. Respond to the latest user message.\n";
 const DELTA_ABANDON_PREFIX: &str = "The previous turn stopped before the following tool result(s) and follow-up message were delivered:\n";
 const MAX_ATTACHMENT_BYTES: usize = 16 * 1_048_576;
-/// `agy acp` silently tail-truncates a single `session/prompt` text block
-/// around 512 KiB. Capping the text replay budget at 384 KiB triggers
-/// `mew-agent`'s 90% pruning/compaction at ~345 KiB before newer user
-/// messages can be dropped.
-pub const MAX_REPLAY_TEXT: usize = 384 * 1024;
+/// `agy acp` silently tail-truncates `<USER_REQUEST>` around ~192 KiB
+/// (~191.9 KB observed). Capping the text replay budget at 160 KiB triggers
+/// `mew-agent`'s 90% pruning/compaction at ~144 KiB with headroom before newer
+/// user messages at the tail can be dropped.
+pub const MAX_REPLAY_TEXT: usize = 160 * 1024;
 
 #[derive(Serialize)]
 struct Replay<'a> {

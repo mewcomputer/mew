@@ -733,32 +733,51 @@ mod unix {
                 None
             };
             if let Some((session_contract, seen_history, after_abandon)) = continuity {
-                if let Ok((contract, history, _)) = checked(request) {
-                    let temp = Continuity {
-                        acp_session_id: String::new(),
-                        session_contract,
-                        history: seen_history,
-                        after_abandon,
-                    };
-                    if let Ok(suffix) =
-                        match_continuity(&temp, &session_contract_of(&contract), &history)
-                    {
-                        let req_for_size = request.clone();
-                        let seen_len = temp.history.len();
-                        let suffix_owned = suffix.to_vec();
-                        let budget = tokio::task::spawn_blocking(move || {
-                            transcript::delta_replay_budget(
-                                &req_for_size,
-                                seen_len,
-                                &suffix_owned,
-                                after_abandon,
-                                crate::session::MAX_INPUT,
-                            )
-                        })
-                        .await
-                        .map_err(|error| invalid(format!("replay size task failed: {error}")))?
-                        .map_err(invalid)?;
-                        return Ok(Some(budget));
+                match checked(request) {
+                    Ok((contract, history, _)) => {
+                        let temp = Continuity {
+                            acp_session_id: String::new(),
+                            session_contract,
+                            history: seen_history,
+                            after_abandon,
+                        };
+                        match match_continuity(&temp, &session_contract_of(&contract), &history) {
+                            Ok(suffix) => {
+                                let req_for_size = request.clone();
+                                let seen_len = temp.history.len();
+                                let suffix_owned = suffix.to_vec();
+                                let budget = tokio::task::spawn_blocking(move || {
+                                    transcript::delta_replay_budget(
+                                        &req_for_size,
+                                        seen_len,
+                                        &suffix_owned,
+                                        after_abandon,
+                                        crate::session::MAX_INPUT,
+                                    )
+                                })
+                                .await
+                                .map_err(|error| {
+                                    invalid(format!("replay size task failed: {error}"))
+                                })?
+                                .map_err(invalid)?;
+                                return Ok(Some(budget));
+                            }
+                            Err(reason) => {
+                                tracing::debug!(
+                                    ?reason,
+                                    seen = temp.history.len(),
+                                    current = history.len(),
+                                    "AGY delta replay budget not reused"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            %error,
+                            seen = seen_history.len(),
+                            "AGY delta replay budget skipped due to invalid request"
+                        );
                     }
                 }
             }

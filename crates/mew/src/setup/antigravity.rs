@@ -144,6 +144,37 @@ impl LocalAgyProvider {
         self
     }
 
+    fn normalize_request(&self, request: &mut Request) {
+        if request.model.is_empty() {
+            request.model.clone_from(&self.model);
+        }
+        let reasoning = request.reasoning.take();
+        request.model =
+            resolve_model_for_request(&request.model, reasoning, self.default_effort.as_deref());
+    }
+
+    #[cfg(test)]
+    fn with_ready_provider(
+        model: String,
+        default_effort: Option<String>,
+        provider: AgyProvider<LocalBoundary>,
+        workspace_parent: PathBuf,
+    ) -> Self {
+        let ready = OnceCell::new();
+        let _ = ready.set(Ready {
+            provider,
+            proxy: None,
+            workspace_parent,
+        });
+        Self {
+            executable: PathBuf::new(),
+            model,
+            default_effort,
+            isolated: false,
+            ready,
+        }
+    }
+
     async fn ready(&self) -> Result<&Ready, ProviderError> {
         self.ready
             .get_or_try_init(|| async {
@@ -473,7 +504,13 @@ impl Provider for LocalAgyProvider {
         &self,
         request: &Request,
     ) -> Result<Option<(usize, usize)>, ProviderError> {
-        self.ready().await?.provider.replay_budget(request).await
+        let mut normalized = request.clone();
+        self.normalize_request(&mut normalized);
+        self.ready()
+            .await?
+            .provider
+            .replay_budget(&normalized)
+            .await
     }
     async fn can_accept_guidance(&self, request: &Request) -> Result<bool, ProviderError> {
         self.ready()
@@ -505,22 +542,12 @@ impl Provider for LocalAgyProvider {
     }
 
     async fn stream(&self, mut request: Request) -> Result<EventStream, ProviderError> {
-        if request.model.is_empty() {
-            request.model.clone_from(&self.model);
-        }
-        let reasoning = request.reasoning.take();
-        request.model =
-            resolve_model_for_request(&request.model, reasoning, self.default_effort.as_deref());
+        self.normalize_request(&mut request);
         self.ready().await?.provider.stream(request).await
     }
 
     async fn stream_auxiliary(&self, mut request: Request) -> Result<EventStream, ProviderError> {
-        if request.model.is_empty() {
-            request.model.clone_from(&self.model);
-        }
-        let reasoning = request.reasoning.take();
-        request.model =
-            resolve_model_for_request(&request.model, reasoning, self.default_effort.as_deref());
+        self.normalize_request(&mut request);
         self.ready().await?.provider.stream_auxiliary(request).await
     }
 }
@@ -787,5 +814,162 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n";
         let lines: Vec<_> = captured.lines().collect();
         assert_eq!(&lines[..2], &["acp", "--login"]);
         assert_eq!(lines[2], std::env::var("HOME").unwrap());
+    }
+
+    #[tokio::test]
+    async fn replay_budget_normalizes_reasoning_and_reuses_delta_budget() {
+        use mew_message::{Message, Part, PartBase, Role, SessionId, TextPart, Time};
+        use mew_provider::ProviderEvent;
+        use ulid::Ulid;
+
+        async fn collect_stream(mut stream: EventStream) -> Vec<ProviderEvent> {
+            let mut events = Vec::new();
+            while let Some(event) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                events.push(event);
+            }
+            events
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_parent = dir.path().join("workspaces");
+        std::fs::create_dir_all(&workspace_parent).unwrap();
+        let count_path = dir.path().join("spawns.log");
+        let large_reply_len = mew_agy::transcript::MAX_REPLAY_TEXT + 4096;
+        let py_script = dir.path().join("mock_agy.py");
+        std::fs::write(
+            &py_script,
+            format!(
+                r#"import sys,json
+count_path={count_path:?}
+large_reply='a'*{large_reply_len}
+with open(count_path,'a') as f: f.write('spawn\n')
+turn=0
+for line in sys.stdin:
+ msg=json.loads(line)
+ mid=msg.get('id')
+ method=msg.get('method')
+ if method=='initialize':
+  print(json.dumps({{'jsonrpc':'2.0','id':mid,'result':{{'protocolVersion':1}}}}),flush=True)
+ elif method=='authenticate':
+  print(json.dumps({{'jsonrpc':'2.0','id':mid,'result':{{}}}}),flush=True)
+ elif method=='session/new':
+  print(json.dumps({{'jsonrpc':'2.0','id':mid,'result':{{'sessionId':'s-reason'}}}}),flush=True)
+ elif method=='session/set_model':
+  assert msg['params']['modelId']=='gemini-4-neon-high'
+  print(json.dumps({{'jsonrpc':'2.0','id':mid,'result':{{}}}}),flush=True)
+ elif method=='session/prompt':
+  turn+=1
+  reply=large_reply if turn==1 else 't2-ok'
+  print(json.dumps({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':'s-reason','update':{{'sessionUpdate':'agent_message_chunk','content':{{'type':'text','text':reply}}}}}}}}),flush=True)
+  print(json.dumps({{'jsonrpc':'2.0','id':mid,'result':{{'stopReason':'end_turn'}}}}),flush=True)
+ elif method=='session/close':
+  print(json.dumps({{'jsonrpc':'2.0','id':mid,'result':{{}}}}),flush=True)
+  break
+"#
+            ),
+        )
+        .unwrap();
+        let wrapper = dir.path().join("agy-wrapper.sh");
+        std::fs::write(
+            &wrapper,
+            format!("#!/bin/sh\nexec /usr/bin/python3 -u {:?}\n", py_script),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let agy = AgyProvider::new(
+            Config {
+                executable: wrapper,
+                workspace_parent: workspace_parent.clone(),
+                environment: Vec::new(),
+                lifetime: Duration::from_secs(30),
+            },
+            LocalBoundary::Unsandboxed(UnsandboxedBoundary),
+        );
+        let provider = LocalAgyProvider::with_ready_provider(
+            "gemini-4-neon".into(),
+            Some("low".into()),
+            agy,
+            workspace_parent,
+        );
+
+        let sid = SessionId::new();
+        let make_text = |role: Role, text: &str| {
+            let id = Ulid::new();
+            Message {
+                id,
+                session_id: sid,
+                role,
+                parts: vec![Part::Text(TextPart {
+                    base: PartBase {
+                        id: Ulid::new(),
+                        message_id: id,
+                        session_id: sid,
+                    },
+                    text: text.into(),
+                    synthetic: false,
+                })],
+                time: Time {
+                    created: 0,
+                    completed: None,
+                },
+                assistant: None,
+            }
+        };
+        let (reasoning, _) = resolve_agy_reasoning(&["high".into()], Some("high")).unwrap();
+
+        let turn1_req = Request {
+            session_id: Some(sid),
+            model: "gemini-4-neon".into(),
+            system: "sys".into(),
+            reasoning: Some(reasoning.clone()),
+            messages: vec![make_text(Role::User, "turn 1")],
+            ..Default::default()
+        };
+        let events = collect_stream(provider.stream(turn1_req).await.unwrap()).await;
+        let mut t1_text = String::new();
+        for event in events {
+            if let ProviderEvent::PartDelta {
+                field: "text",
+                delta,
+                ..
+            } = event
+            {
+                t1_text.push_str(&delta);
+            }
+        }
+        assert_eq!(t1_text.len(), large_reply_len);
+
+        // Turn 2 has reasoning set and a >MAX_REPLAY_TEXT historical transcript.
+        // Without normalizing reasoning in replay_budget, it falls back to full
+        // replay sizing and reports >MAX_REPLAY_TEXT instead of the short delta.
+        let turn2_req = Request {
+            session_id: Some(sid),
+            model: "gemini-4-neon".into(),
+            system: "sys".into(),
+            reasoning: Some(reasoning),
+            messages: vec![
+                make_text(Role::User, "turn 1"),
+                make_text(Role::Assistant, &t1_text),
+                make_text(Role::User, "follow-up 2"),
+            ],
+            ..Default::default()
+        };
+        let (budget, limit) = provider.replay_budget(&turn2_req).await.unwrap().unwrap();
+        assert_eq!(limit, mew_agy::transcript::MAX_REPLAY_TEXT);
+        assert!(
+            budget < 1024,
+            "expected delta budget with reasoning set, got {budget}"
+        );
+
+        let events = collect_stream(provider.stream(turn2_req).await.unwrap()).await;
+        assert!(events.iter().any(
+            |e| matches!(e, ProviderEvent::PartDelta { field: "text", delta, .. } if delta == "t2-ok")
+        ));
+        let spawns = std::fs::read_to_string(&count_path)
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(spawns, 1, "Turn 2 must reuse the Turn 1 AGY process");
     }
 }

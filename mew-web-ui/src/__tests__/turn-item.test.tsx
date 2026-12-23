@@ -527,4 +527,95 @@ describe("TurnItem", () => {
       "Checking half-finished plan...",
     );
   });
+
+  it("renders pre-turn compaction dividers before assistant work in both live and settled turns", () => {
+    const prompt = user("make it more realistic", 0);
+    const compaction: ChatMessage = {
+      id: "comp-pre",
+      role: "system",
+      timestamp: 500,
+      completedAt: 500,
+      parts: [{ type: "compaction", summary: "Compacted earlier design talk", removed: 273 }],
+    };
+
+    const { rerender } = render(
+      <TurnItem
+        turn={turn([
+          prompt,
+          compaction,
+          {
+            id: "live-work",
+            role: "assistant",
+            timestamp: 1000,
+            parts: [
+              { type: "text", text: "Inspecting files first." },
+              { type: "tool-call", toolName: "read", callId: "c-live", input: {}, state: "running" },
+            ],
+          },
+        ])}
+        isLast
+      />,
+    );
+
+    const expectBefore = (a: Node, b: Node) => {
+      expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    };
+
+    expectBefore(
+      screen.getByText("make it more realistic"),
+      screen.getByText("Context compacted · 273 messages"),
+    );
+    expectBefore(
+      screen.getByText("Context compacted · 273 messages"),
+      screen.getByText("Inspecting files first."),
+    );
+
+    rerender(
+      <TurnItem
+        turn={turn([
+          prompt,
+          compaction,
+          {
+            id: "settled-work",
+            role: "assistant",
+            timestamp: 1000,
+            completedAt: 2000,
+            parts: [{ type: "tool-call", toolName: "read", callId: "c-done", input: {}, state: "completed" }],
+          },
+          {
+            id: "mid-comp",
+            role: "system",
+            timestamp: 2500,
+            completedAt: 2500,
+            parts: [{ type: "compaction", summary: "Mid-turn compaction", removed: 12 }],
+          },
+          {
+            id: "settled-answer",
+            role: "assistant",
+            timestamp: 3000,
+            completedAt: 4000,
+            parts: [{ type: "text", text: "Finished overhaul." }],
+          },
+        ])}
+        isLast
+      />,
+    );
+
+    expectBefore(
+      screen.getByText("make it more realistic"),
+      screen.getByText("Context compacted · 273 messages"),
+    );
+    expectBefore(
+      screen.getByText("Context compacted · 273 messages"),
+      screen.getByRole("button", { name: "Show work" }),
+    );
+    expectBefore(
+      screen.getByRole("button", { name: "Show work" }),
+      screen.getByText("Context compacted · 12 messages"),
+    );
+    expectBefore(
+      screen.getByText("Context compacted · 12 messages"),
+      screen.getByText("Finished overhaul."),
+    );
+  });
 });

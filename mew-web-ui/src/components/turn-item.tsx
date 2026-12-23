@@ -158,24 +158,29 @@ export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: 
   const { work, response } = useMemo(() => splitTurnParts(turn.messages), [turn.messages]);
 
   const assistants = turn.messages.filter((message) => message.role === "assistant");
+  const firstAssistant = assistants[0];
   const last = assistants[assistants.length - 1];
   const compactionParts = useMemo(() => {
+    const beforeWork: MessagePart[] = [];
     const beforeResponse: MessagePart[] = [];
     const afterResponse: MessagePart[] = [];
+    const firstAssistantIdx = firstAssistant ? turn.messages.indexOf(firstAssistant) : -1;
     const responseOwnerIdx =
       response.length > 0 && last ? turn.messages.lastIndexOf(last) : -1;
     turn.messages.forEach((message, idx) => {
       for (const part of message.parts) {
         if (part.type !== "compaction") continue;
-        if (responseOwnerIdx >= 0 && idx < responseOwnerIdx) {
+        if (firstAssistantIdx >= 0 && idx < firstAssistantIdx) {
+          beforeWork.push(part);
+        } else if (responseOwnerIdx >= 0 && idx < responseOwnerIdx) {
           beforeResponse.push(part);
         } else {
           afterResponse.push(part);
         }
       }
     });
-    return { beforeResponse, afterResponse };
-  }, [turn.messages, last, response.length]);
+    return { beforeWork, beforeResponse, afterResponse };
+  }, [turn.messages, firstAssistant, last, response.length]);
   const streaming = assistants.some((message) =>
     message.parts.some((part) => (part.type === "text" || part.type === "reasoning") && part.streaming),
   );
@@ -327,6 +332,9 @@ export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: 
         .filter((message) => message.role === "user" && message.parts.length > 0)
         .map((message) => <MessageItem key={message.id} message={message} />)}
       <div className="flex min-w-0 max-w-full flex-col gap-2 items-stretch">
+        {compactionParts.beforeWork.length > 0 && (
+          <PartList parts={compactionParts.beforeWork} isUser={false} />
+        )}
         {settledPresence.mounted && (
           <div className="motion-presence" data-state={settledPresence.state}>
             <div className="min-h-0 overflow-hidden">
