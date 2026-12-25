@@ -3027,12 +3027,14 @@ async fn idle_shell_jobs_publish_terminal_state_and_reconnect_without_losing_com
     for mode in 0..3 {
         let cancelled = mode == 1;
         let directory = tempfile::tempdir().unwrap();
+        let gate = directory.path().join("release");
+        let gate_quoted = format!("'{}'", gate.display().to_string().replace('\'', "'\\''"));
         let command = if cancelled {
-            "printf 'ready\\n'; sleep 5 & wait"
+            "printf 'ready\\n'; sleep 30 & wait".to_string()
         } else if mode == 2 {
-            "sleep 0.3; printf 'build failed\\n'; exit 7"
+            format!("while [ ! -f {gate_quoted} ]; do sleep 0.05; done; printf 'build failed\\n'; exit 7")
         } else {
-            "sleep 0.3; printf 'final tail\\n'"
+            format!("while [ ! -f {gate_quoted} ]; do sleep 0.05; done; printf 'final tail\\n'")
         };
         let mut script = mew_provider_fake::FakeProvider::tool_call(
             "shell_background",
@@ -3082,7 +3084,7 @@ async fn idle_shell_jobs_publish_terminal_state_and_reconnect_without_losing_com
             },
         )
         .await;
-        let job_id = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let job_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut job_id = None;
             loop {
                 if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
@@ -3112,13 +3114,15 @@ async fn idle_shell_jobs_publish_terminal_state_and_reconnect_without_losing_com
         .expect("parent turn must finish while the job remains active");
         if cancelled {
             assert!(session.agent.lock().await.cancel_shell_job(&job_id).await);
+        } else {
+            std::fs::write(&gate, b"go").unwrap();
         }
         let expected = match mode {
             1 => "cancelled",
             2 => "failed",
             _ => "completed",
         };
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
                     let message: ServerMessage = mew_protocol::decode_json(&text).unwrap();

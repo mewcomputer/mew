@@ -23,9 +23,10 @@ Provider tests can also depend on credentials present in the local keychain.
 
 ```bash
 cargo build -p mew
-cargo test --locked --all
-cargo test -p mew-agent
-cargo test test_text_turn
+cargo nextest run --locked --workspace
+cargo test --locked --workspace --doc
+cargo nextest run -p mew-agent
+cargo nextest run test_text_turn
 cargo clippy --locked --all -- -D warnings
 cargo fmt
 just ci                         # full CI gate: fmt, clippy, arch, themes, Rust/JS tests, e2e
@@ -382,7 +383,8 @@ manifest. See `docs/THEMING.md` for token conventions.
 
 ## Verification targets
 
-- Rust behavior: `cargo test --locked --all` and
+- Rust behavior: `cargo nextest run --locked --workspace`,
+  `cargo test --locked --workspace --doc`, and
   `cargo clippy --locked --all -- -D warnings`.
 - Architecture rules and generated themes: `just arch-check` and
   `just theme-codegen-check`.

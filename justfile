@@ -9,15 +9,17 @@ build:
 
 # Run all tests
 test:
-    cargo test --all
+    cargo nextest run --workspace
+    cargo test --workspace --doc
 
 # Alias for the Rust test recipe (clearer when both Rust and JS exist).
 test-rs:
-    cargo test --all
+    cargo nextest run --workspace
+    cargo test --workspace --doc
 
 # Run tests with verbose output
 test-v:
-    cargo test --all -- --nocapture
+    cargo nextest run --workspace --no-capture
 
 # Install JS/TS dependencies for the pnpm workspace (root + all members).
 # Required once on first checkout; subsequent runs are cheap no-ops.

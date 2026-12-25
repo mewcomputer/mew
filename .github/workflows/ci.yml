@@ -70,8 +70,14 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --all -- -D warnings
 
-      - name: cargo test
-        run: cargo test --locked --all
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: cargo nextest
+        run: cargo nextest run --locked --workspace --no-fail-fast
+
+      - name: cargo test (doctests)
+        run: cargo test --locked --workspace --doc
 
   web-ci:
     name: Web UI + Client typecheck
