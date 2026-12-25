@@ -553,10 +553,16 @@ mod tests {
         assert_eq!(devices[0].node_id, "phone");
         assert_eq!(devices[0].scope, None);
         assert!(manager.authorized_scope("phone", 0).unwrap().is_some());
-        std::fs::create_dir(root.path().join("authorized_nodes.json.tmp")).unwrap();
-        assert!(manager.revoke("phone", 0).is_err());
-        assert_eq!(daemon.read_nodes().unwrap(), vec!["phone"]);
-        std::fs::remove_dir(root.path().join("authorized_nodes.json.tmp")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let orig = std::fs::metadata(root.path()).unwrap().permissions();
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let err = manager.revoke("phone", 0);
+            std::fs::set_permissions(root.path(), orig).unwrap();
+            assert!(err.is_err());
+            assert_eq!(daemon.read_nodes().unwrap(), vec!["phone"]);
+        }
         manager.revoke("phone", 0).unwrap();
         assert!(manager.devices(0).unwrap().is_empty());
         assert_eq!(manager.authorized_scope("phone", 0).unwrap(), None);
