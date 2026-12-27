@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import MewMobileCore
 
@@ -138,8 +139,10 @@ final class AppStore: ObservableObject {
 
     // Creation results navigate only while the originating location is still open.
     private var pendingNewSessionDaemon: String?
-    private var pendingArtifactRequests: [String: CheckedContinuation<(mime: String, data: Data), Error>] = [:]
-    private var pendingFileByteRequests: [String: CheckedContinuation<CachedMedia, Error>] = [:]
+    private let pendingArtifactRequests = PendingTransferTable<(mime: String, data: Data)>()
+    private let pendingFileByteRequests = PendingTransferTable<CachedMedia>()
+    private var lastTerminalResize: (terminalId: String, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16)?
+    private var lastKnownTerminalSize: (rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16)?
     var mediaCache: [String: CachedMedia] = [:]
 
     // Chat state for the active session
@@ -259,11 +262,28 @@ final class AppStore: ObservableObject {
     @Published var groupsByDaemon: [String: [GroupInfo]] = [:]
     @Published var flaggedFilesBySession: [String: [FlaggedFileInfo]] = [:]
     @Published var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+    @Published var workbenchBySession: [String: WorkbenchSessionState] = [:]
+    static let terminalRawBufferLimit = 128 * 1024
+
     @Published var activeTerminalId: String?
     @Published var terminalDaemonNodeId: String?
-    @Published var terminalOutput: String = ""
+    @Published var terminalsByDaemon: [String: [TerminalSummary]] = [:]
+    let terminalOutputStream = PassthroughSubject<(terminalId: String, data: Data), Never>()
+    private var terminalRawBuffers: [String: Data] = [:]
+    var terminalRawBuffer: Data {
+        activeTerminalId.map { terminalRawBuffer(for: $0) } ?? Data()
+    }
+    @Published private(set) var terminalResetCounter: Int = 0
     @Published var terminalStatus: String?
     @Published var terminalError: String?
+
+    func terminalRawBuffer(for terminalId: String) -> Data {
+        guard let buf = terminalRawBuffers[terminalId] else { return Data() }
+        if buf.count > Self.terminalRawBufferLimit {
+            return Data(buf.suffix(Self.terminalRawBufferLimit))
+        }
+        return buf
+    }
 
     // Alerts
     @Published var alerts: [AlertItem] = []
@@ -410,6 +430,15 @@ final class AppStore: ObservableObject {
         pendingAskUser.removeAll { $0.daemon == daemon.nodeId }
         pendingGoals.removeAll { $0.daemon == daemon.nodeId }
         alerts.removeAll { $0.daemon == daemon.nodeId }
+        failPendingTransferRequests(daemon: daemon.nodeId, reason: "Machine removed before transfer completed.")
+        terminalsByDaemon.removeValue(forKey: daemon.nodeId)
+        if terminalDaemonNodeId == daemon.nodeId {
+            activeTerminalId = nil
+            lastTerminalResize = nil
+            terminalRawBuffers.removeAll(keepingCapacity: false)
+            terminalResetCounter += 1
+            terminalError = "Machine removed."
+        }
         if activeBanner?.daemon == daemon.nodeId { activeBanner = nil }
     }
 
@@ -543,21 +572,23 @@ final class AppStore: ObservableObject {
         return true
     }
 
+    private func failPendingTransferRequests(daemon: String? = nil, reason: String) {
+        pendingFileByteRequests.failAll(daemon: daemon, reason: reason)
+        pendingArtifactRequests.failAll(daemon: daemon, reason: reason)
+    }
+
     func readMediaFile(sessionId: String, path: String) async throws -> CachedMedia {
         guard let daemonId = selectedDaemonId, let core else {
             throw NSError(domain: "MewMedia", code: 1, userInfo: [NSLocalizedDescriptionKey: "Core unavailable"])
         }
         let requestId = UUID().uuidString
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingFileByteRequests[requestId] = continuation
-            if !core.readFileBytes(id: daemonId, sessionId: sessionId, path: path, requestId: requestId) {
-                pendingFileByteRequests.removeValue(forKey: requestId)
-                continuation.resume(throwing: NSError(
-                    domain: "MewMedia",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "Could not request file from machine"]
-                ))
-            }
+        return try await pendingFileByteRequests.request(
+            id: requestId,
+            daemon: daemonId.nodeId,
+            domain: "MewMedia",
+            timeoutMessage: "Timed out waiting for file from machine"
+        ) {
+            core.readFileBytes(id: daemonId, sessionId: sessionId, path: path, requestId: requestId)
         }
     }
 
@@ -571,8 +602,12 @@ final class AppStore: ObservableObject {
             throw NSError(domain: "MewArtifact", code: 1, userInfo: [NSLocalizedDescriptionKey: "Core unavailable"])
         }
         let requestId = UUID().uuidString
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingArtifactRequests[requestId] = continuation
+        return try await pendingArtifactRequests.request(
+            id: requestId,
+            daemon: daemonNodeId,
+            domain: "MewArtifact",
+            timeoutMessage: "Timed out waiting for artifact from machine"
+        ) {
             core.readArtifact(
                 id: DaemonId(nodeId: daemonNodeId),
                 requestId: requestId,
@@ -580,6 +615,7 @@ final class AppStore: ObservableObject {
                 artifactId: artifactId,
                 path: path
             )
+            return true
         }
     }
 
@@ -955,7 +991,18 @@ final class AppStore: ObservableObject {
         core.pinSession(id: DaemonId(nodeId: daemonNodeId), sessionId: sessionId, pinned: pinned)
     }
 
+    func workbenchState(for sessionId: String) -> WorkbenchSessionState {
+        workbenchBySession[sessionId] ?? .default()
+    }
+
+    func updateWorkbench(for sessionId: String, _ mutate: (inout WorkbenchSessionState) -> Void) {
+        var next = workbenchBySession[sessionId] ?? .default()
+        mutate(&next)
+        workbenchBySession[sessionId] = next
+    }
+
     func deleteSession(_ sessionId: String, daemonNodeId: String) {
+        workbenchBySession.removeValue(forKey: sessionId)
         guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
         core.deleteSession(id: DaemonId(nodeId: daemonNodeId), sessionId: sessionId)
     }
@@ -1013,7 +1060,18 @@ final class AppStore: ObservableObject {
         Self.mergeNestedCalls(for: part, live: liveNestedCalls)
     }
 
-    func openTerminal(daemonNodeId: String, rows: UInt16 = 24, cols: UInt16 = 80) {
+    func openTerminal(
+        daemonNodeId: String,
+        rows: UInt16 = 24,
+        cols: UInt16 = 80,
+        pixelWidth: UInt16 = 0,
+        pixelHeight: UInt16 = 0,
+        cwd: String? = nil
+    ) {
+        if terminalDaemonNodeId != daemonNodeId {
+            lastTerminalResize = nil
+        }
+        lastKnownTerminalSize = (rows: rows, cols: cols, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         guard case .connected? = daemonStatuses[daemonNodeId], let core else {
             terminalError = "Connect to this machine to open a terminal."
             return
@@ -1021,19 +1079,80 @@ final class AppStore: ObservableObject {
         terminalDaemonNodeId = daemonNodeId
         terminalStatus = nil
         terminalError = nil
-        if !core.terminalOpen(id: DaemonId(nodeId: daemonNodeId), rows: rows, cols: cols) {
+        if !core.terminalOpen(
+            id: DaemonId(nodeId: daemonNodeId),
+            rows: rows,
+            cols: cols,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            cwd: cwd
+        ) {
             terminalError = "Could not open terminal on this machine."
         }
     }
 
-    func restartTerminal(daemonNodeId: String) {
-        closeTerminal()
-        terminalOutput = ""
-        openTerminal(daemonNodeId: daemonNodeId)
+    func openNewTerminal(daemonNodeId: String, cwd: String? = nil) {
+        let size = lastKnownTerminalSize ?? (rows: 24, cols: 80, pixelWidth: 0, pixelHeight: 0)
+        openTerminal(
+            daemonNodeId: daemonNodeId,
+            rows: size.rows,
+            cols: size.cols,
+            pixelWidth: size.pixelWidth,
+            pixelHeight: size.pixelHeight,
+            cwd: cwd
+        )
     }
 
-    func sendTerminalCommand(_ line: String) {
-        sendTerminalBytes(Data((line + "\n").utf8))
+    func listTerminals(daemonNodeId: String) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        _ = core.terminalList(id: DaemonId(nodeId: daemonNodeId))
+    }
+
+    func attachTerminal(daemonNodeId: String, terminalId: String) {
+        guard case .connected? = daemonStatuses[daemonNodeId], let core else { return }
+        terminalDaemonNodeId = daemonNodeId
+        activeTerminalId = terminalId
+        terminalStatus = nil
+        terminalError = nil
+        lastTerminalResize = nil
+        terminalRawBuffers[terminalId] = Data()
+        terminalResetCounter += 1
+        let size = lastKnownTerminalSize
+        _ = core.terminalAttach(
+            id: DaemonId(nodeId: daemonNodeId),
+            terminalId: terminalId,
+            rows: size?.rows,
+            cols: size?.cols,
+            pixelWidth: size?.pixelWidth ?? 0,
+            pixelHeight: size?.pixelHeight ?? 0
+        )
+    }
+
+    func detachTerminal(daemonNodeId: String, terminalId: String) {
+        guard let core else { return }
+        _ = core.terminalDetach(id: DaemonId(nodeId: daemonNodeId), terminalId: terminalId)
+    }
+
+    func selectTerminal(daemonNodeId: String, terminalId: String) {
+        let needsAttach = (terminalRawBuffers[terminalId]?.isEmpty ?? true)
+            || terminalDaemonNodeId != daemonNodeId
+        if needsAttach, case .connected? = daemonStatuses[daemonNodeId] {
+            attachTerminal(daemonNodeId: daemonNodeId, terminalId: terminalId)
+            return
+        }
+        terminalDaemonNodeId = daemonNodeId
+        activeTerminalId = terminalId
+        terminalStatus = nil
+        terminalError = nil
+        lastTerminalResize = nil
+        terminalResetCounter += 1
+    }
+
+    func restartTerminal(daemonNodeId: String) {
+        if let activeId = activeTerminalId {
+            closeTerminal(terminalId: activeId)
+        }
+        openNewTerminal(daemonNodeId: daemonNodeId)
     }
 
     func sendTerminalBytes(_ bytes: Data) {
@@ -1041,15 +1160,58 @@ final class AppStore: ObservableObject {
         _ = core.terminalInput(id: DaemonId(nodeId: nodeId), terminalId: terminalId, bytes: bytes)
     }
 
-    func closeTerminal() {
-        if let nodeId = terminalDaemonNodeId, let terminalId = activeTerminalId, let core {
-            _ = core.terminalClose(id: DaemonId(nodeId: nodeId), terminalId: terminalId)
+    func resizeTerminal(rows: UInt16, cols: UInt16, pixelWidth: UInt16 = 0, pixelHeight: UInt16 = 0) {
+        lastKnownTerminalSize = (rows: rows, cols: cols, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        guard let nodeId = terminalDaemonNodeId, let terminalId = activeTerminalId, let core else { return }
+        if let last = lastTerminalResize,
+           last.terminalId == terminalId &&
+           last.rows == rows &&
+           last.cols == cols &&
+           last.pixelWidth == pixelWidth &&
+           last.pixelHeight == pixelHeight {
+            return
         }
-        activeTerminalId = nil
+        lastTerminalResize = (
+            terminalId: terminalId,
+            rows: rows,
+            cols: cols,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight
+        )
+        _ = core.terminalResize(
+            id: DaemonId(nodeId: nodeId),
+            terminalId: terminalId,
+            rows: rows,
+            cols: cols,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight
+        )
+    }
+
+    func closeTerminal(terminalId: String? = nil) {
+        let targetId = terminalId ?? activeTerminalId
+        if let nodeId = terminalDaemonNodeId, let targetId, let core {
+            _ = core.terminalClose(id: DaemonId(nodeId: nodeId), terminalId: targetId)
+        }
+        if let targetId {
+            terminalRawBuffers.removeValue(forKey: targetId)
+            if let nodeId = terminalDaemonNodeId {
+                terminalsByDaemon[nodeId]?.removeAll { $0.terminalId == targetId }
+            }
+        }
+        if targetId == activeTerminalId {
+            lastTerminalResize = nil
+            let nextId = terminalDaemonNodeId.flatMap { terminalsByDaemon[$0]?.first?.terminalId }
+            activeTerminalId = nextId
+            terminalResetCounter += 1
+        }
     }
 
     func clearTerminalOutput() {
-        terminalOutput = ""
+        if let activeId = activeTerminalId {
+            terminalRawBuffers[activeId] = Data()
+        }
+        terminalResetCounter += 1
     }
 
     // MARK: - Event handling (called by CoreListenerBridge)
@@ -1059,10 +1221,11 @@ final class AppStore: ObservableObject {
         case .daemonStatusChanged(let daemon, let status):
             daemonStatuses[daemon] = status
             if case .connected = status {
-                // Auto-list sessions for any daemon that connects
+                // Auto-list sessions and live terminals for any daemon that connects
                 if let core {
                     let id = DaemonId(nodeId: daemon)
                     core.listSessions(id: id)
+                    _ = core.terminalList(id: id)
                 }
             } else {
                 failSessionCreation(daemon: daemon,
@@ -1087,6 +1250,11 @@ final class AppStore: ObservableObject {
                 if review?.daemon == daemon, review?.isLoading == true {
                     review?.isLoading = false
                     review?.error = "Connection lost. Reconnect and refresh to review changes."
+                }
+                failPendingTransferRequests(daemon: daemon, reason: "Connection lost before transfer completed.")
+                if terminalDaemonNodeId == daemon, activeTerminalId != nil {
+                    lastTerminalResize = nil
+                    terminalError = "Connection lost. Will re-attach when reconnected."
                 }
             }
 
@@ -1198,7 +1366,7 @@ final class AppStore: ObservableObject {
             filePreviews[filePreviewKey(sessionId: sessionId, path: path)] = .failed(error)
 
         case .fileBytesLoaded(_, let requestId, _, let path, let mime, let dataBase64, let size, let error):
-            guard let continuation = pendingFileByteRequests.removeValue(forKey: requestId) else { break }
+            guard let continuation = pendingFileByteRequests.take(id: requestId) else { break }
             if let error {
                 continuation.resume(throwing: NSError(
                     domain: "MewMedia",
@@ -1223,7 +1391,7 @@ final class AppStore: ObservableObject {
             }
 
         case .artifactFileLoaded(_, let requestId, let mime, let dataBase64, let error):
-            guard let continuation = pendingArtifactRequests.removeValue(forKey: requestId) else { break }
+            guard let continuation = pendingArtifactRequests.take(id: requestId) else { break }
             if let error {
                 continuation.resume(throwing: NSError(
                     domain: "MewArtifact",
@@ -1389,7 +1557,7 @@ final class AppStore: ObservableObject {
             // Capture usage from the event, merging turns from snapshot if available.
             let turns: UInt32
             if let snap = core?.snapshot(id: DaemonId(nodeId: daemon)),
-               let session = snap.sessions.first {
+               let session = snap.sessions.first(where: { $0.sessionId == sessionId }) {
                 turns = session.turns
             } else {
                 turns = (sessionUsage[sessionId]?.turns ?? 0) + 1
@@ -1653,25 +1821,72 @@ final class AppStore: ObservableObject {
                 flaggedFilesBySession[sessionId] = files
             }
 
-        case .terminalOpened(let daemon, let terminalId):
+        case .terminalOpened(let daemon, let terminalId, let cwd, let rows, let cols):
+            var list = terminalsByDaemon[daemon] ?? []
+            if !list.contains(where: { $0.terminalId == terminalId }) {
+                list.append(TerminalSummary(
+                    terminalId: terminalId,
+                    cwd: cwd ?? "",
+                    rows: rows,
+                    cols: cols,
+                    alive: true,
+                    exitStatus: nil
+                ))
+                terminalsByDaemon[daemon] = list
+            }
             if terminalDaemonNodeId == daemon {
+                let switching = activeTerminalId != terminalId
                 activeTerminalId = terminalId
                 terminalStatus = nil
                 terminalError = nil
+                lastTerminalResize = nil
+                if switching {
+                    terminalResetCounter += 1
+                }
+                if let size = lastKnownTerminalSize,
+                   (size.rows != rows || size.cols != cols) {
+                    resizeTerminal(
+                        rows: size.rows,
+                        cols: size.cols,
+                        pixelWidth: size.pixelWidth,
+                        pixelHeight: size.pixelHeight
+                    )
+                }
+            }
+
+        case .terminalList(let daemon, let terminals):
+            terminalsByDaemon[daemon] = terminals
+            if terminalDaemonNodeId == daemon,
+               let activeId = activeTerminalId,
+               terminalError != nil {
+                if terminals.contains(where: { $0.terminalId == activeId }) {
+                    terminalError = nil
+                    attachTerminal(daemonNodeId: daemon, terminalId: activeId)
+                } else {
+                    terminalRawBuffers.removeValue(forKey: activeId)
+                    activeTerminalId = nil
+                    terminalError = nil
+                    if let replacement = terminals.first {
+                        attachTerminal(daemonNodeId: daemon, terminalId: replacement.terminalId)
+                    } else {
+                        terminalStatus = "Terminal session ended while disconnected."
+                    }
+                }
             }
 
         case .terminalOutput(let daemon, let terminalId, let bytes):
-            guard terminalDaemonNodeId == daemon, activeTerminalId == terminalId else { return }
-            let chunk = TerminalTextSanitizer.decodeAndStrip(bytes)
-            if !chunk.isEmpty {
-                var next = terminalOutput + chunk
-                if next.count > TerminalTextSanitizer.maxBufferChars {
-                    next = String(next.suffix(TerminalTextSanitizer.maxBufferChars))
-                }
-                terminalOutput = next
+            guard terminalDaemonNodeId == daemon, !bytes.isEmpty else { return }
+            var buf = terminalRawBuffers[terminalId] ?? Data()
+            buf.append(bytes)
+            if buf.count > Self.terminalRawBufferLimit * 2 {
+                buf = Data(buf.suffix(Self.terminalRawBufferLimit))
             }
+            terminalRawBuffers[terminalId] = buf
+            terminalOutputStream.send((terminalId: terminalId, data: bytes))
 
         case .terminalExited(let daemon, let terminalId, let status):
+            terminalsByDaemon[daemon]?.removeAll { $0.terminalId == terminalId }
+            terminalRawBuffers.removeValue(forKey: terminalId)
             if terminalDaemonNodeId == daemon, activeTerminalId == terminalId {
                 activeTerminalId = nil
                 terminalStatus = status
@@ -1882,20 +2097,98 @@ struct SessionUsage: Equatable {
     var contextTokens: UInt64? = nil
 }
 
+@MainActor
+private final class PendingTransferTable<Value> {
+    private struct Entry {
+        let daemon: String
+        let continuation: CheckedContinuation<Value, Error>
+        let timeout: Task<Void, Never>
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func request(
+        id: String,
+        daemon: String,
+        domain: String,
+        timeoutMessage: String,
+        send: () -> Bool
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let timeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled,
+                      let entry = self?.entries.removeValue(forKey: id) else { return }
+                entry.continuation.resume(throwing: NSError(
+                    domain: domain,
+                    code: 6,
+                    userInfo: [NSLocalizedDescriptionKey: timeoutMessage]
+                ))
+            }
+            entries[id] = Entry(daemon: daemon, continuation: continuation, timeout: timeout)
+            if !send(), let entry = entries.removeValue(forKey: id) {
+                entry.timeout.cancel()
+                entry.continuation.resume(throwing: NSError(
+                    domain: domain,
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Could not send request to machine"]
+                ))
+            }
+        }
+    }
+
+    func take(id: String) -> CheckedContinuation<Value, Error>? {
+        guard let entry = entries.removeValue(forKey: id) else { return nil }
+        entry.timeout.cancel()
+        return entry.continuation
+    }
+
+    func failAll(daemon: String?, reason: String) {
+        let error = NSError(
+            domain: "MewTransfer",
+            code: 5,
+            userInfo: [NSLocalizedDescriptionKey: reason]
+        )
+        let keys = entries.compactMap { (key, entry) in
+            (daemon == nil || entry.daemon == daemon) ? key : nil
+        }
+        for key in keys {
+            if let entry = entries.removeValue(forKey: key) {
+                entry.timeout.cancel()
+                entry.continuation.resume(throwing: error)
+            }
+        }
+    }
+}
+
 // MARK: - CoreListener Bridge
 
 /// Bridges UniFFI CoreListener callbacks (which arrive on a background thread)
 /// to the MainActor AppStore.
 final class CoreListenerBridge: CoreListener, @unchecked Sendable {
-    private weak var store: AppStore?
+    private let continuation: AsyncStream<CoreEvent>.Continuation
+    private var consumerTask: Task<Void, Never>?
 
     init(store: AppStore) {
-        self.store = store
+        var streamContinuation: AsyncStream<CoreEvent>.Continuation!
+        let stream = AsyncStream<CoreEvent>(bufferingPolicy: .bufferingNewest(4096)) { cont in
+            streamContinuation = cont
+        }
+        self.continuation = streamContinuation
+        self.consumerTask = Task { @MainActor [weak store] in
+            for await event in stream {
+                guard let store else { break }
+                store.handleEvent(event)
+            }
+        }
+    }
+
+    deinit {
+        continuation.finish()
+        consumerTask?.cancel()
     }
 
     func onEvent(event: CoreEvent) {
-        Task { @MainActor in
-            store?.handleEvent(event)
-        }
+        continuation.yield(event)
     }
 }

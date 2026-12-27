@@ -205,6 +205,13 @@ pub async fn handle_action<T: CommandTarget>(cx: &mut Ctx<'_, T>, action: Action
             cx.app.toggle_sidebar_section("environment");
             Flow::Continue
         }
+        Action::OpenModelPicker => {
+            match cx.target.list_models().await {
+                Ok(()) => cx.app.open_model_picker(),
+                Err(Unsupported(reason)) => cx.app.set_alert(reason),
+            }
+            Flow::Continue
+        }
         Action::OpenSettings => {
             open_settings(cx);
             Flow::Continue
@@ -534,6 +541,9 @@ async fn handle_slash_command<T: CommandTarget>(cx: &mut Ctx<'_, T>, text: Strin
             Flow::Continue
         }
         SlashResult::OpenModelPicker => {
+            if let Err(Unsupported(reason)) = cx.target.list_models().await {
+                cx.app.set_alert(reason);
+            }
             cx.app.open_command_palette();
             Flow::Continue
         }

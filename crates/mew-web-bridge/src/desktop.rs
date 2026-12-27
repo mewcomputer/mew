@@ -10,12 +10,22 @@ use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-use tokio_tungstenite::{accept_hdr_async, connect_async_with_config, WebSocketStream};
+use tokio_tungstenite::{accept_hdr_async_with_config, connect_async_with_config, WebSocketStream};
 use tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::{header::ORIGIN, StatusCode, Uri},
     protocol::WebSocketConfig,
 };
+
+const MAX_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+fn bridge_ws_config() -> WebSocketConfig {
+    WebSocketConfig {
+        max_message_size: Some(MAX_WS_FRAME_BYTES),
+        max_frame_size: Some(MAX_WS_FRAME_BYTES),
+        ..WebSocketConfig::default()
+    }
+}
 
 /// Re-exported WebSocket stream type so callers do not need a direct `tokio-tungstenite` dep.
 pub type DesktopRelayStream<S> = WebSocketStream<S>;
@@ -259,8 +269,11 @@ async fn relay(
             Err(denied)
         }
     };
-    let Ok(Ok(browser)) =
-        tokio::time::timeout(Duration::from_secs(5), accept_hdr_async(stream, authorize)).await
+    let Ok(Ok(browser)) = tokio::time::timeout(
+        Duration::from_secs(5),
+        accept_hdr_async_with_config(stream, authorize, Some(bridge_ws_config())),
+    )
+    .await
     else {
         return;
     };
@@ -273,10 +286,7 @@ async fn relay(
             url: daemon_url,
             token,
         } => {
-            let config = WebSocketConfig {
-                max_frame_size: None,
-                ..WebSocketConfig::default()
-            };
+            let config = bridge_ws_config();
             let Ok(mut request) =
                 tungstenite::client::IntoClientRequest::into_client_request(daemon_url)
             else {

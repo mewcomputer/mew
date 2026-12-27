@@ -394,6 +394,7 @@ impl PythonWorker {
         } else {
             let mut command = Command::new(&options.executable);
             command.current_dir(&options.cwd);
+            mew_tools::secrets::strip_sensitive_env(&mut command);
             command
         };
         #[cfg(unix)]

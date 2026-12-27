@@ -3,6 +3,7 @@ import {
   useRef,
   useId,
   useState,
+  useMemo,
   useEffect,
   useLayoutEffect,
   useImperativeHandle,
@@ -155,13 +156,18 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
     const [isSending, setIsSending] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
     const [attachmentError, setAttachmentError] = useState<string | null>(null);
+    const attachmentErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => () => {
+      if (attachmentErrorTimerRef.current) clearTimeout(attachmentErrorTimerRef.current);
+    }, []);
 
     const filteredSlash = SLASH_COMMANDS.filter(
       (c) =>
         text === "/" || c.command.toLowerCase().startsWith(text.toLowerCase()),
     );
 
-    const mentionItems = (() => {
+    const mentionItems = useMemo(() => {
       if (!mention) return [] as MentionItem[];
       const query = mention.query;
       const separator = query.indexOf(":");
@@ -210,7 +216,7 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
       }
       const order = ["Actions", "Files", "Skills", "Models", "Subagents", "Personas"];
       return items.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-    })();
+    }, [mention, mentionSkills, availableModels, mentionSubagents, dirResults, gitStatus, flaggedFiles, availablePersonas]);
     const menuLength = menuOpen === "slash" ? filteredSlash.length : mentionItems.length;
 
     const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -247,11 +253,9 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
           const onFirstLine = el ? el.value.lastIndexOf("\n", el.selectionStart - 1) === -1 : true;
           if (onFirstLine) {
             e.preventDefault();
-            setHistoryIndex((prev) => {
-              const next = prev === null ? promptHistory.length - 1 : Math.max(0, prev - 1);
-              setText(promptHistory[next] ?? "");
-              return next;
-            });
+            const next = historyIndex === null ? promptHistory.length - 1 : Math.max(0, historyIndex - 1);
+            setHistoryIndex(next);
+            setText(promptHistory[next] ?? "");
             return;
           }
         }
@@ -263,16 +267,14 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
               : true;
             if (onLastLine) {
               e.preventDefault();
-              setHistoryIndex((prev) => {
-                if (prev === null) return null;
-                const next = prev + 1;
-                if (next >= promptHistory.length) {
-                  setText("");
-                  return null;
-                }
+              const next = historyIndex + 1;
+              if (next >= promptHistory.length) {
+                setHistoryIndex(null);
+                setText("");
+              } else {
+                setHistoryIndex(next);
                 setText(promptHistory[next] ?? "");
-                return next;
-              });
+              }
               return;
             }
           }
@@ -319,11 +321,11 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
       const trimmed = text.trim();
       if (!trimmed || !connected) return;
       if (menuOpen === "slash" && filteredSlash.length > 0) {
-        selectSlash(filteredSlash[0]!);
+        selectSlash(filteredSlash[menuIndex] ?? filteredSlash[0]!);
         return;
       }
       if (menuOpen === "persona" && mentionItems.length > 0) {
-        selectMention(mentionItems[0]);
+        selectMention(mentionItems[menuIndex] ?? mentionItems[0]);
         return;
       }
 
@@ -415,8 +417,12 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
       if (oversized.length > 0) {
         const names = oversized.map((f) => f.name).join(", ");
         setAttachmentError(`File too large (max 10 MB): ${names}`);
+        if (attachmentErrorTimerRef.current) clearTimeout(attachmentErrorTimerRef.current);
         // Auto-clear error after 4 seconds
-        setTimeout(() => setAttachmentError(null), 4000);
+        attachmentErrorTimerRef.current = setTimeout(() => {
+          attachmentErrorTimerRef.current = null;
+          setAttachmentError(null);
+        }, 4000);
       }
       if (valid.length > 0) {
         setFiles((prev) => [...prev, ...valid]);
@@ -726,7 +732,7 @@ function PermissionPill({ mode }: { mode: string }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={10} aria-label="Permissions" className="w-56 max-w-[calc(100vw-2rem)] rounded-xl p-1.5">
         <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">Permissions</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={mode} onValueChange={(next) => getClient()?.setPermissionMode(next)}>
+        <DropdownMenuRadioGroup value={mode} onValueChange={(next) => { void getClient()?.setPermissionMode(next).catch(() => {}); }}>
           {PERMISSION_OPTIONS.map((option) => (
             <DropdownMenuRadioItem key={option.id} value={option.id} className="min-h-8 rounded-lg text-xs">
               <span className="min-w-0 flex-1">

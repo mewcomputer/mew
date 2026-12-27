@@ -1124,24 +1124,39 @@ public protocol MobileCoreProtocol: AnyObject, Sendable {
     func switchPersona(id: DaemonId, name: String) 
     
     /**
-     * Close an active PTY terminal shell.
+     * Attach to an existing daemon-owned PTY terminal and replay its buffer.
+     */
+    func terminalAttach(id: DaemonId, terminalId: String, rows: UInt16?, cols: UInt16?, pixelWidth: UInt16, pixelHeight: UInt16)  -> Bool
+    
+    /**
+     * Close and terminate an active PTY terminal shell.
      */
     func terminalClose(id: DaemonId, terminalId: String)  -> Bool
     
     /**
-     * Write raw bytes to an active PTY terminal's stdin.
+     * Detach from a daemon-owned PTY terminal without terminating it.
+     */
+    func terminalDetach(id: DaemonId, terminalId: String)  -> Bool
+    
+    /**
+     * Write raw bytes to an active PTY terminal's stdin (encoded as base64 on the wire).
      */
     func terminalInput(id: DaemonId, terminalId: String, bytes: Data)  -> Bool
     
     /**
-     * Open a native PTY terminal shell on the daemon.
+     * List live daemon-owned PTY terminals.
      */
-    func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16)  -> Bool
+    func terminalList(id: DaemonId)  -> Bool
     
     /**
-     * Resize an active PTY terminal grid.
+     * Open a native PTY terminal shell on the daemon.
      */
-    func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16)  -> Bool
+    func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16, cwd: String?)  -> Bool
+    
+    /**
+     * Resize an active PTY terminal grid (with optional pixel dimensions).
+     */
+    func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16)  -> Bool
     
     /**
      * Remove a flagged file from the session's review list.
@@ -1976,7 +1991,25 @@ open func switchPersona(id: DaemonId, name: String)  {try! rustCall() {
 }
     
     /**
-     * Close an active PTY terminal shell.
+     * Attach to an existing daemon-owned PTY terminal and replay its buffer.
+     */
+open func terminalAttach(id: DaemonId, terminalId: String, rows: UInt16?, cols: UInt16?, pixelWidth: UInt16, pixelHeight: UInt16) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_attach(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(terminalId),
+        FfiConverterOptionUInt16.lower(rows),
+        FfiConverterOptionUInt16.lower(cols),
+        FfiConverterUInt16.lower(pixelWidth),
+        FfiConverterUInt16.lower(pixelHeight),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Close and terminate an active PTY terminal shell.
      */
 open func terminalClose(id: DaemonId, terminalId: String) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -1990,7 +2023,21 @@ open func terminalClose(id: DaemonId, terminalId: String) -> Bool  {
 }
     
     /**
-     * Write raw bytes to an active PTY terminal's stdin.
+     * Detach from a daemon-owned PTY terminal without terminating it.
+     */
+open func terminalDetach(id: DaemonId, terminalId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_detach(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),
+        FfiConverterString.lower(terminalId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Write raw bytes to an active PTY terminal's stdin (encoded as base64 on the wire).
      */
 open func terminalInput(id: DaemonId, terminalId: String, bytes: Data) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -2005,24 +2052,40 @@ open func terminalInput(id: DaemonId, terminalId: String, bytes: Data) -> Bool  
 }
     
     /**
+     * List live daemon-owned PTY terminals.
+     */
+open func terminalList(id: DaemonId) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mew_mobile_core_fn_method_mobilecore_terminal_list(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDaemonId_lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Open a native PTY terminal shell on the daemon.
      */
-open func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16) -> Bool  {
+open func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16, cwd: String?) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mew_mobile_core_fn_method_mobilecore_terminal_open(
             self.uniffiCloneHandle(),
         FfiConverterTypeDaemonId_lower(id),
         FfiConverterUInt16.lower(rows),
-        FfiConverterUInt16.lower(cols),uniffiCallStatus
+        FfiConverterUInt16.lower(cols),
+        FfiConverterUInt16.lower(pixelWidth),
+        FfiConverterUInt16.lower(pixelHeight),
+        FfiConverterOptionString.lower(cwd),uniffiCallStatus
     )
 })
 }
     
     /**
-     * Resize an active PTY terminal grid.
+     * Resize an active PTY terminal grid (with optional pixel dimensions).
      */
-open func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16) -> Bool  {
+open func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mew_mobile_core_fn_method_mobilecore_terminal_resize(
@@ -2030,7 +2093,9 @@ open func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: U
         FfiConverterTypeDaemonId_lower(id),
         FfiConverterString.lower(terminalId),
         FfiConverterUInt16.lower(rows),
-        FfiConverterUInt16.lower(cols),uniffiCallStatus
+        FfiConverterUInt16.lower(cols),
+        FfiConverterUInt16.lower(pixelWidth),
+        FfiConverterUInt16.lower(pixelHeight),uniffiCallStatus
     )
 })
 }
@@ -4641,6 +4706,79 @@ public func FfiConverterTypeSubagentQuestionSource_lower(_ value: SubagentQuesti
 
 
 /**
+ * Summary metadata for a live daemon-owned terminal session.
+ */
+public struct TerminalSummary: Equatable, Hashable {
+    public var terminalId: String
+    public var cwd: String
+    public var rows: UInt16
+    public var cols: UInt16
+    public var alive: Bool
+    public var exitStatus: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(terminalId: String, cwd: String, rows: UInt16, cols: UInt16, alive: Bool, exitStatus: String?) {
+        self.terminalId = terminalId
+        self.cwd = cwd
+        self.rows = rows
+        self.cols = cols
+        self.alive = alive
+        self.exitStatus = exitStatus
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TerminalSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalSummary {
+        return
+            try TerminalSummary(
+                terminalId: FfiConverterString.read(from: &buf), 
+                cwd: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterUInt16.read(from: &buf), 
+                cols: FfiConverterUInt16.read(from: &buf), 
+                alive: FfiConverterBool.read(from: &buf), 
+                exitStatus: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TerminalSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.terminalId, into: &buf)
+        FfiConverterString.write(value.cwd, into: &buf)
+        FfiConverterUInt16.write(value.rows, into: &buf)
+        FfiConverterUInt16.write(value.cols, into: &buf)
+        FfiConverterBool.write(value.alive, into: &buf)
+        FfiConverterOptionString.write(value.exitStatus, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSummary_lift(_ buf: RustBuffer) throws -> TerminalSummary {
+    return try FfiConverterTypeTerminalSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSummary_lower(_ value: TerminalSummary) -> RustBuffer {
+    return FfiConverterTypeTerminalSummary.lower(value)
+}
+
+
+/**
  * A todo item from the agent's todo list.
  * Uses u64 for id/depends_on to match the protocol's `usize` without narrowing.
  */
@@ -5141,14 +5279,19 @@ public enum CoreEvent: Equatable, Hashable {
     case flaggedFilesUpdated(daemon: String, sessionId: String, files: [FlaggedFileInfo]
     )
     /**
-     * Native PTY terminal opened for this daemon connection.
+     * Native PTY terminal opened or attached for this daemon connection.
      */
-    case terminalOpened(daemon: String, terminalId: String
+    case terminalOpened(daemon: String, terminalId: String, cwd: String?, rows: UInt16, cols: UInt16
     )
     /**
      * Raw UTF-8/ANSI bytes emitted by a terminal shell.
      */
     case terminalOutput(daemon: String, terminalId: String, bytes: Data
+    )
+    /**
+     * Snapshot of live daemon-owned terminals.
+     */
+    case terminalList(daemon: String, terminals: [TerminalSummary]
     )
     /**
      * Terminal shell exited.
@@ -5340,16 +5483,19 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
         case 53: return .flaggedFilesUpdated(daemon: try FfiConverterString.read(from: &buf), sessionId: try FfiConverterString.read(from: &buf), files: try FfiConverterSequenceTypeFlaggedFileInfo.read(from: &buf)
         )
         
-        case 54: return .terminalOpened(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf)
+        case 54: return .terminalOpened(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf), cwd: try FfiConverterOptionString.read(from: &buf), rows: try FfiConverterUInt16.read(from: &buf), cols: try FfiConverterUInt16.read(from: &buf)
         )
         
         case 55: return .terminalOutput(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf), bytes: try FfiConverterData.read(from: &buf)
         )
         
-        case 56: return .terminalExited(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
+        case 56: return .terminalList(daemon: try FfiConverterString.read(from: &buf), terminals: try FfiConverterSequenceTypeTerminalSummary.read(from: &buf)
         )
         
-        case 57: return .terminalError(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterOptionString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
+        case 57: return .terminalExited(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterString.read(from: &buf), status: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 58: return .terminalError(daemon: try FfiConverterString.read(from: &buf), terminalId: try FfiConverterOptionString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -5773,10 +5919,13 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             FfiConverterSequenceTypeFlaggedFileInfo.write(files, into: &buf)
             
         
-        case let .terminalOpened(daemon,terminalId):
+        case let .terminalOpened(daemon,terminalId,cwd,rows,cols):
             writeInt(&buf, Int32(54))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(terminalId, into: &buf)
+            FfiConverterOptionString.write(cwd, into: &buf)
+            FfiConverterUInt16.write(rows, into: &buf)
+            FfiConverterUInt16.write(cols, into: &buf)
             
         
         case let .terminalOutput(daemon,terminalId,bytes):
@@ -5786,15 +5935,21 @@ public struct FfiConverterTypeCoreEvent: FfiConverterRustBuffer {
             FfiConverterData.write(bytes, into: &buf)
             
         
-        case let .terminalExited(daemon,terminalId,status):
+        case let .terminalList(daemon,terminals):
             writeInt(&buf, Int32(56))
+            FfiConverterString.write(daemon, into: &buf)
+            FfiConverterSequenceTypeTerminalSummary.write(terminals, into: &buf)
+            
+        
+        case let .terminalExited(daemon,terminalId,status):
+            writeInt(&buf, Int32(57))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterString.write(terminalId, into: &buf)
             FfiConverterString.write(status, into: &buf)
             
         
         case let .terminalError(daemon,terminalId,message):
-            writeInt(&buf, Int32(57))
+            writeInt(&buf, Int32(58))
             FfiConverterString.write(daemon, into: &buf)
             FfiConverterOptionString.write(terminalId, into: &buf)
             FfiConverterString.write(message, into: &buf)
@@ -6373,6 +6528,30 @@ public func FfiConverterTypeReviewLineKind_lower(_ value: ReviewLineKind) -> Rus
     return FfiConverterTypeReviewLineKind.lower(value)
 }
 
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt16: FfiConverterRustBuffer {
+    typealias SwiftType = UInt16?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt16.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt16.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -7316,6 +7495,31 @@ fileprivate struct FfiConverterSequenceTypeSessionSummary: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeTerminalSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [TerminalSummary]
+
+    public static func write(_ value: [TerminalSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTerminalSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TerminalSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TerminalSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTerminalSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTodoItem: FfiConverterRustBuffer {
     typealias SwiftType = [TodoItem]
 
@@ -7603,16 +7807,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_switch_persona() != 3069) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_close() != 7777) {
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_attach() != 388) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_input() != 38405) {
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_close() != 62514) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_open() != 36580) {
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_detach() != 10800) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_resize() != 56236) {
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_input() != 19898) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_list() != 32212) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_open() != 13602) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_resize() != 10082) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_mew_mobile_core_checksum_method_mobilecore_unflag_file() != 58991) {

@@ -37,13 +37,22 @@ use mew_protocol::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
-use tokio_tungstenite::accept_async;
+use tokio::sync::{oneshot, watch, Mutex};
+use tokio_tungstenite::{accept_async_with_config, accept_hdr_async_with_config};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
-use tungstenite::Message;
+use tungstenite::{protocol::WebSocketConfig, Message};
 
 const HISTORY_PAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+fn daemon_ws_config() -> WebSocketConfig {
+    WebSocketConfig {
+        max_message_size: Some(MAX_WS_FRAME_BYTES),
+        max_frame_size: Some(MAX_WS_FRAME_BYTES),
+        ..WebSocketConfig::default()
+    }
+}
 
 struct BrowserRegistration {
     page_instance: String,
@@ -413,6 +422,7 @@ impl DaemonServer {
         if let Some(controller) = session_manager.remote_controller.get() {
             let _ = controller.stop().await;
         }
+        session_manager.terminal_manager.close_all();
         Ok(())
     }
 
@@ -490,7 +500,11 @@ impl DaemonServer {
                                     };
                                     let socket = tokio::time::timeout(
                                         std::time::Duration::from_secs(10),
-                                        tokio_tungstenite::accept_hdr_async(stream, handshake),
+                                        accept_hdr_async_with_config(
+                                            stream,
+                                            handshake,
+                                            Some(daemon_ws_config()),
+                                        ),
                                     )
                                     .await
                                     .context("native websocket handshake timed out")?
@@ -651,6 +665,9 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
                 | ClientMessage::TerminalInput { .. }
                 | ClientMessage::TerminalResize { .. }
                 | ClientMessage::TerminalClose { .. }
+                | ClientMessage::TerminalList
+                | ClientMessage::TerminalAttach { .. }
+                | ClientMessage::TerminalDetach { .. }
                 | ClientMessage::UploadAttachment { .. }
                 | ClientMessage::GetAttachment { .. }
                 | ClientMessage::ReadArtifact { .. }
@@ -1075,10 +1092,13 @@ pub async fn handle_connection_with_authorizer<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let ws_stream = tokio::time::timeout(std::time::Duration::from_secs(10), accept_async(stream))
-        .await
-        .context("websocket handshake timed out")?
-        .context("websocket handshake")?;
+    let ws_stream = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        accept_async_with_config(stream, Some(daemon_ws_config())),
+    )
+    .await
+    .context("websocket handshake timed out")?
+    .context("websocket handshake")?;
     handle_websocket(
         ws_stream,
         session_manager,
@@ -1119,6 +1139,54 @@ fn drop_manifests(messages: &mut [mew_message::Message]) {
     }
 }
 
+fn spawn_terminal_forwarder(
+    terminal_id: String,
+    mut rx: tokio::sync::broadcast::Receiver<terminal::TerminalEvent>,
+    client_tx: ClientSender,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(terminal::TerminalEvent::Output(bytes)) => {
+                    let msg = ServerMessage::TerminalOutput {
+                        terminal_id: terminal_id.clone(),
+                        bytes: Vec::new(),
+                        data_base64: Some(mew_protocol::encode_terminal_bytes(&bytes)),
+                    };
+                    if client_tx.send(msg).is_err() {
+                        break;
+                    }
+                }
+                Ok(terminal::TerminalEvent::Exited(status)) => {
+                    let _ = client_tx.send(ServerMessage::TerminalExited {
+                        terminal_id: terminal_id.clone(),
+                        status,
+                    });
+                    break;
+                }
+                Ok(terminal::TerminalEvent::Failed(message)) => {
+                    if client_tx
+                        .send(ServerMessage::TerminalError {
+                            terminal_id: Some(terminal_id.clone()),
+                            message,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    let _ = client_tx.send(ServerMessage::TerminalError {
+                        terminal_id: Some(terminal_id.clone()),
+                        message: format!("terminal output lagged; skipped {skipped} chunks"),
+                    });
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_websocket<S>(
     ws_stream: tokio_tungstenite::WebSocketStream<S>,
@@ -1149,7 +1217,7 @@ where
         HashMap::<String, BrowserRegistration>::new(),
     ));
     let mut client_id: Option<u64> = None;
-    let mut terminal: Option<terminal::TerminalHandle> = None;
+    let mut attached_terminals: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut workspace_watch: Option<session::WorkspaceWatchGuard> = None;
     let mut model_list_update: Option<CancellationToken> = None;
     let guidance_slots = Arc::new(tokio::sync::Semaphore::new(16));
@@ -1614,9 +1682,6 @@ where
                         {
                             detach_connection_client(&session_manager, previous, previous_id).await;
                         }
-                        if let Some(previous_terminal) = terminal.take() {
-                            previous_terminal.close();
-                        }
                         let actions = session.pending_action_lock.lock().await;
                         let session_id = session.id.clone();
                         let (model, provider, permission_mode) = {
@@ -1729,9 +1794,6 @@ where
                             (attached_session.take(), client_id.take())
                         {
                             detach_connection_client(&session_manager, previous, previous_id).await;
-                        }
-                        if let Some(previous_terminal) = terminal.take() {
-                            previous_terminal.close();
                         }
                         let actions = session.pending_action_lock.lock().await;
 
@@ -2264,9 +2326,6 @@ where
                     {
                         detach_connection_client(&session_manager, session, cid).await;
                     }
-                    if let Some(previous_terminal) = terminal.take() {
-                        previous_terminal.close();
-                    }
                 }
                 report(None);
             }
@@ -2699,10 +2758,10 @@ where
                         });
                         return;
                     }
-                    let guard = match session.turn_lock.try_lock() {
+                    let guard = match Arc::clone(&session.turn_lock).try_lock_owned() {
                         Ok(guard) => Ok(guard),
                         Err(error) if *session.is_running.lock().await => Err(error),
-                        Err(_) => Ok(session.turn_lock.lock().await),
+                        Err(_) => Ok(Arc::clone(&session.turn_lock).lock_owned().await),
                     };
                     let error = if text.trim().is_empty() {
                         Some("the prompt is empty")
@@ -2814,7 +2873,7 @@ where
                 let client_tx = client_tx.clone();
                 let session_mgr = session_manager.clone();
                 tokio::spawn(async move {
-                    let _guard = session.turn_lock.lock().await;
+                    let _guard = Arc::clone(&session.turn_lock).lock_owned().await;
                     let has_turn: bool = session.current_turn_cancel.lock().await.is_some();
                     if has_turn {
                         let _ = client_tx.send(ServerMessage::Error {
@@ -2897,46 +2956,108 @@ where
                 if text.trim().is_empty() && attachments.is_empty() {
                     continue;
                 }
-                let running = *session.is_running.lock().await
+                let already_running = *session.is_running.lock().await
                     || session.current_turn_cancel.lock().await.is_some();
-                if running {
-                    if mode == mew_protocol::QueueMode::Steer {
-                        let (enriched, display, _, _) =
-                            attachments::prepare_prompt_input(&session, &text, attachments).await;
-                        let agent = session.agent.lock().await;
-                        agent.enqueue_guidance(enriched).await;
-                        drop(agent);
-                        session
-                            .broadcast(ServerMessage::UserMessage {
-                                text: display,
-                                request_id: Some(request_id),
-                                steered: true,
-                            })
-                            .await;
-                    } else {
-                        let item = mew_protocol::QueuedMessageWire {
-                            id: ulid::Ulid::new().to_string(),
-                            text,
-                            attachments,
-                            mode,
-                            created_at: now_millis(),
-                        };
-                        session.queued_messages.lock().await.push_back(item);
-                        broadcast_queue(&session).await;
-                    }
+                let has_queued = !session.queued_messages.lock().await.is_empty();
+                let acquired = if already_running || has_queued {
+                    None
                 } else {
+                    Arc::clone(&session.turn_lock).try_lock_owned().ok()
+                };
+                if let Some(guard) = acquired {
                     let session_mgr = session_manager.clone();
                     tokio::spawn(async move {
-                        run_submitted_turn(
+                        run_submitted_turn_with_guard(
                             session,
                             session_mgr,
                             text,
                             attachments,
                             Some(request_id),
                             auto_title_enabled,
+                            guard,
                         )
                         .await;
                     });
+                } else if mode == mew_protocol::QueueMode::Steer {
+                    let (enriched, display, _, _) =
+                        attachments::prepare_prompt_input(&session, &text, attachments).await;
+                    let agent = session.agent.lock().await;
+                    agent.enqueue_guidance(enriched).await;
+                    drop(agent);
+                    session
+                        .broadcast(ServerMessage::UserMessage {
+                            text: display.clone(),
+                            request_id: Some(request_id),
+                            steered: true,
+                        })
+                        .await;
+                    // Guard against the active turn exiting before consuming the
+                    // guidance we just pushed.
+                    let still_running = *session.is_running.lock().await
+                        || session.current_turn_cancel.lock().await.is_some();
+                    if !still_running {
+                        if let Ok(guard) = Arc::clone(&session.turn_lock).try_lock_owned() {
+                            let agent = session.agent.lock().await.clone();
+                            let pending: Vec<String> =
+                                agent.pending_guidance.lock().await.drain(..).collect();
+                            if !pending.is_empty() {
+                                let combined = pending.join("\n\n");
+                                let session_mgr = session_manager.clone();
+                                tokio::spawn(async move {
+                                    let token = register_turn(&session).await;
+                                    finish_prompt_turn(
+                                        &session,
+                                        &session_mgr,
+                                        display,
+                                        PromptTurn::New {
+                                            text: combined,
+                                            attachments: Vec::new(),
+                                        },
+                                        auto_title_enabled,
+                                        guard,
+                                        token,
+                                    )
+                                    .await;
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    let item = mew_protocol::QueuedMessageWire {
+                        id: ulid::Ulid::new().to_string(),
+                        text,
+                        attachments,
+                        mode,
+                        created_at: now_millis(),
+                    };
+                    session.queued_messages.lock().await.push_back(item);
+                    broadcast_queue(&session).await;
+                    // Guard against the active turn finishing and draining right
+                    // before our push: if the session is now idle and the lock
+                    // is free, claim it and run the queued item.
+                    let still_running = *session.is_running.lock().await
+                        || session.current_turn_cancel.lock().await.is_some();
+                    if !still_running {
+                        if let Ok(guard) = Arc::clone(&session.turn_lock).try_lock_owned() {
+                            let popped = session.queued_messages.lock().await.pop_front();
+                            if let Some(next) = popped {
+                                broadcast_queue(&session).await;
+                                let session_mgr = session_manager.clone();
+                                tokio::spawn(async move {
+                                    run_submitted_turn_with_guard(
+                                        session,
+                                        session_mgr,
+                                        next.text,
+                                        next.attachments,
+                                        None,
+                                        auto_title_enabled,
+                                        guard,
+                                    )
+                                    .await;
+                                });
+                            }
+                        }
+                    }
                 }
             }
             ClientMessage::UpdateQueuedMessage {
@@ -2998,71 +3119,58 @@ where
                     .retain(|item| item.id != id);
                 broadcast_queue(&session).await;
             }
-            ClientMessage::TerminalOpen { rows, cols } => {
-                let Some(session) = attached_session.clone() else {
-                    reply(ServerMessage::TerminalError {
-                        terminal_id: None,
-                        message: "no session — send NewSession or AttachSession first".into(),
-                    });
-                    continue;
-                };
-                if let Some(existing) = terminal.take() {
-                    existing.close();
-                }
-                let cwd = session_manager
-                    .session_cwd(&session.id)
-                    .await
+            ClientMessage::TerminalOpen {
+                rows,
+                cols,
+                pixel_width,
+                pixel_height,
+                cwd: requested_cwd,
+            } => {
+                let cwd = if let Some(raw) = requested_cwd.as_deref().filter(|s| !s.is_empty()) {
+                    let path = PathBuf::from(raw);
+                    if !path.is_dir() {
+                        reply(ServerMessage::TerminalError {
+                            terminal_id: None,
+                            message: format!("terminal working directory does not exist: {raw}"),
+                        });
+                        continue;
+                    }
+                    path
+                } else {
+                    let resolved = match attached_session.as_ref() {
+                        Some(session) => session_manager.session_cwd(&session.id).await,
+                        None => None,
+                    }
                     .or_else(|| std::env::current_dir().ok());
-                let Some(cwd) = cwd else {
-                    reply(ServerMessage::TerminalError {
-                        terminal_id: None,
-                        message: "could not determine terminal working directory".into(),
-                    });
-                    continue;
+                    let Some(path) = resolved else {
+                        reply(ServerMessage::TerminalError {
+                            terminal_id: None,
+                            message: "could not determine terminal working directory".into(),
+                        });
+                        continue;
+                    };
+                    path
                 };
-                match terminal::spawn(&cwd, rows, cols) {
-                    Ok((handle, events)) => {
-                        let terminal_id = handle.id.clone();
-                        let (terminal_tx, mut terminal_rx) = mpsc::channel(256);
-                        let websocket_tx = client_tx.clone();
-                        tokio::spawn(async move {
-                            while let Some(message) = terminal_rx.recv().await {
-                                if websocket_tx.send(message).is_err() {
-                                    break;
-                                }
-                            }
+                match session_manager.terminal_manager.spawn(
+                    &cwd,
+                    rows,
+                    cols,
+                    pixel_width,
+                    pixel_height,
+                ) {
+                    Ok((info, rx)) => {
+                        let terminal_id = info.terminal_id.clone();
+                        reply(ServerMessage::TerminalOpened {
+                            terminal_id: terminal_id.clone(),
+                            cwd: Some(info.cwd),
+                            rows: info.rows,
+                            cols: info.cols,
                         });
-                        let output_tx = terminal_tx.clone();
-                        let event_terminal_id = terminal_id.clone();
-                        tokio::task::spawn_blocking(move || {
-                            while let Ok(event) = events.recv() {
-                                let message = match event {
-                                    terminal::TerminalEvent::Output(bytes) => {
-                                        ServerMessage::TerminalOutput {
-                                            terminal_id: event_terminal_id.clone(),
-                                            bytes,
-                                        }
-                                    }
-                                    terminal::TerminalEvent::Exited(status) => {
-                                        ServerMessage::TerminalExited {
-                                            terminal_id: event_terminal_id.clone(),
-                                            status,
-                                        }
-                                    }
-                                    terminal::TerminalEvent::Failed(message) => {
-                                        ServerMessage::TerminalError {
-                                            terminal_id: Some(event_terminal_id.clone()),
-                                            message,
-                                        }
-                                    }
-                                };
-                                if output_tx.blocking_send(message).is_err() {
-                                    break;
-                                }
-                            }
-                        });
-                        terminal = Some(handle);
-                        reply(ServerMessage::TerminalOpened { terminal_id });
+                        let task =
+                            spawn_terminal_forwarder(terminal_id.clone(), rx, client_tx.clone());
+                        if let Some(prev) = attached_terminals.insert(terminal_id, task) {
+                            prev.abort();
+                        }
                     }
                     Err(error) => reply(ServerMessage::TerminalError {
                         terminal_id: None,
@@ -3070,57 +3178,100 @@ where
                     }),
                 }
             }
-            ClientMessage::TerminalInput { terminal_id, bytes } => {
-                match terminal
-                    .as_ref()
-                    .filter(|terminal| terminal.id == terminal_id)
+            ClientMessage::TerminalList => {
+                reply(ServerMessage::TerminalList {
+                    terminals: session_manager.terminal_manager.list(),
+                });
+            }
+            ClientMessage::TerminalAttach {
+                terminal_id,
+                rows,
+                cols,
+                pixel_width,
+                pixel_height,
+            } => {
+                let resize = match (rows, cols) {
+                    (Some(r), Some(c)) => Some((r, c, pixel_width, pixel_height)),
+                    _ => None,
+                };
+                match session_manager
+                    .terminal_manager
+                    .attach(&terminal_id, resize)
                 {
-                    Some(terminal) => {
-                        if let Err(error) = terminal.send_input(bytes) {
-                            reply(ServerMessage::TerminalError {
-                                terminal_id: Some(terminal_id),
-                                message: error.to_string(),
+                    Ok((info, replay, rx)) => {
+                        if let Some(prev) = attached_terminals.remove(&terminal_id) {
+                            prev.abort();
+                        }
+                        reply(ServerMessage::TerminalOpened {
+                            terminal_id: info.terminal_id.clone(),
+                            cwd: Some(info.cwd),
+                            rows: info.rows,
+                            cols: info.cols,
+                        });
+                        let replay = terminal::strip_terminal_queries(&replay);
+                        if !replay.is_empty() {
+                            reply(ServerMessage::TerminalOutput {
+                                terminal_id: terminal_id.clone(),
+                                bytes: Vec::new(),
+                                data_base64: Some(mew_protocol::encode_terminal_bytes(&replay)),
                             });
                         }
+                        let task =
+                            spawn_terminal_forwarder(terminal_id.clone(), rx, client_tx.clone());
+                        attached_terminals.insert(terminal_id, task);
                     }
-                    None => reply(ServerMessage::TerminalError {
+                    Err(error) => reply(ServerMessage::TerminalError {
                         terminal_id: Some(terminal_id),
-                        message: "terminal is not open".into(),
+                        message: error.to_string(),
                     }),
+                }
+            }
+            ClientMessage::TerminalDetach { terminal_id } => {
+                if let Some(task) = attached_terminals.remove(&terminal_id) {
+                    task.abort();
+                }
+            }
+            ClientMessage::TerminalInput {
+                terminal_id,
+                bytes,
+                data_base64,
+            } => {
+                let decoded = mew_protocol::decode_terminal_bytes(&bytes, data_base64.as_deref());
+                if let Err(error) = session_manager
+                    .terminal_manager
+                    .send_input(&terminal_id, decoded)
+                {
+                    reply(ServerMessage::TerminalError {
+                        terminal_id: Some(terminal_id),
+                        message: error.to_string(),
+                    });
                 }
             }
             ClientMessage::TerminalResize {
                 terminal_id,
                 rows,
                 cols,
+                pixel_width,
+                pixel_height,
             } => {
-                match terminal
-                    .as_ref()
-                    .filter(|terminal| terminal.id == terminal_id)
-                {
-                    Some(terminal) => {
-                        if let Err(error) = terminal.resize(rows, cols) {
-                            reply(ServerMessage::TerminalError {
-                                terminal_id: Some(terminal_id),
-                                message: error.to_string(),
-                            });
-                        }
-                    }
-                    None => reply(ServerMessage::TerminalError {
+                if let Err(error) = session_manager.terminal_manager.resize(
+                    &terminal_id,
+                    rows,
+                    cols,
+                    pixel_width,
+                    pixel_height,
+                ) {
+                    reply(ServerMessage::TerminalError {
                         terminal_id: Some(terminal_id),
-                        message: "terminal is not open".into(),
-                    }),
+                        message: error.to_string(),
+                    });
                 }
             }
             ClientMessage::TerminalClose { terminal_id } => {
-                if terminal
-                    .as_ref()
-                    .is_some_and(|terminal| terminal.id == terminal_id)
-                {
-                    if let Some(terminal) = terminal.take() {
-                        terminal.close();
-                    }
+                if let Some(task) = attached_terminals.remove(&terminal_id) {
+                    task.abort();
                 }
+                session_manager.terminal_manager.close(&terminal_id);
             }
             ClientMessage::UploadAttachment {
                 request_id,
@@ -4414,8 +4565,9 @@ where
     if let (Some(session), Some(cid)) = (attached_session.take(), client_id.take()) {
         detach_connection_client(&session_manager, session, cid).await;
     }
-    if let Some(terminal) = terminal {
-        terminal.close();
+    // Detach forwarding tasks without killing daemon-owned PTYs so shells survive reconnects.
+    for (_, task) in attached_terminals.drain() {
+        task.abort();
     }
     drop(client_tx);
     writer.await?;
@@ -4588,7 +4740,7 @@ async fn finish_prompt_turn(
     prompt_text: String,
     prompt: PromptTurn,
     auto_title: bool,
-    guard: tokio::sync::MutexGuard<'_, ()>,
+    guard: tokio::sync::OwnedMutexGuard<()>,
     token: CancellationToken,
 ) {
     if finish_single_prompt_turn(
@@ -4612,7 +4764,7 @@ async fn finish_single_prompt_turn(
     prompt_text: String,
     prompt: PromptTurn,
     auto_title: bool,
-    guard: tokio::sync::MutexGuard<'_, ()>,
+    guard: tokio::sync::OwnedMutexGuard<()>,
     token: CancellationToken,
 ) -> bool {
     let agent = session.agent.lock().await.clone();
@@ -4666,7 +4818,7 @@ async fn drain_queued_turns(
             break;
         };
         broadcast_queue(session).await;
-        let guard = session.turn_lock.lock().await;
+        let guard = Arc::clone(&session.turn_lock).lock_owned().await;
         let token = register_turn(session).await;
         let (enriched, display, mut parts, mention_parts) =
             attachments::prepare_prompt_input(session, &next.text, next.attachments).await;
@@ -4720,15 +4872,15 @@ async fn broadcast_queue(session: &Session) {
         .await;
 }
 
-async fn run_submitted_turn(
+async fn run_submitted_turn_with_guard(
     session: Arc<Session>,
     session_mgr: Arc<SessionManager>,
     text: String,
     attachments: Vec<mew_protocol::Attachment>,
     request_id: Option<String>,
     auto_title: bool,
+    guard: tokio::sync::OwnedMutexGuard<()>,
 ) {
-    let guard = session.turn_lock.lock().await;
     let token = register_turn(&session).await;
     let (enriched, display, mut parts, mention_parts) =
         attachments::prepare_prompt_input(&session, &text, attachments).await;
@@ -6079,13 +6231,20 @@ mod tests {
         ));
         assert!(!remote_message_allowed(
             RemoteScope::Collaborate,
-            &ClientMessage::TerminalOpen { rows: 24, cols: 80 }
+            &ClientMessage::TerminalOpen {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+                cwd: None,
+            }
         ));
         assert!(!remote_message_allowed(
             RemoteScope::Collaborate,
             &ClientMessage::TerminalInput {
                 terminal_id: "terminal-1".into(),
                 bytes: b"rm -rf .\n".to_vec(),
+                data_base64: None,
             }
         ));
         assert!(!remote_message_allowed(

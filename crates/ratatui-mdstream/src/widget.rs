@@ -144,7 +144,7 @@ impl StatefulWidget for StreamView<'_> {
         }
 
         // Compute scroll.
-        let content_height = all_lines.len() as u16;
+        let content_height = all_lines.len().min(u16::MAX as usize) as u16;
         let max_scroll = content_height.saturating_sub(area.height);
 
         if self.follow_tail || state.follow_tail {

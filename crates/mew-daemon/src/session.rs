@@ -143,7 +143,7 @@ pub struct Session {
     history_index: Mutex<Arc<HistoryIndex>>,
     pub browser_access: mew_tools::browser::BrowserAccess,
     /// Ensures only one turn or model switch runs at a time.
-    pub turn_lock: Mutex<()>,
+    pub turn_lock: Arc<Mutex<()>>,
     pub(crate) provider_replay: Mutex<ProviderReplay>,
     pub(crate) activity: Mutex<crate::activity::SessionActivity>,
     pub(crate) job_observers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
@@ -378,7 +378,7 @@ impl Session {
             browser_access: agent.browser_access.clone(),
             agent: Mutex::new(agent),
             history_index: Mutex::default(),
-            turn_lock: Mutex::new(()),
+            turn_lock: Arc::new(Mutex::new(())),
             provider_replay: Mutex::new(ProviderReplay::default()),
             activity: Mutex::new(crate::activity::SessionActivity::default()),
             job_observers: Mutex::new(HashMap::new()),
@@ -774,6 +774,7 @@ pub struct SessionManager {
     pub(crate) defaults_lock: Mutex<()>,
     pub remote_devices: std::sync::OnceLock<crate::remote::RemoteDeviceManager>,
     pub remote_controller: std::sync::OnceLock<Arc<dyn crate::remote::RemoteAccessController>>,
+    pub terminal_manager: Arc<crate::terminal::TerminalManager>,
     pub(crate) settings_changed: tokio::sync::watch::Sender<()>,
     pub(crate) auto_title_enabled: tokio::sync::watch::Sender<bool>,
     pub(crate) auto_summary_enabled: tokio::sync::watch::Sender<bool>,
@@ -1174,6 +1175,7 @@ impl SessionManager {
             defaults_lock: Mutex::new(()),
             remote_devices: std::sync::OnceLock::new(),
             remote_controller: std::sync::OnceLock::new(),
+            terminal_manager: Arc::new(crate::terminal::TerminalManager::new()),
             settings_changed: tokio::sync::watch::channel(()).0,
             auto_title_enabled: tokio::sync::watch::channel(automation.auto_title_enabled).0,
             auto_summary_enabled: tokio::sync::watch::channel(automation.auto_summary_enabled).0,
@@ -1611,10 +1613,15 @@ impl SessionManager {
         // Active sessions.
         for session in active {
             let id = &session.id;
+            let is_running = *session.is_running.lock().await;
             let agent = session.agent.lock().await;
-            // Skip empty sessions (no messages yet).
-            let message_count = agent.messages.try_lock().map(|m| m.len()).unwrap_or(0);
-            if message_count == 0 {
+            // Skip empty idle sessions, but never omit a session whose messages
+            // mutex is held by an active turn or that is already marked running.
+            let has_messages = match agent.messages.try_lock() {
+                Ok(messages) => !messages.is_empty(),
+                Err(_) => true,
+            };
+            if !has_messages && !is_running {
                 continue;
             }
             let meta = match mew_session::Meta::read(&self.session_dir, id).await {
@@ -1638,7 +1645,7 @@ impl SessionManager {
             let last_message = last_message_text(&agent.messages);
             infos.push(SessionInfo {
                 session_id: id.clone(),
-                state: if *session.is_running.lock().await {
+                state: if is_running {
                     SessionState::Running
                 } else {
                     SessionState::Active
@@ -2324,5 +2331,34 @@ mod tests {
             .lock()
             .await
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_retains_active_session_when_messages_lock_is_held_or_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = crate::request_tests::test_server(tmp.path().to_path_buf());
+        let session = server.session_manager.create(None).await.unwrap();
+        let session_id = session.id.clone();
+
+        // While messages mutex is held (mid-turn), list() must still include the session.
+        let messages_guard = {
+            let agent = session.agent.lock().await;
+            agent.messages.clone().lock_owned().await
+        };
+        let during_lock = server.session_manager.list().await;
+        assert!(
+            during_lock.iter().any(|s| s.session_id == session_id),
+            "session with held messages lock must not be omitted from list()"
+        );
+        drop(messages_guard);
+
+        // Even with zero messages, a session marked running must appear as Running.
+        *session.is_running.lock().await = true;
+        let while_running = server.session_manager.list().await;
+        let info = while_running
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .expect("running session must not be omitted from list()");
+        assert_eq!(info.state, SessionState::Running);
     }
 }

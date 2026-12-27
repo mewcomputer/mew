@@ -63,7 +63,9 @@ pub fn build_sandbox_profile(
     }
 
     // Network: denied by default, allowed only if sandbox.net = true.
-    if !sandbox.net {
+    if sandbox.net {
+        rules.push("(allow network*)".to_string());
+    } else {
         rules.push("(deny network*)".to_string());
     }
 
@@ -225,5 +227,18 @@ mod tests {
             r#"/ok\n(allow file-read*)"#
         );
         assert_eq!(escape_path("/tab\there"), r#"/tab\there"#);
+    }
+
+    #[test]
+    fn test_sandbox_profile_allows_network_when_enabled() {
+        let pkg = std::path::Path::new("/tmp/pkg");
+        let storage = std::path::Path::new("/tmp/storage");
+        let sandbox = ExtensionSandbox {
+            net: true,
+            ..Default::default()
+        };
+        let cfg = build_sandbox_profile(pkg, storage, &sandbox);
+        assert!(cfg.profile_text.contains("(allow network*)"));
+        assert!(!cfg.profile_text.contains("(deny network*)"));
     }
 }

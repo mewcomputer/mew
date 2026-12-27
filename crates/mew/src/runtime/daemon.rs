@@ -278,6 +278,10 @@ impl CommandTarget for DaemonTarget {
         )
         .await
     }
+    async fn list_models(&mut self) -> Result<(), Unsupported> {
+        self.command(ClientMessage::ListModels {}, "failed to list daemon models")
+            .await
+    }
     async fn list_projects(&mut self) -> Result<(), Unsupported> {
         self.command(
             ClientMessage::ListProjects {},

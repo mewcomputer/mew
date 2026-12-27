@@ -544,9 +544,19 @@ void uniffi_mew_mobile_core_fn_method_mobilecore_switch_model(uint64_t ptr, Rust
 void uniffi_mew_mobile_core_fn_method_mobilecore_switch_persona(uint64_t ptr, RustBuffer id, RustBuffer name, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_ATTACH
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_ATTACH
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_attach(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, RustBuffer rows, RustBuffer cols, uint16_t pixel_width, uint16_t pixel_height, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_CLOSE
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_CLOSE
 int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_close(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_DETACH
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_DETACH
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_detach(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_INPUT
@@ -554,14 +564,19 @@ int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_close(uint64_t ptr, 
 int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_input(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, RustBuffer bytes, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_LIST
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_LIST
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_list(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_OPEN
-int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_open(uint64_t ptr, RustBuffer id, uint16_t rows, uint16_t cols, RustCallStatus *_Nonnull out_status
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_open(uint64_t ptr, RustBuffer id, uint16_t rows, uint16_t cols, uint16_t pixel_width, uint16_t pixel_height, RustBuffer cwd, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_RESIZE
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_TERMINAL_RESIZE
-int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_resize(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, uint16_t rows, uint16_t cols, RustCallStatus *_Nonnull out_status
+int8_t uniffi_mew_mobile_core_fn_method_mobilecore_terminal_resize(uint64_t ptr, RustBuffer id, RustBuffer terminal_id, uint16_t rows, uint16_t cols, uint16_t pixel_width, uint16_t pixel_height, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_FN_METHOD_MOBILECORE_UNFLAG_FILE
@@ -1199,15 +1214,33 @@ uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_switch_persona(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_ATTACH
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_ATTACH
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_attach(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_CLOSE
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_CLOSE
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_close(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_DETACH
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_DETACH
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_detach(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_INPUT
 #define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_INPUT
 uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_input(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_LIST
+#define UNIFFI_FFIDEF_UNIFFI_MEW_MOBILE_CORE_CHECKSUM_METHOD_MOBILECORE_TERMINAL_LIST
+uint16_t uniffi_mew_mobile_core_checksum_method_mobilecore_terminal_list(void
     
 );
 #endif

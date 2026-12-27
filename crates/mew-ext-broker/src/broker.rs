@@ -127,6 +127,18 @@ impl ExtensionBroker {
                 .map(Duration::from_millis)
                 .unwrap_or(global_timeout);
 
+            // Check consent before spawning: `Denied` skips spawn completely,
+            // while `Restricted` spawns with observe-only capabilities.
+            let decision = match &consent_resolver {
+                Some(resolver) => resolver(&name, None),
+                None => crate::consent::ConsentDecision::Approved,
+            };
+            if matches!(decision, crate::consent::ConsentDecision::Denied) {
+                warn!("plugin '{}' denied by consent; skipping spawn", name);
+                continue;
+            }
+            let caps = decision.to_caps(CapabilitySet::legacy_full());
+
             match PluginSlot::spawn(
                 SpawnSpec::Path(path.clone()),
                 host.as_ref().clone(),
@@ -135,12 +147,6 @@ impl ExtensionBroker {
             .await
             {
                 Ok(slot) => {
-                    // Determine consent: call resolver with no manifest (bare plugin).
-                    let decision = match &consent_resolver {
-                        Some(resolver) => resolver(&name, None),
-                        None => crate::consent::ConsentDecision::Approved,
-                    };
-                    let caps = decision.to_caps(CapabilitySet::legacy_full());
                     let principal = Principal::extension(name.clone(), caps);
                     pairs.push((slot, principal));
                 }
@@ -199,6 +205,20 @@ impl ExtensionBroker {
                 .map(Duration::from_millis)
                 .unwrap_or(global_timeout);
 
+            // Check consent before spawning: `Denied` skips spawn completely,
+            // while `Restricted` spawns with observe-only capabilities.
+            let decision = match &consent_resolver {
+                Some(resolver) => resolver(&ext.name, Some(&ext.manifest)),
+                None => crate::consent::ConsentDecision::ApprovedWithCaps(
+                    ext.manifest.requested_capabilities(),
+                ),
+            };
+            if matches!(decision, crate::consent::ConsentDecision::Denied) {
+                warn!("extension '{}' denied by consent; skipping spawn", ext.name);
+                continue;
+            }
+            let caps = decision.to_caps(CapabilitySet::observe_only());
+
             match PluginSlot::spawn(
                 SpawnSpec::Command {
                     program: program.clone(),
@@ -211,14 +231,6 @@ impl ExtensionBroker {
             .await
             {
                 Ok(slot) => {
-                    // Determine consent: call resolver with the manifest.
-                    let decision = match &consent_resolver {
-                        Some(resolver) => resolver(&ext.name, Some(&ext.manifest)),
-                        None => crate::consent::ConsentDecision::ApprovedWithCaps(
-                            ext.manifest.requested_capabilities(),
-                        ),
-                    };
-                    let caps = decision.to_caps(CapabilitySet::observe_only());
                     let principal = Principal::extension(ext.name.clone(), caps);
                     info!("spawned manifest extension '{}'", ext.name);
                     pairs.push((slot, principal));
@@ -233,11 +245,8 @@ impl ExtensionBroker {
         pairs.sort_by(|a, b| a.0.name().cmp(b.0.name()));
         let (slots, principals): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
 
-        let audit = AuditLog::with_audit_dir(
-            directories::ProjectDirs::from("ai", "mew", "mew")
-                .map(|d| d.data_dir().join("extensions").join("audit"))
-                .unwrap_or_else(|| PathBuf::from(".")),
-        );
+        let audit =
+            AuditLog::with_audit_dir(mew_config::data_dir().join("extensions").join("audit"));
 
         Ok(Self {
             slots,
@@ -963,23 +972,85 @@ impl Dispatcher for ExtensionBroker {
     }
 
     async fn execute_slash_command(&self, command: &str, args: &str) -> Option<String> {
-        for slot in &self.slots {
-            let params = serde_json::json!({
-                "command": command,
-                "args": args,
-            });
-            match slot.call("execute-slash-command", &params).await {
-                Ok(result) => return Some(result),
-                Err(e) => {
-                    debug!(
-                        "plugin {} does not handle slash command '{}': {}",
-                        slot.name(),
-                        command,
-                        e
-                    );
-                }
+        let owner = {
+            let reg = self.registered_commands.lock().unwrap();
+            reg.get(command).cloned()
+        }?;
+        let (idx, slot) = self
+            .slots
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| slot.name() == owner)?;
+        if !self.principals[idx].has_capability(&Capability::Register) {
+            warn!(
+                "extension '{}' lacks register capability for slash command '{}'",
+                owner, command
+            );
+            return None;
+        }
+        let params = serde_json::json!({
+            "command": command,
+            "args": args,
+        });
+        match slot.call("execute-slash-command", &params).await {
+            Ok(result) => Some(result),
+            Err(e) => {
+                debug!(
+                    "plugin {} failed to handle slash command '{}': {}",
+                    slot.name(),
+                    command,
+                    e
+                );
+                None
             }
         }
-        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn denied_bare_plugin_is_never_spawned() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("spawned.marker");
+        let plugin_path = dir.path().join("denied-plugin.sh");
+        let script = format!("#!/bin/sh\ntouch \"{}\"\n", marker.display());
+        std::fs::write(&plugin_path, script).unwrap();
+        let mut perms = std::fs::metadata(&plugin_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&plugin_path, perms).unwrap();
+
+        let host = PluginHost {
+            notify: Arc::new(|_| {}),
+            config_read: Arc::new(|_| None),
+            log: Arc::new(|_| {}),
+            storage_read: Arc::new(|_| None),
+            storage_write: Arc::new(|_, _| {}),
+            storage_delete: Arc::new(|_| {}),
+            set_ui: Arc::new(|_, _| {}),
+        };
+        let resolver: crate::consent::ConsentResolver =
+            Box::new(|_, _| crate::consent::ConsentDecision::Denied);
+
+        let broker = ExtensionBroker::from_dirs_filtered_with_config(
+            vec![dir.path().to_path_buf()],
+            host,
+            &[],
+            HashMap::new(),
+            Duration::from_secs(2),
+            Some(resolver),
+            &[],
+        )
+        .await
+        .unwrap();
+
+        assert!(broker.slots.is_empty());
+        assert!(
+            !marker.exists(),
+            "denied plugin executable must not be spawned"
+        );
     }
 }

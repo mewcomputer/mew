@@ -348,7 +348,7 @@ fn spawn_daemon(
                 .with_context(|| format!("spawn configured daemon {}", binary.display()))?,
         );
     }
-    match wait_for_daemon(address, startup_timeout, cancellation) {
+    match wait_for_daemon(address, startup_timeout, owned_child, cancellation) {
         Ok(()) => Ok(()),
         Err(error) => {
             shutdown_child(owned_child);
@@ -363,12 +363,27 @@ fn spawn_daemon(
 fn wait_for_daemon(
     address: SocketAddr,
     timeout: Duration,
+    owned_child: &Mutex<Option<Child>>,
     cancellation: Option<&DaemonStartupCancellation>,
 ) -> Result<()> {
     let deadline = Instant::now() + timeout;
     let mut last_error = None;
     while Instant::now() < deadline {
         check_startup_cancellation(cancellation)?;
+        {
+            let mut guard = owned_child
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(child) = guard.as_mut() {
+                if let Some(status) = child
+                    .try_wait()
+                    .context("could not inspect app-owned daemon during startup")?
+                {
+                    *guard = None;
+                    bail!("daemon exited during startup with {status}");
+                }
+            }
+        }
         match probe_daemon(&websocket_url(address)) {
             Ok(()) => return check_startup_cancellation(cancellation),
             Err(error) => last_error = Some(error),
@@ -930,5 +945,33 @@ mod tests {
 
         assert_eq!(endpoint.mode, DaemonMode::LocalExisting);
         assert!(external_process_running);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exits_fast_when_daemon_crashes_during_startup() {
+        let false_bin = if std::path::Path::new("/usr/bin/false").exists() {
+            PathBuf::from("/usr/bin/false")
+        } else {
+            PathBuf::from("/bin/false")
+        };
+        let mut supervisor = DesktopSupervisor::new(SupervisorConfig {
+            daemon_binary: Some(false_bin),
+            startup_timeout: Duration::from_secs(10),
+            ..SupervisorConfig::default()
+        });
+        let started = Instant::now();
+        let err = supervisor
+            .connect_or_launch()
+            .expect_err("exiting binary must fail startup");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "expected fast crash detection, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            format!("{err:#}").contains("exited during startup"),
+            "unexpected error: {err:#}"
+        );
     }
 }

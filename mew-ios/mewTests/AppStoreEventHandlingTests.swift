@@ -1577,11 +1577,17 @@ final class MultinodeParityTests: XCTestCase {
         XCTAssertTrue(mock.sessionMutationCalls.contains { $0.action == "unflag:src/lib.rs" })
 
         store.openTerminal(daemonNodeId: daemonId)
-        store.handleEvent(.terminalOpened(daemon: daemonId, terminalId: "t1"))
+        store.handleEvent(.terminalOpened(daemon: daemonId, terminalId: "t1", cwd: "/tmp", rows: 24, cols: 80))
         XCTAssertEqual(store.activeTerminalId, "t1")
+        var streamedChunks: [(terminalId: String, data: Data)] = []
+        let sub = store.terminalOutputStream.sink { streamedChunks.append($0) }
+        defer { sub.cancel() }
         let ansiBytes = Data("\u{1B}[32mhello\u{1B}[0m\r\n".utf8)
         store.handleEvent(.terminalOutput(daemon: daemonId, terminalId: "t1", bytes: ansiBytes))
-        XCTAssertEqual(store.terminalOutput, "hello\n")
+        XCTAssertEqual(store.terminalRawBuffer, ansiBytes)
+        XCTAssertEqual(streamedChunks.count, 1)
+        XCTAssertEqual(streamedChunks[0].terminalId, "t1")
+        XCTAssertEqual(streamedChunks[0].data, ansiBytes)
         store.handleEvent(.terminalExited(daemon: daemonId, terminalId: "t1", status: "exit 0"))
         XCTAssertNil(store.activeTerminalId)
         XCTAssertEqual(store.terminalStatus, "exit 0")
@@ -1715,5 +1721,256 @@ final class MultinodeParityTests: XCTestCase {
         XCTAssertEqual(store.liveNestedCalls["call-py"]?.first?.callId, "orphan-1")
         XCTAssertEqual(store.liveNestedCalls["call-py"]?.first?.state, "error")
         XCTAssertEqual(store.liveNestedCalls["call-py"]?.first?.error, "boom")
+    }
+
+    func testTerminalRawBufferCapsAndResets() {
+        let mock = MockMobileCore()
+        let store = AppStore()
+        store.injectCore(mock)
+        let daemon = "node-term"
+        store.handleEvent(.daemonStatusChanged(daemon: daemon, status: .connected))
+        store.openTerminal(daemonNodeId: daemon)
+        store.handleEvent(.terminalOpened(daemon: daemon, terminalId: "t1", cwd: "/tmp", rows: 24, cols: 80))
+
+        let limit = AppStore.terminalRawBufferLimit
+        let chunkA = Data(repeating: 0x41, count: limit - 10)
+        let chunkB = Data("\u{1B}[31m".utf8) + Data(repeating: 0x42, count: 25)
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t1", bytes: chunkA))
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t1", bytes: chunkB))
+
+        XCTAssertEqual(store.terminalRawBuffer.count, limit)
+        XCTAssertEqual(store.terminalRawBuffer.suffix(chunkB.count), chunkB)
+
+        let beforeClear = store.terminalResetCounter
+        store.clearTerminalOutput()
+        XCTAssertTrue(store.terminalRawBuffer.isEmpty)
+        XCTAssertEqual(store.terminalResetCounter, beforeClear + 1)
+
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t1", bytes: Data("hi".utf8)))
+        XCTAssertEqual(store.terminalRawBuffer, Data("hi".utf8))
+        let beforeClose = store.terminalResetCounter
+        store.closeTerminal()
+        XCTAssertTrue(store.terminalRawBuffer.isEmpty)
+        XCTAssertEqual(store.terminalResetCounter, beforeClose + 1)
+    }
+
+    func testTerminalPendingResizeAppliedOnOpenAndDeduplicated() {
+        let mock = MockMobileCore()
+        let store = AppStore()
+        store.injectCore(mock)
+        let daemon = "node-resize"
+        store.handleEvent(.daemonStatusChanged(daemon: daemon, status: .connected))
+        store.openTerminal(daemonNodeId: daemon, rows: 24, cols: 80)
+
+        // Resize arrives before terminalOpened; should be remembered and sent on open.
+        store.resizeTerminal(rows: 40, cols: 112, pixelWidth: 896, pixelHeight: 640)
+        XCTAssertTrue(mock.terminalResizeCalls.isEmpty)
+
+        store.handleEvent(.terminalOpened(daemon: daemon, terminalId: "t-resize", cwd: "/tmp", rows: 24, cols: 80))
+        XCTAssertEqual(mock.terminalResizeCalls.count, 1)
+        XCTAssertEqual(mock.terminalResizeCalls[0].terminalId, "t-resize")
+        XCTAssertEqual(mock.terminalResizeCalls[0].rows, 40)
+        XCTAssertEqual(mock.terminalResizeCalls[0].cols, 112)
+        XCTAssertEqual(mock.terminalResizeCalls[0].pixelWidth, 896)
+        XCTAssertEqual(mock.terminalResizeCalls[0].pixelHeight, 640)
+
+        // Duplicate resize should be skipped.
+        store.resizeTerminal(rows: 40, cols: 112, pixelWidth: 896, pixelHeight: 640)
+        XCTAssertEqual(mock.terminalResizeCalls.count, 1)
+
+        // Changed resize should be sent.
+        store.resizeTerminal(rows: 42, cols: 120, pixelWidth: 960, pixelHeight: 672)
+        XCTAssertEqual(mock.terminalResizeCalls.count, 2)
+        XCTAssertEqual(mock.terminalResizeCalls[1].rows, 42)
+        XCTAssertEqual(mock.terminalResizeCalls[1].cols, 120)
+        XCTAssertEqual(mock.terminalResizeCalls[1].pixelWidth, 960)
+        XCTAssertEqual(mock.terminalResizeCalls[1].pixelHeight, 672)
+    }
+
+    func testTerminalMultiTabBuffersAndReconnectAutoReattach() {
+        let mock = MockMobileCore()
+        let store = AppStore()
+        store.injectCore(mock)
+        let daemon = "node-multi"
+
+        store.handleEvent(.daemonStatusChanged(daemon: daemon, status: .connected))
+        XCTAssertEqual(mock.terminalListCalls, [daemon])
+
+        store.openTerminal(daemonNodeId: daemon)
+        store.handleEvent(.terminalOpened(daemon: daemon, terminalId: "t1", cwd: "/repo/a", rows: 24, cols: 80))
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t1", bytes: Data("tab1".utf8)))
+
+        store.openNewTerminal(daemonNodeId: daemon)
+        store.handleEvent(.terminalOpened(daemon: daemon, terminalId: "t2", cwd: "/repo/b", rows: 24, cols: 80))
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t2", bytes: Data("tab2".utf8)))
+
+        XCTAssertEqual(store.terminalsByDaemon[daemon]?.count, 2)
+        XCTAssertEqual(store.activeTerminalId, "t2")
+        XCTAssertEqual(store.terminalRawBuffer(for: "t1"), Data("tab1".utf8))
+        XCTAssertEqual(store.terminalRawBuffer(for: "t2"), Data("tab2".utf8))
+
+        store.selectTerminal(daemonNodeId: daemon, terminalId: "t1")
+        XCTAssertEqual(store.activeTerminalId, "t1")
+        XCTAssertEqual(store.terminalRawBuffer, Data("tab1".utf8))
+
+        // Simulate disconnect: active terminal and buffers stay intact.
+        store.handleEvent(.daemonStatusChanged(daemon: daemon, status: .disconnected))
+        XCTAssertEqual(store.activeTerminalId, "t1")
+        XCTAssertNotNil(store.terminalError)
+        XCTAssertEqual(store.terminalRawBuffer(for: "t1"), Data("tab1".utf8))
+
+        // Reconnect and daemon reports live terminals -> auto-reattaches t1.
+        store.handleEvent(.daemonStatusChanged(daemon: daemon, status: .connected))
+        store.handleEvent(.terminalList(daemon: daemon, terminals: [
+            TerminalSummary(terminalId: "t1", cwd: "/repo/a", rows: 24, cols: 80, alive: true, exitStatus: nil),
+            TerminalSummary(terminalId: "t2", cwd: "/repo/b", rows: 24, cols: 80, alive: true, exitStatus: nil),
+        ]))
+        XCTAssertNil(store.terminalError)
+        XCTAssertEqual(mock.terminalAttachCalls.last?.terminalId, "t1")
+    }
+
+    func testTerminalKeyEncoderAppliesCtrlAndAltModifiers() {
+        // Ctrl single-byte letters and punctuation
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("a".utf8), ctrl: true, alt: false), [0x01])
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("C".utf8), ctrl: true, alt: false), [0x03])
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("z".utf8), ctrl: true, alt: false), [0x1A])
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("[".utf8), ctrl: true, alt: false), [0x1B])
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array(" ".utf8), ctrl: true, alt: false), [0x00])
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("?".utf8), ctrl: true, alt: false), [0x7F])
+
+        // Alt prefixes ESC
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("f".utf8), ctrl: false, alt: true), [0x1B, 0x66])
+
+        // Combined Ctrl+Alt
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("x".utf8), ctrl: true, alt: true), [0x1B, 0x18])
+
+        // Unmodified and multi-byte passthrough
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(Array("ab".utf8), ctrl: true, alt: false), Array("ab".utf8))
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(TerminalKeyEncoder.arrowUp, ctrl: false, alt: false), TerminalKeyEncoder.arrowUp)
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(TerminalKeyEncoder.arrowUp, ctrl: true, alt: false), TerminalKeyEncoder.arrowUp)
+        XCTAssertEqual(TerminalKeyEncoder.applyModifiers(TerminalKeyEncoder.arrowUp, ctrl: false, alt: true), [0x1B] + TerminalKeyEncoder.arrowUp)
+
+        // Navigation and function keys
+        XCTAssertEqual(TerminalKeyEncoder.home, [0x1B, 0x5B, 0x48])
+        XCTAssertEqual(TerminalKeyEncoder.end, [0x1B, 0x5B, 0x46])
+        XCTAssertEqual(TerminalKeyEncoder.pageUp, [0x1B, 0x5B, 0x35, 0x7E])
+        XCTAssertEqual(TerminalKeyEncoder.pageDown, [0x1B, 0x5B, 0x36, 0x7E])
+        XCTAssertEqual(TerminalKeyEncoder.deleteForward, [0x1B, 0x5B, 0x33, 0x7E])
+        XCTAssertEqual(TerminalKeyEncoder.fKey(1), [0x1B, 0x4F, 0x50])
+        XCTAssertEqual(TerminalKeyEncoder.fKey(4), [0x1B, 0x4F, 0x53])
+        XCTAssertEqual(TerminalKeyEncoder.fKey(5), [0x1B, 0x5B, 0x31, 0x35, 0x7E])
+        XCTAssertEqual(TerminalKeyEncoder.fKey(12), [0x1B, 0x5B, 0x32, 0x34, 0x7E])
+    }
+
+    @MainActor
+    func testCoreListenerBridgeDeliversEventsInFIFOOrder() async {
+        let store = AppStore()
+        store.selectedDaemonId = DaemonId(nodeId: "node-1")
+        store.selectedSessionId = "s1"
+        let bridge = CoreListenerBridge(store: store)
+        for idx in 0..<25 {
+            bridge.onEvent(event: .textDelta(daemon: "node-1", sessionId: "s1", partId: "p1", delta: "\(idx),"))
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let expected = (0..<25).map { "\($0)," }.joined()
+        XCTAssertEqual(store.streamingText, expected)
+    }
+
+    func testWorkbenchSessionStateTabsAndPerSessionIsolation() {
+        var state = WorkbenchSessionState.default()
+        XCTAssertTrue(state.tabs.isEmpty)
+        XCTAssertNil(state.activeTab)
+
+        state.openOrAdd(kind: .changes)
+        state.openOrAdd(kind: .terminal, allowMultipleTerminals: false)
+        state.openOrAdd(kind: .activity)
+        XCTAssertEqual(state.tabs.map(\.kind), [.changes, .terminal, .activity])
+        XCTAssertEqual(state.activeTab?.kind, .activity)
+
+        // Singleton reuse for changes/activity/files/terminal.
+        state.openOrAdd(kind: .activity)
+        XCTAssertEqual(state.tabs.count, 3)
+        XCTAssertEqual(state.activeTab?.kind, .activity)
+
+        state.openOrAdd(kind: .files, filePath: "crates/mew-daemon/src/terminal.rs")
+        XCTAssertEqual(state.tabs.count, 4)
+        XCTAssertEqual(state.activeTab?.kind, .files)
+        XCTAssertEqual(state.activeTab?.title, "terminal.rs")
+        XCTAssertEqual(state.activeTab?.filePath, "crates/mew-daemon/src/terminal.rs")
+
+        // Opening another file updates the existing files tab instead of duplicating.
+        state.openOrAdd(kind: .files, filePath: "crates/mew-pty/src/lib.rs")
+        XCTAssertEqual(state.tabs.count, 4)
+        XCTAssertEqual(state.activeTab?.title, "lib.rs")
+
+        // Terminal stays singleton when allowMultipleTerminals is false.
+        state.openOrAdd(kind: .terminal, allowMultipleTerminals: false)
+        XCTAssertEqual(state.tabs.filter { $0.kind == .terminal }.count, 1)
+
+        // Multi-terminal opt-in adds a second terminal tab.
+        state.openOrAdd(kind: .terminal, allowMultipleTerminals: true)
+        XCTAssertEqual(state.tabs.filter { $0.kind == .terminal }.count, 2)
+        let secondTermId = state.activeTabId
+        XCTAssertTrue(state.close(id: secondTermId))
+        XCTAssertEqual(state.tabs.filter { $0.kind == .terminal }.count, 1)
+
+        // Closing all tabs reports empty.
+        while let id = state.tabs.first?.id {
+            _ = state.close(id: id)
+        }
+        XCTAssertTrue(state.tabs.isEmpty)
+
+        // AppStore keeps workbench state isolated per session in memory.
+        let store = AppStore()
+        store.updateWorkbench(for: "sess-a") { $0.openOrAdd(kind: .files, filePath: "a.rs") }
+        XCTAssertEqual(store.workbenchState(for: "sess-a").activeTab?.filePath, "a.rs")
+        XCTAssertTrue(store.workbenchState(for: "sess-b").tabs.isEmpty)
+    }
+
+    func testToolDiffHelperSummarizesStringAndHashlineEdits() {
+        let stringEdit = """
+        {"path":"crates/mew-daemon/src/terminal.rs","old_string":"a\\nb","new_string":"x\\ny\\nz"}
+        """
+        let summary = ToolDiffHelper.summary(toolName: "edit", rawInput: stringEdit)
+        XCTAssertEqual(summary, ToolDiffHelper.Summary(added: 3, removed: 2, path: "crates/mew-daemon/src/terminal.rs"))
+
+        let hashlineEdit = """
+        {"path":"src/main.rs","patch":"[src/main.rs#1]\\n-old\\n+new1\\n+new2"}
+        """
+        let hashSummary = ToolDiffHelper.summary(toolName: "edit_hashline", rawInput: hashlineEdit)
+        XCTAssertEqual(hashSummary, ToolDiffHelper.Summary(added: 2, removed: 1, path: "src/main.rs"))
+    }
+
+    func testTerminalExitedClearsBufferReconnectRecoversDeadTerminalAndAmortizesCompaction() {
+        let store = AppStore()
+        let daemon = "daemon-1"
+        store.terminalDaemonNodeId = daemon
+
+        store.handleEvent(.terminalOpened(daemon: daemon, terminalId: "t1", cwd: "/tmp", rows: 24, cols: 80))
+        XCTAssertEqual(store.activeTerminalId, "t1")
+
+        // Read path stays capped at terminalRawBufferLimit even before the 2x compaction threshold.
+        let chunk = Data(repeating: 0x41, count: 140 * 1024)
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t1", bytes: chunk))
+        XCTAssertEqual(store.terminalRawBuffer(for: "t1").count, AppStore.terminalRawBufferLimit)
+
+        // Crossing 2x limit compacts back down to the configured limit.
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t1", bytes: chunk))
+        XCTAssertEqual(store.terminalRawBuffer(for: "t1").count, AppStore.terminalRawBufferLimit)
+
+        // Natural exit removes raw buffer.
+        store.handleEvent(.terminalExited(daemon: daemon, terminalId: "t1", status: "exited 0"))
+        XCTAssertTrue(store.terminalRawBuffer(for: "t1").isEmpty)
+        XCTAssertNil(store.activeTerminalId)
+
+        // Reconnect when active terminal vanished while disconnected clears stuck error.
+        store.handleEvent(.terminalOpened(daemon: daemon, terminalId: "t2", cwd: "/tmp", rows: 24, cols: 80))
+        store.handleEvent(.terminalOutput(daemon: daemon, terminalId: "t2", bytes: Data("hi".utf8)))
+        store.terminalError = "Connection lost. Will re-attach when reconnected."
+        store.handleEvent(.terminalList(daemon: daemon, terminals: []))
+        XCTAssertNil(store.terminalError)
+        XCTAssertNil(store.activeTerminalId)
+        XCTAssertTrue(store.terminalRawBuffer(for: "t2").isEmpty)
+        XCTAssertEqual(store.terminalStatus, "Terminal session ended while disconnected.")
     }
 }

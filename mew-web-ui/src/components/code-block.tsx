@@ -30,9 +30,13 @@ export function CodeBlock({
       return;
     }
     let cancelled = false;
-    highlightCode(code, lang).then((h) => {
-      if (!cancelled) setHighlighted({ code, lang, html: h });
-    });
+    highlightCode(code, lang)
+      .then((h) => {
+        if (!cancelled) setHighlighted({ code, lang, html: h });
+      })
+      .catch(() => {
+        if (!cancelled) setHighlighted(null);
+      });
     return () => {
       cancelled = true;
     };

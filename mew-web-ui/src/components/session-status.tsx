@@ -30,11 +30,11 @@ export function ContextIndicator() {
 
   const dotColor =
     {
-      connected: "bg-green-500",
-      connecting: "bg-yellow-500",
-      reconnecting: "bg-yellow-500",
-      disconnected: "bg-red-500",
-    }[connectionState] ?? "bg-gray-500";
+      connected: "bg-text-success",
+      connecting: "bg-text-warning",
+      reconnecting: "bg-text-warning",
+      disconnected: "bg-text-error",
+    }[connectionState] ?? "bg-muted-foreground";
 
   const runningSubs = [...subagents.values()].filter(
     (s) => s.status === "running",
@@ -63,7 +63,7 @@ export function ContextIndicator() {
       >
         <ContextRing tone={tone} filled={percent == null ? 0 : percent / 100} />
       </button>
-      {open && <footer data-mew-overlay="" className="absolute bottom-full right-0 z-30 mb-2 flex min-w-72 flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-popover p-3 text-[10px] text-muted-foreground shadow-lg tabular-nums">
+      {open && <footer data-mew-overlay="" className="absolute bottom-full right-0 z-30 mb-12 flex min-w-72 flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-popover p-3 text-[10px] text-muted-foreground shadow-lg tabular-nums">
         {/* Left: connection dot + metrics */}
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <div className="flex items-center gap-1.5">
@@ -77,13 +77,13 @@ export function ContextIndicator() {
             <Metric label="cost" value={`$${cost.toFixed(4)}`} />
           </div>
           {runningSubs > 0 && (
-            <span className="hidden items-center gap-1 text-blue-500 sm:flex">
+            <span className="hidden items-center gap-1 text-text-accent sm:flex">
               <span className="uppercase tracking-wide opacity-60">subs</span>
               <span className="font-medium">{runningSubs}</span>
             </span>
           )}
           {pendingPermissions.length > 0 && (
-            <span className="flex items-center gap-1 text-yellow-500">
+            <span className="flex items-center gap-1 text-text-warning">
               <span className="uppercase tracking-wide opacity-60">perms</span>
               <span className="font-medium">{pendingPermissions.length}</span>
             </span>
@@ -133,9 +133,9 @@ function PresenceChip({ id, kind }: { id: number; kind: string }) {
   const initial = kind.charAt(0).toUpperCase() || "?";
   const tone =
     kind === "web"
-      ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
+      ? "bg-accent text-text-accent"
       : kind === "tui"
-        ? "bg-purple-500/15 text-purple-600 dark:text-purple-400"
+        ? "bg-secondary text-secondary-foreground"
         : "bg-muted text-muted-foreground";
   return (
     <span

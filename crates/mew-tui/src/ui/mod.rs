@@ -193,9 +193,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     chat::draw_chat(f, app, vert[0]);
 
     // If chat content would sit behind the companion, shrink to input bar.
-    if companion::should_use_compact(app, vert[0]) {
-        input::draw_companion_compact(f, app, vert[2]);
-    } else {
+    let use_compact_companion = companion::should_use_compact(app, vert[0]);
+    if !use_compact_companion {
         companion::draw_companion_float(f, app, vert[0]);
     }
 
@@ -210,6 +209,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
     } else {
         input::draw_input(f, app, vert[2]);
+        if use_compact_companion {
+            input::draw_companion_compact(f, app, vert[2]);
+        }
     }
     status::draw_status(f, app, vert[3]);
 

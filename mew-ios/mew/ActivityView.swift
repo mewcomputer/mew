@@ -9,6 +9,7 @@ private enum ActivityDestination: Hashable {
 struct ActivityView: View {
     let daemon: String
     let sessionId: String
+    var embedded: Bool = false
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mewTheme) private var theme
@@ -67,8 +68,10 @@ struct ActivityView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
+                if !embedded {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Done") { dismiss() }
+                    }
                 }
             }
         }

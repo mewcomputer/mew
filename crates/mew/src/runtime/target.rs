@@ -147,6 +147,10 @@ pub trait CommandTarget: Send {
     /// Remove a file from the session's flagged-files set.
     async fn unflag_file(&mut self, path: &str) -> Result<(), Unsupported>;
 
+    /// Request the daemon's available model list so newly authenticated
+    /// providers appear without restarting the frontend.
+    async fn list_models(&mut self) -> Result<(), Unsupported>;
+
     /// Request the daemon's project directory list (daemon mode). The
     /// project picker opens when `ProjectList` arrives.
     async fn list_projects(&mut self) -> Result<(), Unsupported>;

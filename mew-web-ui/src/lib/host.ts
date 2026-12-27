@@ -56,7 +56,7 @@ export type HostRequest =
 declare global {
   interface Window {
     mewQuery?: (query: { request: string; onSuccess: (response: string) => void; onFailure: (code: number, message: string) => void }) => void;
-    mewListen?: (listener: (event: { type: "browser"; detail: NativeBrowserEvent } | { type: "menu"; detail: string }) => void) => () => void;
+    mewListen?: (listener: (event: { type: "browser"; detail: NativeBrowserEvent } | { type: "menu"; detail: string } | { type: "fullscreen"; detail: boolean }) => void) => () => void;
   }
 }
 
@@ -108,6 +108,10 @@ export function initializeHost(): Promise<void> {
         unsubscribeHostEvents = window.mewListen?.((event) => {
           if (event.type === "browser") window.dispatchEvent(new CustomEvent("mew:browser-event", { detail: event.detail }));
           if (event.type === "menu") window.dispatchEvent(new CustomEvent("mew:menu-action", { detail: event.detail }));
+          if (event.type === "fullscreen") {
+            if (event.detail) document.documentElement.dataset.fullscreen = "true";
+            else delete document.documentElement.dataset.fullscreen;
+          }
         }) ?? null;
       })
     : Promise.resolve().then(() => { websocketUrl = browserWebSocketUrl(window.location); });
@@ -120,6 +124,7 @@ export function getHostBootstrap(): HostBootstrap | null { return bootstrap; }
 export function resetHost(): void {
   unsubscribeHostEvents?.();
   unsubscribeHostEvents = null;
+  if (typeof document !== "undefined") delete document.documentElement.dataset.fullscreen;
   websocketUrl = null;
   bootstrap = null;
   initialization = null;

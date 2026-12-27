@@ -3,7 +3,7 @@ import { useRouter } from "@tanstack/react-router";
 import type { MewClient, SessionInfo } from "@mew/web-client";
 import { CalendarDays, FolderOpen, Layers, Plus, Search, Settings, Square, Sun, Archive, FileText, CornerDownLeft } from "lucide-react";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "../components/ui/command";
-import { Dialog, DialogContent } from "../components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { useSessionStore } from "../stores/session";
 import { useTheme } from "../lib/theme";
 import { cn } from "../lib/utils";
@@ -25,6 +25,17 @@ type PaletteAction = {
 };
 
 export function CommandPalette({ client, open, onOpenChange }: CommandPaletteProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="overflow-hidden rounded-2xl border-border/80 p-0 shadow-2xl sm:max-w-2xl">
+        <DialogTitle className="sr-only">Command palette</DialogTitle>
+        {open ? <CommandPaletteContent client={client} onOpenChange={onOpenChange} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CommandPaletteContent({ client, onOpenChange }: Omit<CommandPaletteProps, "open">) {
   const router = useRouter();
   const sessions = useSessionStore((s) => s.availableSessions);
   const projects = useSessionStore((s) => s.projects);
@@ -36,9 +47,13 @@ export function CommandPalette({ client, open, onOpenChange }: CommandPalettePro
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    if (!open) setQuery("");
-    if (open) client?.listProjects();
-  }, [client, open]);
+    if (!client?.isConnected()) return;
+    try {
+      client.listProjects();
+    } catch {
+      // Ignore transient disconnect races while opening the palette.
+    }
+  }, [client]);
 
   const currentContent = useMemo(
     () =>
@@ -61,7 +76,7 @@ export function CommandPalette({ client, open, onOpenChange }: CommandPalettePro
   );
 
   const handleNewSession = async (cwd: string | null = null) => {
-    if (!client) return;
+    if (!client?.isConnected()) return;
     const newId = await createAndOpenSession(client, router, {
       cwd,
       scratch: cwd === null,
@@ -78,7 +93,7 @@ export function CommandPalette({ client, open, onOpenChange }: CommandPalettePro
   const actions = useMemo<PaletteAction[]>(() => {
     const items: PaletteAction[] = [
       { id: "new-session", label: "New session", icon: <Plus />, hint: "⌘N", action: () => handleNewSession() },
-      { id: "cancel-turn", label: "Cancel current turn", icon: <Square />, action: () => { client?.cancel(); onOpenChange(false); } },
+      { id: "cancel-turn", label: "Cancel current turn", icon: <Square />, action: () => { if (!client?.isConnected()) return; client.cancel(); onOpenChange(false); } },
       {
         id: "toggle-theme",
         label: "Toggle theme",
@@ -91,10 +106,10 @@ export function CommandPalette({ client, open, onOpenChange }: CommandPalettePro
         },
       },
       { id: "settings", label: "Open settings", icon: <Settings />, action: () => { window.dispatchEvent(new Event("mew:open-settings")); onOpenChange(false); } },
-      { id: "generate-wiki", label: "Generate repo wiki", icon: <Layers />, action: () => { client?.slashCommand("/wiki"); onOpenChange(false); } },
+      { id: "generate-wiki", label: "Generate repo wiki", icon: <Layers />, action: () => { if (!client?.isConnected()) return; void client.slashCommand("/wiki").catch(() => {}); onOpenChange(false); } },
     ];
     if (currentSessionId) {
-      items.push({ id: "archive-session", label: "Archive current session", icon: <Archive />, action: () => { client?.archiveSession(currentSessionId, true); onOpenChange(false); } });
+      items.push({ id: "archive-session", label: "Archive current session", icon: <Archive />, action: () => { if (!client?.isConnected()) return; client.archiveSession(currentSessionId, true); onOpenChange(false); } });
     }
     return items;
   }, [client, currentSessionId, onOpenChange, router, setThemeId, themeId, themes]);
@@ -113,9 +128,7 @@ export function CommandPalette({ client, open, onOpenChange }: CommandPalettePro
   const filteredProjects = useMemo(() => filterProjects(projects, query).slice(0, 12), [projects, query]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="overflow-hidden rounded-2xl border-border/80 p-0 shadow-2xl sm:max-w-2xl">
-        <Command shouldFilter={false} className="bg-popover">
+    <Command shouldFilter={false} className="bg-popover">
           <CommandInput autoFocus placeholder="Search sessions, projects, dates, and content…" value={query} onValueChange={setQuery} />
           <CommandList className="max-h-[min(28rem,65vh)] p-2">
             <CommandEmpty className="py-12 text-center text-sm text-muted-foreground">
@@ -161,8 +174,6 @@ export function CommandPalette({ client, open, onOpenChange }: CommandPalettePro
             <span className="flex items-center gap-1"><FileText className="h-3 w-3" /> titles, summaries, and loaded content</span>
           </div>
         </Command>
-      </DialogContent>
-    </Dialog>
   );
 }
 

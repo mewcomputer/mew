@@ -301,6 +301,19 @@ impl PermissionEngine {
                 return mew_hooks::PermissionDecision::Prompt;
             }
             if parsed.programs.len() > 1 {
+                if !self.workspace_roots.is_empty() {
+                    let effective_cwd = self.resolve_effective_cwd(input, cwd);
+                    if command_escapes_workspace(
+                        &parsed.programs,
+                        &effective_cwd,
+                        &self.workspace_roots,
+                    ) {
+                        return mew_hooks::PermissionDecision::Prompt;
+                    }
+                }
+                if self.mode() == mew_hooks::PermissionMode::Permissive {
+                    return self.check_permissive_mode(sensitivity);
+                }
                 return self
                     .check_compound_bash(tool_name, &parsed.programs, sensitivity, cwd, input)
                     .await;
@@ -654,6 +667,24 @@ impl PermissionEngine {
 ///
 /// Short-circuits to `false` if `workspace_roots` is empty (escape tier
 /// disabled — see AC.6 in the plan).
+fn check_token_redirections(token: &str, cwd: &Path, workspace_roots: &[PathBuf]) -> bool {
+    let mut rest = token;
+    while let Some(idx) = rest.find(['>', '<']) {
+        rest = &rest[idx..];
+        rest = rest.trim_start_matches(['>', '<', '&']);
+        let end = rest.find(['>', '<']).unwrap_or(rest.len());
+        let target = rest[..end].trim();
+        if !target.is_empty()
+            && is_path_shaped_token(target)
+            && token_escapes(target, cwd, workspace_roots)
+        {
+            return true;
+        }
+        rest = &rest[end..];
+    }
+    false
+}
+
 fn command_escapes_workspace(
     programs: &[crate::shell::ProgramInvocation],
     cwd: &Path,
@@ -663,7 +694,18 @@ fn command_escapes_workspace(
         return false;
     }
 
+    let resolved_cwd = cwd.canonicalize().unwrap_or_else(|_| normalize_path(cwd));
+    let cwd_outside = !is_inside_any_root(&resolved_cwd, workspace_roots);
+    let mut all_programs_have_path = !programs.is_empty();
+
     for prog in programs {
+        let mut prog_has_path = false;
+        if check_token_redirections(&prog.program, cwd, workspace_roots) {
+            return true;
+        }
+        if prog.program.contains(['>', '<']) {
+            prog_has_path = true;
+        }
         // The subcommand slot is the first non-flag token after the
         // program. For programs that take a real subcommand (`git push`)
         // this is `push`; for programs that take a file arg as the first
@@ -671,17 +713,32 @@ fn command_escapes_workspace(
         // is path-shaped, so the difference is harmless: `push`, `status`,
         // `log` aren't path-shaped, but `../README.md` is.
         if let Some(sub) = &prog.subcommand {
-            if is_path_shaped_token(sub) && token_escapes(sub, cwd, workspace_roots) {
+            if check_token_redirections(sub, cwd, workspace_roots) {
                 return true;
+            }
+            if is_path_shaped_token(sub) {
+                prog_has_path = true;
+                if token_escapes(sub, cwd, workspace_roots) {
+                    return true;
+                }
             }
         }
         for arg in &prog.args {
-            if is_path_shaped_token(arg) && token_escapes(arg, cwd, workspace_roots) {
+            if check_token_redirections(arg, cwd, workspace_roots) {
                 return true;
             }
+            if is_path_shaped_token(arg) {
+                prog_has_path = true;
+                if token_escapes(arg, cwd, workspace_roots) {
+                    return true;
+                }
+            }
+        }
+        if !prog_has_path {
+            all_programs_have_path = false;
         }
     }
-    false
+    cwd_outside && !all_programs_have_path
 }
 
 /// Re-export of `crate::shell::is_path_shaped` so the parser and the
@@ -2279,5 +2336,51 @@ mod tests {
             )
             .await;
         assert_eq!(decision, mew_hooks::PermissionDecision::Prompt);
+    }
+
+    #[test]
+    fn test_command_escapes_outside_effective_cwd_and_attached_redirect() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let no_path_cmd = crate::shell::parse_command("echo hi");
+        assert!(command_escapes_workspace(
+            &no_path_cmd.programs,
+            &outside,
+            std::slice::from_ref(&root),
+        ));
+
+        let redirect_cmd = crate::shell::parse_command("cat>/etc/passwd");
+        assert!(command_escapes_workspace(
+            &redirect_cmd.programs,
+            &root,
+            std::slice::from_ref(&root),
+        ));
+
+        let arg_redirect = crate::shell::parse_command("echo hi>/etc/passwd");
+        assert!(command_escapes_workspace(
+            &arg_redirect.programs,
+            &root,
+            std::slice::from_ref(&root),
+        ));
+
+        let chained_redirect =
+            crate::shell::parse_command(&format!("cat<{}/a>/etc/passwd", root.display()));
+        assert!(command_escapes_workspace(
+            &chained_redirect.programs,
+            &root,
+            std::slice::from_ref(&root),
+        ));
+
+        let mixed_cwd =
+            crate::shell::parse_command(&format!("cat {}/a && rm local_secret", root.display()));
+        assert!(command_escapes_workspace(
+            &mixed_cwd.programs,
+            &outside,
+            std::slice::from_ref(&root),
+        ));
     }
 }

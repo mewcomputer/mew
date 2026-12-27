@@ -268,33 +268,43 @@ pub(super) fn draw_companion_compact(f: &mut Frame, app: &App, _input_area: Rect
     let bubble_line = bubble.lines().next().unwrap_or(&bubble);
     let bubble_text = format!("\u{25c0} {}", bubble_line);
 
-    let max_w = bubble_text.len().max(face.len()) as u16;
-    let base_x = _input_area.x + _input_area.width.saturating_sub(max_w + 3);
+    let bubble_w = unicode_width::UnicodeWidthStr::width(bubble_text.as_str()) as u16;
+    let face_w = unicode_width::UnicodeWidthStr::width(face) as u16;
+    let max_w = bubble_w.max(face_w);
+    let base_x = _input_area.x + _input_area.width.saturating_sub(max_w.saturating_add(3));
 
     // Bubble line.
-    if !bubble.is_empty() {
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                &bubble_text,
-                Style::default()
-                    .fg(app.theme.resolve("text.warning"))
-                    .bg(input_bg),
-            ))),
-            Rect::new(base_x, _input_area.y + 1, bubble_text.len() as u16 + 1, 1),
-        );
+    if !bubble.is_empty() && _input_area.y + 1 < _input_area.bottom() {
+        let render_w = bubble_w
+            .saturating_add(1)
+            .min(_input_area.right().saturating_sub(base_x));
+        if render_w > 0 {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    &bubble_text,
+                    Style::default()
+                        .fg(app.theme.resolve("text.warning"))
+                        .bg(input_bg),
+                ))),
+                Rect::new(base_x, _input_area.y + 1, render_w, 1),
+            );
+        }
     }
 
     // Face line below bubble.
-    if !face.is_empty() {
-        let lw = face.len() as u16;
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                face,
-                Style::default()
-                    .fg(app.theme.resolve("text.success"))
-                    .bg(input_bg),
-            ))),
-            Rect::new(base_x + max_w.saturating_sub(lw), _input_area.y + 2, lw, 1),
-        );
+    if !face.is_empty() && _input_area.y + 2 < _input_area.bottom() {
+        let face_x = base_x + max_w.saturating_sub(face_w);
+        let render_w = face_w.min(_input_area.right().saturating_sub(face_x));
+        if render_w > 0 {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    face,
+                    Style::default()
+                        .fg(app.theme.resolve("text.success"))
+                        .bg(input_bg),
+                ))),
+                Rect::new(face_x, _input_area.y + 2, render_w, 1),
+            );
+        }
     }
 }

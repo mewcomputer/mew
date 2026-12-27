@@ -363,7 +363,7 @@ async fn finish_prompt_turn_drains_queued_follow_ups_sequentially_unless_cancell
             created_at: 1,
         });
 
-    let guard = session.turn_lock.lock().await;
+    let guard = Arc::clone(&session.turn_lock).lock_owned().await;
     let token = register_turn(&session).await;
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -408,7 +408,7 @@ async fn finish_prompt_turn_drains_queued_follow_ups_sequentially_unless_cancell
             mode: mew_protocol::QueueMode::FollowUp,
             created_at: 2,
         });
-    let guard = session.turn_lock.lock().await;
+    let guard = Arc::clone(&session.turn_lock).lock_owned().await;
     let token = register_turn(&session).await;
     token.cancel();
     tokio::time::timeout(

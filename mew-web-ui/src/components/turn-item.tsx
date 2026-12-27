@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { selectSessionRunning, useSessionStore, type MessagePart } from "../stores/session";
 import { Mascot, mascotStateForActivity } from "./mascot";
@@ -43,21 +43,86 @@ function usePresence(visible: boolean, exitMs = 180): { mounted: boolean; state:
   };
 }
 
+function shortTarget(path: string, _cwd: string | null): string {
+  if (!path) return "";
+  const parts = path.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+function toolTarget(part: Extract<MessagePart, { type: "tool-call" }>, cwd: string | null): string {
+  const input = (part.input && typeof part.input === "object" ? part.input : {}) as Record<string, unknown>;
+  const path =
+    (typeof input.path === "string" && input.path.trim()) ||
+    (typeof input.file_path === "string" && input.file_path.trim()) ||
+    (typeof input.file === "string" && input.file.trim()) ||
+    "";
+  if (path) return shortTarget(path, cwd);
+  if (typeof input.pattern === "string" && input.pattern.trim()) return `"${input.pattern.trim().slice(0, 28)}"`;
+  if (typeof input.command === "string" && input.command.trim()) {
+    const first = input.command.trim().split(/\r?\n/)[0] ?? "";
+    return first.length > 36 ? `${first.slice(0, 35)}…` : first;
+  }
+  if (typeof input.url === "string" && input.url.trim()) return input.url.trim().slice(0, 36);
+  return "";
+}
+
+export function describeSpecificWork(parts: MessagePart[], cwd: string | null): string | null {
+  const edited: string[] = [];
+  const read: string[] = [];
+  const searched: string[] = [];
+  const commands: string[] = [];
+  const pushUnique = (list: string[], value: string) => {
+    if (value && !list.includes(value)) list.push(value);
+  };
+
+  for (const part of parts) {
+    if (part.type !== "tool-call") continue;
+    const t = part.toolName.toLowerCase();
+    const target = toolTarget(part, cwd);
+    if (t.startsWith("edit") || t.startsWith("write")) pushUnique(edited, target);
+    else if (t === "read") pushUnique(read, target);
+    else if (t === "grep" || t === "glob") pushUnique(searched, target);
+    else if (t === "bash" || t === "shell") pushUnique(commands, target);
+  }
+
+  const segments: string[] = [];
+  if (edited.length > 0) {
+    segments.push(
+      edited.length <= 2
+        ? `edited ${edited.join(", ")}`
+        : `edited ${edited.slice(0, 2).join(", ")} +${edited.length - 2}`,
+    );
+  }
+  if (read.length > 0) {
+    segments.push(read.length === 1 ? `read ${read[0]}` : `read ${read.length} files`);
+  }
+  if (searched.length > 0) {
+    segments.push(`searched ${searched[0]}`);
+  }
+  if (commands.length > 0) {
+    segments.push(`ran ${commands[0]}`);
+  }
+  if (segments.length === 0) return null;
+  const joined = segments.slice(0, 3).join(" · ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
 function describeActiveStep(
   toolName: string | null,
   description: string | null,
   streamingReasoning: boolean,
+  target: string | null = null,
 ): string | null {
   if (description) return description;
   if (toolName) {
     const t = toolName.toLowerCase();
-    if (t === "read") return "Reading file";
-    if (t.startsWith("edit") || t.startsWith("write")) return "Editing file";
-    if (t === "grep" || t === "glob") return "Searching";
+    if (t === "read") return target ? `Reading ${target}` : "Reading file";
+    if (t.startsWith("edit") || t.startsWith("write")) return target ? `Editing ${target}` : "Editing file";
+    if (t === "grep" || t === "glob") return target ? `Searching ${target}` : "Searching";
     if (t === "web_fetch") return "Fetching URL";
     if (t === "python") return "Running Python";
     if (t.startsWith("browser")) return "Using browser";
-    if (t === "bash" || t === "shell") return "Running command";
+    if (t === "bash" || t === "shell") return target ? `Running ${target}` : "Running command";
     return toolName;
   }
   return streamingReasoning ? "Thinking" : null;
@@ -83,12 +148,45 @@ function summarizeSteps(parts: MessagePart[], toolStates: Map<string, string>) {
   };
 }
 
+/** Subscribe only to the tool call IDs owned by one turn/group, short-circuiting
+ *  on `toolStates` Map reference identity so streaming text deltas do zero work. */
+function useToolStatesForCalls(callIds: string[]): Map<string, string> {
+  const cacheRef = useRef<{ source: Map<string, string> | null; key: string; map: Map<string, string> }>({
+    source: null,
+    key: "",
+    map: new Map(),
+  });
+  const key = useSessionStore((s) => {
+    if (callIds.length === 0) return "";
+    if (cacheRef.current.source === s.toolStates) return cacheRef.current.key;
+    const nextKey = callIds.map((id) => s.toolStates.get(id) ?? "").join(",");
+    cacheRef.current.source = s.toolStates;
+    if (nextKey !== cacheRef.current.key) {
+      const nextMap = new Map<string, string>();
+      if (nextKey) {
+        callIds.forEach((id) => {
+          const val = s.toolStates.get(id);
+          if (val) nextMap.set(id, val);
+        });
+      }
+      cacheRef.current.key = nextKey;
+      cacheRef.current.map = nextMap;
+    }
+    return nextKey;
+  });
+  return useMemo(() => cacheRef.current.map, [key, callIds]);
+}
+
 /** Collapsed run of non-prose steps (thoughts, tool calls) rendered inline
  *  between intermediate assistant messages during a live turn. */
 function WorkStepGroup({ parts }: { parts: MessagePart[] }) {
   const [open, setOpen] = useState(false);
-  const toolStates = useSessionStore((s) => s.toolStates);
-  const { text, failed } = summarizeSteps(parts, toolStates);
+  const callIds = useMemo(
+    () => parts.flatMap((p) => (p.type === "tool-call" ? [p.callId] : [])),
+    [parts],
+  );
+  const toolStates = useToolStatesForCalls(callIds);
+  const { text, failed } = useMemo(() => summarizeSteps(parts, toolStates), [parts, toolStates]);
 
   return (
     <div className="flex min-w-0 max-w-full flex-col gap-1.5">
@@ -144,7 +242,11 @@ export function CompactingIndicator({ startedAt }: { startedAt: number | null })
  *  a single "Worked for ..." line so the transcript reads as a conversation. */
 export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: Turn; isLast?: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  const toolStates = useSessionStore((s) => s.toolStates);
+  const turnCallIds = useMemo(
+    () => turn.messages.flatMap((m) => m.parts.flatMap((p) => (p.type === "tool-call" ? [p.callId] : []))),
+    [turn.messages],
+  );
+  const toolStates = useToolStatesForCalls(turnCallIds);
   const compacting = useSessionStore((s) => (isLast ? s.compacting : false));
   const retryWait = useSessionStore((s) => (isLast ? s.retryWait : null));
   const hasPendingPermissions = useSessionStore((s) => (isLast ? s.pendingPermissions.length > 0 : false));
@@ -190,12 +292,15 @@ export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: 
   let runningToolName: string | null = null;
   let runningCommand: string | null = null;
   let runningDescription: string | null = null;
+  let runningTarget: string | null = null;
+  const sessionCwd = useSessionStore((s) => s.sessionCwd);
   for (const message of turn.messages) {
     for (const part of message.parts) {
       if (part.type === "tool-call" && (toolStates.get(part.callId) ?? part.state) === "running") {
         runningToolName = part.toolName;
         const input = part.input as Record<string, unknown> | undefined;
         runningCommand = typeof input?.command === "string" ? input.command : null;
+        runningTarget = toolTarget(part, sessionCwd) || null;
         const desc = typeof input?.description === "string"
           ? input.description.trim()
           : typeof input?.reason === "string"
@@ -209,6 +314,7 @@ export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: 
   }
   const running = runningToolName !== null;
   const live = isLast && (sessionRunning || streaming || running || (last !== undefined && last.completedAt == null));
+  const workSummary = useMemo(() => describeSpecificWork(work, sessionCwd), [work, sessionCwd]);
   const liveSubagentLabel = (() => {
     if (runningSubs.length === 0) return null;
     if (runningSubs.length === 1 && runningSubs[0]!.lastProgress) {
@@ -226,7 +332,7 @@ export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: 
           ? "Waiting for approval"
           : hasPendingAskUser
             ? "Waiting for answer"
-            : liveSubagentLabel ?? describeActiveStep(runningToolName, runningDescription, streamingReasoning)
+            : liveSubagentLabel ?? describeActiveStep(runningToolName, runningDescription, streamingReasoning, runningTarget)
     : null;
   const now = useTick(live);
   const livePresence = usePresence(live);
@@ -339,15 +445,20 @@ export const TurnItem = memo(function TurnItem({ turn, isLast = true }: { turn: 
           <div className="motion-presence" data-state={settledPresence.state}>
             <div className="min-h-0 overflow-hidden">
               {collapsible ? (
-                <button
-                  type="button"
-                  onClick={() => setExpanded((value) => !value)}
-                  aria-expanded={open}
-                  aria-label={open ? "Hide work" : "Show work"}
-                  className={cn(lineClass, "hover:bg-muted/50 hover:text-foreground")}
-                >
-                  {settledRow}
-                </button>
+                <div className="flex min-w-0 max-w-full items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((value) => !value)}
+                    aria-expanded={open}
+                    aria-label={open ? "Hide work" : "Show work"}
+                    className={cn(lineClass, "shrink-0 hover:bg-muted/50 hover:text-foreground")}
+                  >
+                    {settledRow}
+                  </button>
+                  {workSummary && !open && (
+                    <span className="min-w-0 truncate text-xs text-muted-foreground/75">{workSummary}</span>
+                  )}
+                </div>
               ) : (
                 <div className={lineClass}>{settledRow}</div>
               )}

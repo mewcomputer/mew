@@ -82,6 +82,14 @@ struct MessageItemView: View {
                 RoundedRectangle(cornerRadius: Theme.Layout.panelRadius, style: .continuous)
                     .strokeBorder(theme.border.opacity(0.6), lineWidth: 0.5)
             )
+            .contextMenu {
+                let raw = message.parts.compactMap { $0.kind == .text ? $0.text : nil }.joined(separator: "\n")
+                if !raw.isEmpty {
+                    Button("Copy message", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = raw
+                    }
+                }
+            }
         }
     }
 
@@ -117,7 +125,7 @@ struct MessageItemView: View {
     private var assistantContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             if isWorkOnly {
-                WorkGroupRow(parts: message.parts, fontChoice: fontChoice, sessionId: sessionId, liveNestedCalls: liveNestedCalls, disclosures: $disclosures)
+                WorkGroupRow(parts: message.parts, fontChoice: fontChoice, sessionId: sessionId, liveNestedCalls: liveNestedCalls, onOpenFile: onOpenFile, disclosures: $disclosures)
             } else {
                 ForEach(message.parts, id: \.id) { part in
                     partView(part)
@@ -149,6 +157,13 @@ struct MessageItemView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, isWorkOnly ? 0 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu {
+            if !copyableText.isEmpty {
+                Button("Copy markdown", systemImage: "doc.on.doc") {
+                    copyAssistantText()
+                }
+            }
+        }
         // Assistant messages render with no background — the chat surface
         // shows through and user bubbles provide the only visual separation.
     }
@@ -292,7 +307,7 @@ struct MessageItemView: View {
 
     @ViewBuilder
     private func toolCallView(_ part: MessagePart) -> some View {
-        ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls)
+        ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls, onOpenFile: onOpenFile)
     }
 
     // MARK: Helpers
@@ -332,6 +347,7 @@ private struct WorkGroupRow: View {
     let fontChoice: MewFontChoice
     var sessionId: String? = nil
     var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+    var onOpenFile: ((String) -> Void)? = nil
     @Binding var disclosures: ToolDisclosures
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -396,7 +412,7 @@ private struct WorkGroupRow: View {
                             if part.kind == .reasoning {
                                 reasoningRow(part)
                             } else if part.kind == .toolCall {
-                                ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls)
+                                ToolCallRow(part: part, expandedCalls: $disclosures.expandedCalls, liveNestedCalls: liveNestedCalls, onOpenFile: onOpenFile)
                             } else if part.kind == .file {
                                 fileRow(part)
                             } else if part.kind == .text, let text = part.text,
@@ -479,65 +495,18 @@ private struct WorkGroupRow: View {
 
 // MARK: - Tool call row
 
-struct ToolHistoryView: View {
-    let messages: [ChatMessage]
-    var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.mewTheme) private var theme
-    @State private var search = ""
-    @State private var expandedCalls = Set<String>()
-
-    var body: some View {
-        let tools = Array(messages.lazy.flatMap(\.parts).filter { part in
-            guard part.kind == .toolCall else { return false }
-            return search.isEmpty
-                || part.toolName?.localizedCaseInsensitiveContains(search) == true
-                || part.toolInput?.localizedCaseInsensitiveContains(search) == true
-                || part.toolOutput?.localizedCaseInsensitiveContains(search) == true
-                || part.toolError?.localizedCaseInsensitiveContains(search) == true
-        })
-        NavigationStack {
-            Group {
-                if tools.isEmpty {
-                    ContentUnavailableView(search.isEmpty ? "No tool calls" : "No matching tools",
-                        systemImage: "wrench.and.screwdriver",
-                        description: Text(search.isEmpty ? "Tool activity from this conversation appears here." : "Try a tool name or text from its input or output."))
-                } else {
-                    List(tools, id: \.id) { part in
-                        ToolCallRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                            .listRowBackground(Color.clear)
-                    }
-                    .listStyle(.plain)
-                    .mewThemedPlainList(theme)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.background.ignoresSafeArea())
-            .navigationTitle("Tools")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, prompt: "Search tools, input, and output")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
 /// Compact, expandable row representing a `.toolCall` part.
 private struct ToolCallRow: View {
     let part: MessagePart
     @Binding var expandedCalls: Set<String>
     var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+    var onOpenFile: ((String) -> Void)? = nil
 
     var body: some View {
         if part.toolName == "python" {
             PythonCellRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls)
         } else {
-            GenericToolCallRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls)
+            GenericToolCallRow(part: part, expandedCalls: $expandedCalls, liveNestedCalls: liveNestedCalls, onOpenFile: onOpenFile)
         }
     }
 }
@@ -907,6 +876,7 @@ private struct GenericToolCallRow: View {
     let part: MessagePart
     @Binding var expandedCalls: Set<String>
     var liveNestedCalls: [String: [NestedToolCallInfo]] = [:]
+    var onOpenFile: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mewTheme) private var theme
@@ -1006,10 +976,31 @@ private struct GenericToolCallRow: View {
             // Input
             if let input = part.toolInput, !input.isEmpty {
                 if let diffLines = inlineDiffLines(toolName: part.toolName, rawInput: input) {
+                    let meta = ToolDiffHelper.summary(toolName: part.toolName, rawInput: input)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Changes")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("Changes")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if let meta {
+                                HStack(spacing: 4) {
+                                    Text("+\(meta.added)")
+                                        .foregroundStyle(theme.textSuccess)
+                                    Text("-\(meta.removed)")
+                                        .foregroundStyle(theme.textError)
+                                }
+                                .font(.mewMono(11))
+                            }
+                            Spacer(minLength: 4)
+                            if let path = meta?.path, let onOpenFile {
+                                Button("Open file") {
+                                    onOpenFile(path)
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(theme.textAccent)
+                                .buttonStyle(.plain)
+                            }
+                        }
                         ScrollView(.vertical) {
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(diffLines.enumerated()), id: \.offset) { _, line in
@@ -1197,6 +1188,41 @@ private struct GenericToolCallRow: View {
                 lines.append(DiffLine(text: "+ \(line)", color: .green, background: Color.green.opacity(0.10)))
             }
             return lines.isEmpty ? nil : lines
+        }
+        return nil
+    }
+}
+
+enum ToolDiffHelper {
+    struct Summary: Equatable {
+        let added: Int
+        let removed: Int
+        let path: String?
+    }
+
+    static func summary(toolName: String?, rawInput: String) -> Summary? {
+        guard let data = rawInput.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let path = (json["path"] as? String)
+            ?? (json["file_path"] as? String)
+            ?? (json["file"] as? String)
+        if toolName == "edit_hashline", let patch = json["patch"] as? String, !patch.isEmpty {
+            var added = 0
+            var removed = 0
+            for line in patch.components(separatedBy: .newlines) {
+                if line.hasPrefix("+") { added += 1 }
+                else if line.hasPrefix("-") || line.hasPrefix("DEL ") { removed += 1 }
+            }
+            return Summary(added: added, removed: removed, path: path)
+        }
+        let oldStr = (json["old_str"] as? String) ?? (json["old_string"] as? String)
+        let newStr = (json["new_str"] as? String) ?? (json["new_string"] as? String)
+        if let oldStr, let newStr {
+            let removed = oldStr.components(separatedBy: .newlines).count
+            let added = newStr.components(separatedBy: .newlines).count
+            return Summary(added: added, removed: removed, path: path)
         }
         return nil
     }
@@ -1485,13 +1511,29 @@ private struct ArtifactWebView: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "mewResize")
+        webView.navigationDelegate = nil
+    }
+
     private func loadArtifact(in webView: WKWebView, coordinator: Coordinator) {
         coordinator.loadedPath = urlPath
-        guard urlPath.hasPrefix("/artifacts/"),
+        guard urlPath.hasPrefix("/"),
               let url = URL(string: "mew-artifact://app\(urlPath)") else {
+            coordinator.allowedSessionId = nil
+            coordinator.allowedArtifactId = nil
             webView.loadHTMLString("<p style='font-family:sans-serif;padding:12px;'>Invalid artifact URL.</p>", baseURL: nil)
             return
         }
+        let comps = url.standardized.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard comps.count >= 3, comps[0] == "artifacts", !comps.contains("..") else {
+            coordinator.allowedSessionId = nil
+            coordinator.allowedArtifactId = nil
+            webView.loadHTMLString("<p style='font-family:sans-serif;padding:12px;'>Invalid artifact URL.</p>", baseURL: nil)
+            return
+        }
+        coordinator.allowedSessionId = comps[1]
+        coordinator.allowedArtifactId = comps[2]
         webView.load(URLRequest(url: url))
     }
 
@@ -1531,12 +1573,26 @@ private struct ArtifactWebView: UIViewRepresentable {
         let store: AppStore
         var onResize: ((CGFloat) -> Void)?
         var loadedPath: String = ""
+        var allowedSessionId: String?
+        var allowedArtifactId: String?
         var themePayload: String = "{}"
         private var activeTasks = Set<ObjectIdentifier>()
 
         init(store: AppStore, onResize: ((CGFloat) -> Void)?) {
             self.store = store
             self.onResize = onResize
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            if url.scheme == "mew-artifact" || url.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -1567,13 +1623,22 @@ private struct ArtifactWebView: UIViewRepresentable {
                 finish(urlSchemeTask, taskId: taskId, status: 200, mime: "application/javascript; charset=utf-8", data: Data(Self.preactMJS.utf8))
                 return
             }
-            let comps = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-            guard comps.count >= 3, comps[0] == "artifacts" else {
+            let rawComps = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            guard !rawComps.contains("..") else {
+                finish(urlSchemeTask, taskId: taskId, status: 403, mime: "text/plain", data: Data("Forbidden".utf8))
+                return
+            }
+            let comps = url.standardized.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            guard comps.count >= 3, comps[0] == "artifacts", !comps.contains("..") else {
                 finish(urlSchemeTask, taskId: taskId, status: 404, mime: "text/plain", data: Data("Not Found".utf8))
                 return
             }
             let sessionId = comps[1]
             let artifactId = comps[2]
+            guard sessionId == allowedSessionId, artifactId == allowedArtifactId else {
+                finish(urlSchemeTask, taskId: taskId, status: 403, mime: "text/plain", data: Data("Forbidden".utf8))
+                return
+            }
             let relPath = comps.count > 3 ? comps[3...].joined(separator: "/") : "index.html"
             Task { @MainActor [weak self] in
                 guard let self, self.activeTasks.contains(taskId) else { return }
@@ -1604,7 +1669,8 @@ private struct ArtifactWebView: UIViewRepresentable {
         private func finish(_ task: WKURLSchemeTask, taskId: ObjectIdentifier, status: Int, mime: String, data: Data) {
             guard activeTasks.remove(taskId) != nil else { return }
             let headers = ["Content-Type": mime, "Content-Length": "\(data.count)", "Cache-Control": "no-cache"]
-            if let resp = HTTPURLResponse(url: task.request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) {
+            let responseUrl = task.request.url ?? URL(string: "mew-artifact://app/")!
+            if let resp = HTTPURLResponse(url: responseUrl, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) {
                 task.didReceive(resp)
             }
             task.didReceive(data)
@@ -1798,6 +1864,13 @@ private struct MermaidWebView: UIViewRepresentable {
         if context.coordinator.loadedCode != code {
             loadDiagram(in: webView, coordinator: context.coordinator)
         }
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        let controller = webView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "mewResize")
+        controller.removeScriptMessageHandler(forName: "mewMermaidError")
+        webView.navigationDelegate = nil
     }
 
     private func loadDiagram(in webView: WKWebView, coordinator: Coordinator) {

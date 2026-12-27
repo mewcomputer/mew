@@ -262,10 +262,38 @@ final class MockMobileCore: @preconcurrency MobileCoreProtocol {
     func unflagFile(id: DaemonId, sessionId: String, path: String) {
         sessionMutationCalls.append((id.nodeId, sessionId, "unflag:\(path)"))
     }
-    func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16) -> Bool { true }
+    var terminalOpenCalls: [(rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16, cwd: String?)] = []
+    var terminalListCalls: [String] = []
+    var terminalAttachCalls: [(terminalId: String, rows: UInt16?, cols: UInt16?, pixelWidth: UInt16, pixelHeight: UInt16)] = []
+    var terminalDetachCalls: [String] = []
+    var terminalResizeCalls: [(terminalId: String, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16)] = []
+    var terminalCloseCalls: [String] = []
+
+    func terminalOpen(id: DaemonId, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16, cwd: String?) -> Bool {
+        terminalOpenCalls.append((rows: rows, cols: cols, pixelWidth: pixelWidth, pixelHeight: pixelHeight, cwd: cwd))
+        return true
+    }
+    func terminalList(id: DaemonId) -> Bool {
+        terminalListCalls.append(id.nodeId)
+        return true
+    }
+    func terminalAttach(id: DaemonId, terminalId: String, rows: UInt16?, cols: UInt16?, pixelWidth: UInt16, pixelHeight: UInt16) -> Bool {
+        terminalAttachCalls.append((terminalId: terminalId, rows: rows, cols: cols, pixelWidth: pixelWidth, pixelHeight: pixelHeight))
+        return true
+    }
+    func terminalDetach(id: DaemonId, terminalId: String) -> Bool {
+        terminalDetachCalls.append(terminalId)
+        return true
+    }
     func terminalInput(id: DaemonId, terminalId: String, bytes: Data) -> Bool { true }
-    func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16) -> Bool { true }
-    func terminalClose(id: DaemonId, terminalId: String) -> Bool { true }
+    func terminalResize(id: DaemonId, terminalId: String, rows: UInt16, cols: UInt16, pixelWidth: UInt16, pixelHeight: UInt16) -> Bool {
+        terminalResizeCalls.append((terminalId: terminalId, rows: rows, cols: cols, pixelWidth: pixelWidth, pixelHeight: pixelHeight))
+        return true
+    }
+    func terminalClose(id: DaemonId, terminalId: String) -> Bool {
+        terminalCloseCalls.append(terminalId)
+        return true
+    }
 
     func nodeId() -> String { nodeIdResult }
 

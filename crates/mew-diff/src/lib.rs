@@ -889,12 +889,12 @@ fn load_named_layers(
     Ok(vec![diff])
 }
 
-fn verify_git_repository(root: &Path) -> Result<(), DiffError> {
-    match git_output(root, &["rev-parse", "--show-toplevel"]) {
+fn verify_git_repository(git_root: &Path, display_root: &Path) -> Result<(), DiffError> {
+    match git_output(git_root, &["rev-parse", "--show-toplevel"]) {
         Ok(_) => Ok(()),
         Err(DiffError::Git { message, .. }) if message != "git command timed out" => {
             Err(DiffError::NotRepository {
-                root: root.display().to_string(),
+                root: display_root.display().to_string(),
                 message,
             })
         }
@@ -920,7 +920,7 @@ impl DiffBase {
         };
         #[cfg(not(unix))]
         let git_root = canonical_root.clone();
-        verify_git_repository(&git_root)?;
+        verify_git_repository(&git_root, &canonical_root)?;
         let prefix = git_output(&git_root, &["rev-parse", "--show-prefix"])?;
         let prefix = String::from_utf8_lossy(&prefix)
             .trim_end_matches('\n')
@@ -1776,7 +1776,7 @@ mod tests {
             .success());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(verify_git_repository(directory.path()));
+            let _ = tx.send(verify_git_repository(directory.path(), directory.path()));
         });
         let result = rx
             .recv_timeout(std::time::Duration::from_secs(12))
@@ -2117,6 +2117,30 @@ mod tests {
         assert!(
             error.to_string().contains("workspace review exceeds"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn not_repository_error_reports_real_path_not_dev_fd() {
+        let directory = tempfile::tempdir().unwrap();
+        let canonical = directory.path().canonicalize().unwrap();
+        let error = match load_session_diffs(directory.path()) {
+            Err(error) => error,
+            Ok(_) => panic!("plain tempdir must not be treated as a git repository"),
+        };
+        let rendered = error.to_string();
+        assert!(
+            matches!(error, DiffError::NotRepository { .. }),
+            "expected NotRepository, got {error:?}"
+        );
+        assert!(
+            !rendered.contains("/dev/fd/"),
+            "error should not leak /dev/fd path: {rendered}"
+        );
+        assert!(
+            rendered.contains(&canonical.display().to_string()),
+            "error should contain canonical workspace path {}: {rendered}",
+            canonical.display()
         );
     }
 

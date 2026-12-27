@@ -34,6 +34,7 @@ interface WorkspaceFrameContextValue {
   toggleSidebar: () => void;
   toggleWorkbench: () => void;
   openWorkbenchSurface: (kind: WorkbenchTabKind) => void;
+  openWorkbenchFile: (path: string) => void;
   titlebar: HTMLElement | null;
   workbenchTitlebar: HTMLElement | null;
   setWorkbenchTitlebar: (element: HTMLElement | null) => void;
@@ -141,11 +142,30 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== "b") {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      const key = event.key.toLowerCase();
+      if (event.shiftKey && key === "b") {
+        event.preventDefault();
+        dispatch({ type: "toggle-workbench" });
         return;
       }
-      event.preventDefault();
-      dispatch({ type: "toggle-workbench" });
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const inEditable = Boolean(
+        target && (
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable ||
+          target.closest('[role="textbox"], .xterm, [data-terminal-surface]')
+        ),
+      );
+      if (!event.metaKey && inEditable) return;
+      if (!event.shiftKey && key === "b") {
+        event.preventDefault();
+        dispatch({ type: "toggle-sidebar" });
+      } else if (!event.shiftKey && key === "j") {
+        event.preventDefault();
+        dispatch({ type: "toggle-workbench" });
+      }
     };
 
     const menu = (event: Event) => {
@@ -191,6 +211,39 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
         dispatch({ type: "workbench-tabs-action", action: existing
           ? { type: "select", id: existing.id }
           : { type: "add", tab: createWorkbenchTab(kind, { sessionId: selectedId ?? undefined, cwd: sessionCwd ?? undefined }) } });
+        dispatch({ type: "set-workbench-open", open: true });
+      },
+      openWorkbenchFile: (path) => {
+        const existing = surfaces.workbenchTabs.tabs.find((tab) => tab.kind === "file");
+        const { sessionId: selectedId, sessionCwd } = useSessionStore.getState();
+        const paths = Array.isArray(existing?.payload?.files?.openPaths) ? existing.payload.files.openPaths : [];
+        const files = {
+          ...existing?.payload?.files,
+          openPaths: paths.includes(path) ? paths : [...paths, path],
+          activePath: path,
+        };
+        if (!existing) {
+          dispatch({
+            type: "workbench-tabs-action",
+            action: {
+              type: "add",
+              tab: createWorkbenchTab("file", {
+                sessionId: selectedId ?? undefined,
+                cwd: sessionCwd ?? undefined,
+                payload: { files },
+              }),
+            },
+          });
+        } else {
+          dispatch({
+            type: "workbench-tabs-action",
+            action: { type: "update", id: existing.id, patch: { payload: { ...existing.payload, files } } },
+          });
+          dispatch({
+            type: "workbench-tabs-action",
+            action: { type: "select", id: existing.id },
+          });
+        }
         dispatch({ type: "set-workbench-open", open: true });
       },
       titlebar,

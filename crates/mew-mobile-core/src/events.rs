@@ -417,10 +417,13 @@ pub enum CoreEvent {
         files: Vec<FlaggedFileInfo>,
     },
 
-    /// Native PTY terminal opened for this daemon connection.
+    /// Native PTY terminal opened or attached for this daemon connection.
     TerminalOpened {
         daemon: String,
         terminal_id: String,
+        cwd: Option<String>,
+        rows: u16,
+        cols: u16,
     },
 
     /// Raw UTF-8/ANSI bytes emitted by a terminal shell.
@@ -428,6 +431,12 @@ pub enum CoreEvent {
         daemon: String,
         terminal_id: String,
         bytes: Vec<u8>,
+    },
+
+    /// Snapshot of live daemon-owned terminals.
+    TerminalList {
+        daemon: String,
+        terminals: Vec<TerminalSummary>,
     },
 
     /// Terminal shell exited.
@@ -443,6 +452,17 @@ pub enum CoreEvent {
         terminal_id: Option<String>,
         message: String,
     },
+}
+
+/// Summary metadata for a live daemon-owned terminal session.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalSummary {
+    pub terminal_id: String,
+    pub cwd: String,
+    pub rows: u16,
+    pub cols: u16,
+    pub alive: bool,
+    pub exit_status: Option<String>,
 }
 
 /// A session organization group on the daemon.

@@ -104,10 +104,76 @@ export function readTerminalTheme(): ITheme {
   };
 }
 
+function readPixelSize(
+  el: HTMLElement | null,
+): { pixelWidth: number; pixelHeight: number } | undefined {
+  if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return undefined;
+  const dpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1;
+  return {
+    pixelWidth: Math.round(el.clientWidth * dpr),
+    pixelHeight: Math.round(el.clientHeight * dpr),
+  };
+}
+
 function workspaceLabel(cwd: string | null): string {
   if (!cwd) return "Terminal";
   const parts = cwd.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || cwd;
+}
+
+const DA1_RESPONSE = "\x1b[?62;22c";
+const DA2_RESPONSE = "\x1b[>1;10;0c";
+
+/**
+ * Stateful byte-stream matcher for DA1/DA2 queries missing in ghostty-web 0.4.0.
+ * Handles queries split across PTY output chunks.
+ */
+export function createDeviceAttributeResponder(): (chunk: Uint8Array) => string[] {
+  let state: "idle" | "esc" | "csi" = "idle";
+  let params = "";
+
+  return (chunk: Uint8Array): string[] => {
+    const responses: string[] = [];
+    for (let i = 0; i < chunk.length; i += 1) {
+      const byte = chunk[i]!;
+      if (byte === 0x1b) {
+        state = "esc";
+        params = "";
+        continue;
+      }
+      if (state === "esc") {
+        if (byte === 0x5b) {
+          state = "csi";
+          params = "";
+        } else {
+          state = "idle";
+        }
+        continue;
+      }
+      if (state === "csi") {
+        if (byte === 0x63) {
+          if (params === "" || params === "0") {
+            responses.push(DA1_RESPONSE);
+          } else if (params === ">" || params === ">0") {
+            responses.push(DA2_RESPONSE);
+          }
+          state = "idle";
+          params = "";
+        } else if (byte === 0x3e || (byte >= 0x30 && byte <= 0x39)) {
+          if (params.length < 4) {
+            params += String.fromCharCode(byte);
+          } else {
+            state = "idle";
+            params = "";
+          }
+        } else {
+          state = "idle";
+          params = "";
+        }
+      }
+    }
+    return responses;
+  };
 }
 
 export function TerminalPanel({
@@ -124,6 +190,7 @@ export function TerminalPanel({
   const termRef = useRef<GhosttyTerminalInstance | null>(null);
   const fitRef = useRef<GhosttyFitAddonInstance | null>(null);
   const terminalIdRef = useRef<string | null>(null);
+  const sessionForTerminalRef = useRef<string | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const loadGhosttyRef = useRef(loadGhostty);
@@ -157,6 +224,7 @@ export function TerminalPanel({
 
     let cancelled = false;
     const encoder = new TextEncoder();
+    const scanDeviceAttributeQueries = createDeviceAttributeResponder();
     const disposables: IDisposable[] = [];
     let resizeObserver: ResizeObserver | null = null;
     let themeObserver: MutationObserver | null = null;
@@ -176,7 +244,12 @@ export function TerminalPanel({
         fitRef.current?.fit();
         const rows = Math.max(1, currentTerm.rows || 24);
         const cols = Math.max(1, currentTerm.cols || 80);
-        client.terminalResize(terminal_id, rows, cols);
+        const sizeOpts = readPixelSize(containerRef.current);
+        if (sizeOpts) {
+          client.terminalResize(terminal_id, rows, cols, sizeOpts);
+        } else {
+          client.terminalResize(terminal_id, rows, cols);
+        }
         if (activeRef.current) {
           currentTerm.focus();
         }
@@ -185,7 +258,11 @@ export function TerminalPanel({
 
     const onOutput = ({ terminal_id, bytes }: { terminal_id: string; bytes: number[] }) => {
       if (cancelled || terminal_id !== terminalIdRef.current) return;
-      termRef.current?.write(new Uint8Array(bytes));
+      const chunk = new Uint8Array(bytes);
+      termRef.current?.write(chunk);
+      for (const response of scanDeviceAttributeQueries(chunk)) {
+        client.terminalInput(terminal_id, encoder.encode(response));
+      }
     };
 
     const onExited = ({ terminal_id, status: exitStatus }: { terminal_id: string; status: string }) => {
@@ -201,6 +278,7 @@ export function TerminalPanel({
         return;
       }
       if (!terminal_id || terminal_id === terminalIdRef.current) {
+        terminalIdRef.current = null;
         setStatus("error");
         setStatusDetail(message);
       }
@@ -247,11 +325,21 @@ export function TerminalPanel({
         disposables.push(
           term.onResize(({ cols, rows }) => {
             if (terminalIdRef.current) {
-              client.terminalResize(
-                terminalIdRef.current,
-                Math.max(1, rows),
-                Math.max(1, cols),
-              );
+              const sizeOpts = readPixelSize(containerRef.current);
+              if (sizeOpts) {
+                client.terminalResize(
+                  terminalIdRef.current,
+                  Math.max(1, rows),
+                  Math.max(1, cols),
+                  sizeOpts,
+                );
+              } else {
+                client.terminalResize(
+                  terminalIdRef.current,
+                  Math.max(1, rows),
+                  Math.max(1, cols),
+                );
+              }
             }
           }),
         );
@@ -287,7 +375,23 @@ export function TerminalPanel({
 
         const initialRows = Math.max(1, term.rows || 24);
         const initialCols = Math.max(1, term.cols || 80);
-        client.terminalOpen(initialRows, initialCols);
+        const sizeOpts = readPixelSize(containerRef.current);
+        if (sessionForTerminalRef.current !== sessionId && terminalIdRef.current) {
+          client.terminalClose(terminalIdRef.current);
+          terminalIdRef.current = null;
+        }
+        sessionForTerminalRef.current = sessionId;
+        if (terminalIdRef.current) {
+          client.terminalAttach(terminalIdRef.current, {
+            rows: initialRows,
+            cols: initialCols,
+            ...sizeOpts,
+          });
+        } else if (sizeOpts) {
+          client.terminalOpen(initialRows, initialCols, sizeOpts);
+        } else {
+          client.terminalOpen(initialRows, initialCols);
+        }
       } catch (err) {
         if (!cancelled) {
           setStatus("error");
@@ -397,7 +501,13 @@ export function TerminalPanel({
           )}
           <button
             type="button"
-            onClick={() => setRestartNonce((n) => n + 1)}
+            onClick={() => {
+              if (terminalIdRef.current) {
+                client.terminalClose(terminalIdRef.current);
+                terminalIdRef.current = null;
+              }
+              setRestartNonce((n) => n + 1);
+            }}
             aria-label="Restart terminal"
             title="Restart terminal"
             className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -414,6 +524,7 @@ export function TerminalPanel({
         <div
           ref={containerRef}
           data-testid="terminal-viewport"
+          data-terminal-surface=""
           className="h-full w-full overflow-hidden"
         />
       </div>

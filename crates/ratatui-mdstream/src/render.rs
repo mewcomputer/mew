@@ -138,7 +138,8 @@ fn render_list(text: &str, width: u16, theme: &Theme) -> RenderedLines {
         let prefix_width = if marker.is_empty() {
             continuation_indent
         } else {
-            continuation_indent = indent.saturating_add(marker.len());
+            continuation_indent =
+                indent.saturating_add(unicode_width::UnicodeWidthStr::width(marker.as_str()));
             continuation_indent
         };
 
@@ -395,5 +396,18 @@ mod tests {
         assert_eq!(line_text(&lines[0]), "• parent");
         assert_eq!(line_text(&lines[1]), "  • child");
         assert_eq!(line_text(&lines[2]), "• sibling");
+    }
+
+    #[test]
+    fn wrapped_unordered_list_continuation_matches_bullet_display_width() {
+        let theme = bullet_theme();
+        let lines = render_list("- alpha beta gamma delta", 14, &theme).lines;
+        assert!(lines.len() >= 2);
+        assert!(line_text(&lines[0]).starts_with("• "));
+        assert!(
+            line_text(&lines[1]).starts_with("  ") && !line_text(&lines[1]).starts_with("   "),
+            "continuation should indent 2 columns, got {:?}",
+            line_text(&lines[1])
+        );
     }
 }

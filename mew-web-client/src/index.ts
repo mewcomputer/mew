@@ -204,10 +204,40 @@ export type ClientMessage =
   | { type: "enqueue_message"; session_id: string; request_id: string; text: string; attachments: Attachment[]; mode: QueueMode }
   | { type: "update_queued_message"; session_id: string; id: string; text?: string; mode?: QueueMode }
   | { type: "remove_queued_message"; session_id: string; id: string }
-  | { type: "terminal_open"; rows: number; cols: number }
-  | { type: "terminal_input"; terminal_id: string; bytes: number[] }
-  | { type: "terminal_resize"; terminal_id: string; rows: number; cols: number }
-  | { type: "terminal_close"; terminal_id: string };
+  | { type: "terminal_open"; rows: number; cols: number; pixel_width?: number; pixel_height?: number; cwd?: string }
+  | { type: "terminal_input"; terminal_id: string; bytes?: number[]; data_base64?: string }
+  | { type: "terminal_resize"; terminal_id: string; rows: number; cols: number; pixel_width?: number; pixel_height?: number }
+  | { type: "terminal_close"; terminal_id: string }
+  | { type: "terminal_list" }
+  | { type: "terminal_attach"; terminal_id: string; rows?: number; cols?: number; pixel_width?: number; pixel_height?: number }
+  | { type: "terminal_detach"; terminal_id: string };
+
+export interface TerminalInfo {
+  terminal_id: string;
+  cwd: string;
+  rows: number;
+  cols: number;
+  alive: boolean;
+  exit_status?: string | null;
+}
+
+function encodeTerminalBytesBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function decodeTerminalBytesBase64(encoded: string): number[] {
+  const binary = atob(encoded);
+  const out = new Array<number>(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 
 export type QueueMode = "follow_up" | "steer";
 
@@ -403,6 +433,31 @@ export type SubagentOutcome =
   | { type: "cancelled" }
   | { type: "failed"; reason: string };
 
+/** Rust `SubagentOutcome` serializes externally tagged (`"completed"`, `"cancelled"`, `{ failed: { reason } }`). */
+export type SubagentOutcomeWire =
+  | SubagentOutcome
+  | "completed"
+  | "cancelled"
+  | { failed: { reason: string } };
+
+export function normalizeSubagentOutcome(raw: unknown): SubagentOutcome {
+  if (raw === "completed") return { type: "completed" };
+  if (raw === "cancelled") return { type: "cancelled" };
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (obj.type === "completed") return { type: "completed" };
+    if (obj.type === "cancelled") return { type: "cancelled" };
+    if (obj.type === "failed") {
+      return { type: "failed", reason: typeof obj.reason === "string" ? obj.reason : "Subagent failed." };
+    }
+    if (obj.failed && typeof obj.failed === "object") {
+      const reason = (obj.failed as Record<string, unknown>).reason;
+      return { type: "failed", reason: typeof reason === "string" ? reason : "Subagent failed." };
+    }
+  }
+  return { type: "failed", reason: "Unknown subagent outcome." };
+}
+
 // ---------------------------------------------------------------------------
 // Session & model management types
 // ---------------------------------------------------------------------------
@@ -508,6 +563,8 @@ export interface ProjectInfo {
   session_count: number;
   /** Timestamp of the last activity (epoch seconds). */
   last_used_at: number | null;
+  /** Whether this workspace is pinned in the daemon-owned sidebar order. */
+  pinned?: boolean;
 }
 
 /** Metadata returned by `list_sessions` for one session. */
@@ -524,6 +581,7 @@ export interface SessionInfo {
   summary?: string;
   client_count: number;
   cwd?: string;
+  workspace_path?: string;
   scratch?: boolean;
   last_turn_failed?: boolean;
   archived?: boolean;
@@ -762,7 +820,7 @@ export type ServerMessage =
       type: "subagent_end";
       parent_call_id: string;
       child_session_id: string;
-      outcome: SubagentOutcome;
+      outcome: SubagentOutcomeWire;
       manifests?: TurnManifest[];
     }
   | {
@@ -861,10 +919,28 @@ export type ServerMessage =
   | { type: "browser_error"; message: string; tab_id?: string }
   | { type: "attachment_uploaded"; request_id: string; id: string; url: string; mime: string; size: number }
   | { type: "attachment_data"; request_id: string; id: string; data_base64: string; size: number }
+  | {
+      type: "file_bytes";
+      request_id: string;
+      session_id: string;
+      path: string;
+      mime: string;
+      data_base64: string;
+      size: number;
+      error?: string;
+    }
+  | {
+      type: "artifact_file";
+      request_id: string;
+      mime: string;
+      data_base64: string;
+      error?: string;
+    }
   | { type: "session_queue_changed"; session_id: string; items: QueuedMessageWire[] }
   | { type: "session_compacting"; session_id: string; active: boolean; removed?: number; summary?: string }
-  | { type: "terminal_opened"; terminal_id: string }
-  | { type: "terminal_output"; terminal_id: string; bytes: number[] }
+  | { type: "terminal_opened"; terminal_id: string; cwd?: string | null; rows?: number; cols?: number }
+  | { type: "terminal_output"; terminal_id: string; bytes?: number[]; data_base64?: string | null }
+  | { type: "terminal_list"; terminals: TerminalInfo[] }
   | { type: "terminal_exited"; terminal_id: string; status: string }
   | { type: "terminal_error"; terminal_id?: string | null; message: string };
 
@@ -930,7 +1006,7 @@ export interface MewClientEvents {
   "prompt-receipt": (data: PromptReceipt) => void;
   "session-deletion-result": (data: SessionDeletionResult) => void;
   provider: (ev: ProviderEventWire) => void;
-  "user-message": (data: { text: string; steered?: boolean }) => void;
+  "user-message": (data: { text: string; request_id?: string; steered?: boolean }) => void;
   "tool-start": (data: { call_id: string }) => void;
   "tool-end": (data: { call_id: string; success: boolean }) => void;
   "nested-tool-start": (data: { parent_call_id: string; call_id: string; tool_name: string; input: unknown }) => void;
@@ -943,6 +1019,7 @@ export interface MewClientEvents {
       request_id: string;
       tool_name: string;
       input: Record<string, unknown>;
+      parent_call_id?: string;
     },
     respond: (decision: PermissionDecision) => void,
   ) => void;
@@ -1064,11 +1141,27 @@ export interface MewClientEvents {
   "browser-error": (data: { message: string; tabId?: string }) => void;
   "attachment-uploaded": (data: { request_id: string; id: string; url: string; mime: string; size: number }) => void;
   "attachment-data": (data: { request_id: string; id: string; data_base64: string; size: number }) => void;
+  "file-bytes": (data: {
+    request_id: string;
+    session_id: string;
+    path: string;
+    mime: string;
+    data_base64: string;
+    size: number;
+    error?: string;
+  }) => void;
+  "artifact-file": (data: {
+    request_id: string;
+    mime: string;
+    data_base64: string;
+    error?: string;
+  }) => void;
   "session-queue-changed": (data: { session_id: string; items: QueuedMessageWire[] }) => void;
   "session-compacting": (data: { session_id: string; active: boolean; removed?: number; summary?: string }) => void;
   "remote-ready": (data: { scope: "observe" | "collaborate" | "control" }) => void;
-  "terminal-opened": (data: { terminal_id: string }) => void;
+  "terminal-opened": (data: { terminal_id: string; cwd?: string | null; rows?: number; cols?: number }) => void;
   "terminal-output": (data: { terminal_id: string; bytes: number[] }) => void;
+  "terminal-list": (data: { terminals: TerminalInfo[] }) => void;
   "terminal-exited": (data: { terminal_id: string; status: string }) => void;
   "terminal-error": (data: { terminal_id: string | null; message: string }) => void;
 }
@@ -1208,6 +1301,10 @@ export class MewClient {
 
   /** Close the current socket and discard its attachment confirmations. */
   disconnect(code = 1000, reason = "client disconnect") {
+    for (const pending of [...this.pendingPrompts.values()]) {
+      pending.finish("unknown");
+    }
+    this.pendingPrompts.clear();
     const socket = this.ws;
     if (!socket || !this.endConnection(socket, "The daemon disconnected.")) return;
     socket.close(code, reason);
@@ -1403,19 +1500,32 @@ export class MewClient {
    * `slash_result.text` if the daemon produces one.
    */
   slashCommand(command: string): Promise<string | null> {
-    return new Promise<string | null>((resolve) => {
-      const onResult = (data: { text: string }) => {
+    const signal = this.connectionLifetime?.signal;
+    return new Promise<string | null>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onClose);
         this.off("slash-result", onResult);
+      };
+      const onResult = (data: { text: string }) => {
+        cleanup();
         resolve(data.text);
       };
-      this.on("slash-result", onResult);
-      this.send({ type: "slash_command", command });
+      const onClose = () => {
+        cleanup();
+        resolve(null);
+      };
       // Daemon may not produce a SlashResult for unknown commands; resolve
       // null after a short grace period if nothing arrived.
-      setTimeout(() => {
-        this.off("slash-result", onResult);
-        resolve(null);
-      }, 5000);
+      const timer = setTimeout(onClose, 5000);
+      signal?.addEventListener("abort", onClose, { once: true });
+      this.on("slash-result", onResult);
+      try {
+        this.send({ type: "slash_command", command });
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
   }
 
@@ -1511,17 +1621,45 @@ export class MewClient {
     });
   }
 
+  private awaitEvent<K extends MewEventName, R>(
+    event: K,
+    message: ClientMessage,
+    select: (...args: Parameters<MewClientEvents[K]>) => R,
+  ): Promise<R> {
+    const signal = this.connectionLifetime?.signal;
+    return new Promise<R>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.off(event, listener);
+      };
+      const listener = ((...args: Parameters<MewClientEvents[K]>) => {
+        cleanup();
+        resolve(select(...args));
+      }) as MewClientEvents[K];
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason instanceof Error ? signal.reason : new Error("The daemon disconnected."));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timed out waiting for ${event}.`));
+      }, 15000);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.on(event, listener);
+      try {
+        this.send(message);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
+  }
+
   /** List all sessions known to the daemon (active + persisted idle).
    *  The daemon responds with a `session-list` event. */
   listSessions(): Promise<SessionInfo[]> {
-    return new Promise<SessionInfo[]>((resolve) => {
-      const onList = (data: { sessions: SessionInfo[] }) => {
-        this.off("session-list", onList);
-        resolve(data.sessions);
-      };
-      this.on("session-list", onList);
-      this.send({ type: "list_sessions" });
-    });
+    return this.awaitEvent("session-list", { type: "list_sessions" }, (data) => data.sessions);
   }
 
   /** Delete a session from disk and remove it from the active list. */
@@ -1634,52 +1772,24 @@ export class MewClient {
 
   /** List available models from all configured providers. */
   listModels(): Promise<ModelInfo[]> {
-    return new Promise<ModelInfo[]>((resolve) => {
-      const onList = (data: { models: ModelInfo[] }) => {
-        this.off("model-list", onList);
-        resolve(data.models);
-      };
-      this.on("model-list", onList);
-      this.send({ type: "list_models" });
-    });
+    return this.awaitEvent("model-list", { type: "list_models" }, (data) => data.models);
   }
 
   /** List skill and subagent definitions for the inline @ picker. */
   listMentionCandidates(): Promise<{ skills: MentionCandidate[]; subagents: MentionCandidate[] }> {
-    return new Promise((resolve) => {
-      const onList = (data: { skills: MentionCandidate[]; subagents: MentionCandidate[] }) => {
-        this.off("mention-candidates", onList);
-        resolve(data);
-      };
-      this.on("mention-candidates", onList);
-      this.send({ type: "list_mention_candidates" });
-    });
+    return this.awaitEvent("mention-candidates", { type: "list_mention_candidates" }, (data) => data);
   }
 
   /** Switch the active session to a different model. Resolves when the
    *  daemon confirms via `model-switched`. */
   switchModel(provider: string, model: string): Promise<{ provider: string; model: string }> {
-    return new Promise<{ provider: string; model: string }>((resolve) => {
-      const onSwitched = (data: { provider: string; model: string }) => {
-        this.off("model-switched", onSwitched);
-        resolve(data);
-      };
-      this.on("model-switched", onSwitched);
-      this.send({ type: "switch_model", provider, model });
-    });
+    return this.awaitEvent("model-switched", { type: "switch_model", provider, model }, (data) => data);
   }
 
   /** List available personas for the active session. Resolves when the
    *  daemon replies with `persona-list`. */
   listPersonas(): Promise<PersonaInfo[]> {
-    return new Promise<PersonaInfo[]>((resolve) => {
-      const onList = (data: { personas: PersonaInfo[] }) => {
-        this.off("persona-list", onList);
-        resolve(data.personas);
-      };
-      this.on("persona-list", onList);
-      this.send({ type: "list_personas" });
-    });
+    return this.awaitEvent("persona-list", { type: "list_personas" }, (data) => data.personas);
   }
 
   /** Switch the active session to a different persona. Fire-and-forget:
@@ -1696,14 +1806,7 @@ export class MewClient {
    *  `thinking-variant-changed`. Returns the resolved variant name, or
    *  null if thinking was disabled. */
   setThinkingVariant(variant: string): Promise<string | null> {
-    return new Promise<string | null>((resolve) => {
-      const onChanged = (data: { variant: string | null }) => {
-        this.off("thinking-variant-changed", onChanged);
-        resolve(data.variant ?? null);
-      };
-      this.on("thinking-variant-changed", onChanged);
-      this.send({ type: "set_thinking_variant", variant });
-    });
+    return this.awaitEvent("thinking-variant-changed", { type: "set_thinking_variant", variant }, (data) => data.variant ?? null);
   }
 
   /** Set a numeric token budget for thinking via `setThinkingVariant`
@@ -1717,14 +1820,7 @@ export class MewClient {
    *  "standard", "permissive", "auto", "auto_plus", "dangerous".
    *  Resolves when the daemon confirms via `permission-mode-changed`. */
   setPermissionMode(mode: string): Promise<string | null> {
-    return new Promise<string | null>((resolve) => {
-      const onChanged = (data: { mode: string }) => {
-        this.off("permission-mode-changed", onChanged);
-        resolve(data.mode);
-      };
-      this.on("permission-mode-changed", onChanged);
-      this.send({ type: "set_permission_mode", mode });
-    });
+    return this.awaitEvent("permission-mode-changed", { type: "set_permission_mode", mode }, (data) => data.mode);
   }
 
   // -- Phase 2: groups & archive --
@@ -1994,20 +2090,54 @@ export class MewClient {
   browserPress(key: string, tabId?: string): void { this.send({ type: "browser_press", key, tab_id: tabId }); }
   browserClose(tabId?: string): void { this.send({ type: "browser_close", tab_id: tabId }); }
 
-  terminalOpen(rows: number, cols: number): void {
-    this.send({ type: "terminal_open", rows, cols });
-  }
-
-  terminalInput(terminalId: string, bytes: Uint8Array | number[]): void {
+  terminalOpen(rows: number, cols: number, options?: { pixelWidth?: number; pixelHeight?: number; cwd?: string }): void {
     this.send({
-      type: "terminal_input",
-      terminal_id: terminalId,
-      bytes: Array.isArray(bytes) ? bytes : Array.from(bytes),
+      type: "terminal_open",
+      rows,
+      cols,
+      ...(options?.pixelWidth !== undefined ? { pixel_width: options.pixelWidth } : {}),
+      ...(options?.pixelHeight !== undefined ? { pixel_height: options.pixelHeight } : {}),
+      ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
     });
   }
 
-  terminalResize(terminalId: string, rows: number, cols: number): void {
-    this.send({ type: "terminal_resize", terminal_id: terminalId, rows, cols });
+  terminalList(): void {
+    this.send({ type: "terminal_list" });
+  }
+
+  terminalAttach(terminalId: string, options?: { rows?: number; cols?: number; pixelWidth?: number; pixelHeight?: number }): void {
+    this.send({
+      type: "terminal_attach",
+      terminal_id: terminalId,
+      ...(options?.rows !== undefined ? { rows: options.rows } : {}),
+      ...(options?.cols !== undefined ? { cols: options.cols } : {}),
+      ...(options?.pixelWidth !== undefined ? { pixel_width: options.pixelWidth } : {}),
+      ...(options?.pixelHeight !== undefined ? { pixel_height: options.pixelHeight } : {}),
+    });
+  }
+
+  terminalDetach(terminalId: string): void {
+    this.send({ type: "terminal_detach", terminal_id: terminalId });
+  }
+
+  terminalInput(terminalId: string, bytes: Uint8Array | number[]): void {
+    const arr = Array.isArray(bytes) ? Uint8Array.from(bytes) : bytes;
+    this.send({
+      type: "terminal_input",
+      terminal_id: terminalId,
+      data_base64: encodeTerminalBytesBase64(arr),
+    });
+  }
+
+  terminalResize(terminalId: string, rows: number, cols: number, options?: { pixelWidth?: number; pixelHeight?: number }): void {
+    this.send({
+      type: "terminal_resize",
+      terminal_id: terminalId,
+      rows,
+      cols,
+      ...(options?.pixelWidth !== undefined ? { pixel_width: options.pixelWidth } : {}),
+      ...(options?.pixelHeight !== undefined ? { pixel_height: options.pixelHeight } : {}),
+    });
   }
 
   terminalClose(terminalId: string): void {
@@ -2116,7 +2246,11 @@ export class MewClient {
         this.emit("provider", msg.event);
         break;
       case "user_message":
-        this.emit("user-message", { text: msg.text, ...(msg.steered ? { steered: true } : {}) });
+        this.emit("user-message", {
+          text: msg.text,
+          ...(msg.request_id !== undefined ? { request_id: msg.request_id } : {}),
+          ...(msg.steered ? { steered: true } : {}),
+        });
         break;
       case "tool_start":
         this.emit("tool-start", { call_id: msg.call_id });
@@ -2183,6 +2317,7 @@ export class MewClient {
           "permission-request",
           {
             request_id: msg.request_id,
+            parent_call_id: msg.parent_call_id,
             tool_name: msg.tool_name,
             input: msg.input,
           },
@@ -2208,7 +2343,7 @@ export class MewClient {
         this.emit("subagent-end", {
           parent_call_id: msg.parent_call_id,
           child_session_id: msg.child_session_id,
-          outcome: msg.outcome,
+          outcome: normalizeSubagentOutcome(msg.outcome),
           manifests: msg.manifests ?? [],
         });
         break;
@@ -2480,6 +2615,25 @@ export class MewClient {
           size: msg.size,
         });
         break;
+      case "file_bytes":
+        this.emit("file-bytes", {
+          request_id: msg.request_id,
+          session_id: msg.session_id,
+          path: msg.path,
+          mime: msg.mime,
+          data_base64: msg.data_base64,
+          size: msg.size,
+          ...(msg.error !== undefined ? { error: msg.error } : {}),
+        });
+        break;
+      case "artifact_file":
+        this.emit("artifact-file", {
+          request_id: msg.request_id,
+          mime: msg.mime,
+          data_base64: msg.data_base64,
+          ...(msg.error !== undefined ? { error: msg.error } : {}),
+        });
+        break;
       case "session_queue_changed":
         this.emit("session-queue-changed", {
           session_id: msg.session_id,
@@ -2495,10 +2649,21 @@ export class MewClient {
         });
         break;
       case "terminal_opened":
-        this.emit("terminal-opened", { terminal_id: msg.terminal_id });
+        this.emit("terminal-opened", {
+          terminal_id: msg.terminal_id,
+          ...(msg.cwd !== undefined ? { cwd: msg.cwd } : {}),
+          ...(msg.rows !== undefined ? { rows: msg.rows } : {}),
+          ...(msg.cols !== undefined ? { cols: msg.cols } : {}),
+        });
         break;
       case "terminal_output":
-        this.emit("terminal-output", { terminal_id: msg.terminal_id, bytes: msg.bytes });
+        this.emit("terminal-output", {
+          terminal_id: msg.terminal_id,
+          bytes: msg.data_base64 ? decodeTerminalBytesBase64(msg.data_base64) : (msg.bytes ?? []),
+        });
+        break;
+      case "terminal_list":
+        this.emit("terminal-list", { terminals: msg.terminals });
         break;
       case "terminal_exited":
         this.emit("terminal-exited", { terminal_id: msg.terminal_id, status: msg.status });

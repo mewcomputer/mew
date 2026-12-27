@@ -48,7 +48,7 @@ export function useMewConnection() {
     };
 
     const handleClose = () => {
-      if (cancelled || reconnectTimer) return;
+      if (cancelled || reconnectTimer || getClient() !== client) return;
       attempt += 1;
       useSessionStore.getState().setConnectionError("The daemon connection closed.");
       scheduleRetry();

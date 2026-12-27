@@ -8,6 +8,7 @@ import { ConversationLayout } from "@/components/conversation-layout";
 import { VirtualChatSurface } from "@/components/virtual-chat-surface";
 import { InputArea } from "@/components/input-area";
 import { PermissionToast } from "@/components/permission-toast";
+import { ChangesBar } from "@/components/changes-bar";
 import { AskUserCard } from "@/components/ask-user-card";
 import { GoalCard } from "@/components/goal-card";
 
@@ -32,10 +33,7 @@ function SessionRouteComponent() {
     getClient().enqueueMessage(sessionId, text, "steer", attachments);
 
   const handleSlash = async (command: string) => {
-    const result = await getClient().slashCommand(command);
-    if (result) {
-      useSessionStore.getState().onSlashResult(result);
-    }
+    await getClient().slashCommand(command);
   };
 
   const handleCancel = () => {
@@ -58,7 +56,7 @@ function SessionRouteComponent() {
   return (
     <ConversationLayout
       footer={<>
-        {ready && <><AskUserCard /><GoalCard /></>}
+        {ready && <><PermissionToast onResolve={handlePermission} /><AskUserCard /><GoalCard /><ChangesBar /></>}
         <InputArea
           ref={inputRef}
           onSend={handleSend}
@@ -75,7 +73,6 @@ function SessionRouteComponent() {
         {current && <VirtualChatSurface />}
         {attachError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{attachError}</p>}
       </div>
-      {ready && <PermissionToast onResolve={handlePermission} />}
     </ConversationLayout>
   );
 }

@@ -99,6 +99,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
 
     private func showError(_ message: String) {
         DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             let label = UILabel()
             label.text = message
             label.textColor = .white
@@ -106,12 +107,12 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
             label.numberOfLines = 0
             label.font = .systemFont(ofSize: 16, weight: .medium)
             label.translatesAutoresizingMaskIntoConstraints = false
-            self?.view.addSubview(label)
+            self.view.addSubview(label)
             NSLayoutConstraint.activate([
-                label.centerXAnchor.constraint(equalTo: self!.view.centerXAnchor),
-                label.centerYAnchor.constraint(equalTo: self!.view.centerYAnchor),
-                label.leadingAnchor.constraint(equalTo: self!.view.leadingAnchor, constant: 32),
-                label.trailingAnchor.constraint(equalTo: self!.view.trailingAnchor, constant: -32),
+                label.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
+                label.leadingAnchor.constraint(equalTo: self.view.leadingAnchor, constant: 32),
+                label.trailingAnchor.constraint(equalTo: self.view.trailingAnchor, constant: -32),
             ])
         }
     }

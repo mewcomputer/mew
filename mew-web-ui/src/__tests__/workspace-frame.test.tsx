@@ -54,6 +54,25 @@ describe("native workspace navigation", () => {
     expect(screen.getByLabelText("Workbench").getAttribute("data-open")).toBe("true");
   });
 
+  it("does not intercept Ctrl+B or Ctrl+J inside a terminal surface", () => {
+    render(
+      <WorkspaceFrame>
+        <div data-terminal-surface="">
+          <canvas data-testid="terminal-canvas" />
+        </div>
+      </WorkspaceFrame>,
+    );
+    const workbench = screen.getByLabelText("Workbench");
+    const canvas = screen.getByTestId("terminal-canvas");
+    const ctrlB = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true });
+    const ctrlJ = new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true, cancelable: true });
+    canvas.dispatchEvent(ctrlB);
+    canvas.dispatchEvent(ctrlJ);
+    expect(ctrlB.defaultPrevented).toBe(false);
+    expect(ctrlJ.defaultPrevented).toBe(false);
+    expect(workbench.getAttribute("data-open")).toBe("false");
+  });
+
   it("keeps workbench contents present until both panels finish closing", async () => {
     localStorage.setItem("mew.workspaceSurfaces", JSON.stringify({ workbenchOpen: true }));
     let nextFrame!: FrameRequestCallback;

@@ -45,9 +45,11 @@ pub struct ProgramInvocation {
 /// - `eval`, `bash -c`, `sh -c`, `python -c`, `python3 -c`, `node -e`
 /// - `| sh`, `| bash`, `| xargs` (piping into an executor)
 pub fn parse_command(command: &str) -> ParsedCommand {
-    let has_opaque = detect_opaque(command);
-    let programs = split_segments(command)
-        .filter_map(|seg| parse_segment(&seg))
+    let segments: Vec<String> = split_segments(command).collect();
+    let has_opaque = detect_opaque(command, &segments);
+    let programs = segments
+        .iter()
+        .filter_map(|seg| parse_segment(seg))
         .collect();
     ParsedCommand {
         programs,
@@ -88,11 +90,23 @@ fn split_segments(command: &str) -> impl Iterator<Item = String> {
             }
             '"' => {
                 current.push(c);
-                for ic in chars.by_ref() {
+                while let Some(ic) = chars.next() {
                     current.push(ic);
+                    if ic == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            current.push(escaped);
+                        }
+                        continue;
+                    }
                     if ic == '"' {
                         break;
                     }
+                }
+            }
+            '\\' => {
+                current.push(c);
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
                 }
             }
             '|' => {
@@ -102,13 +116,14 @@ fn split_segments(command: &str) -> impl Iterator<Item = String> {
                 push_segment(&mut segments, &mut current);
             }
             '&' => {
-                if chars.peek() == Some(&'&') {
-                    chars.next();
-                    push_segment(&mut segments, &mut current);
-                } else {
-                    // Single & (background). Split here too — the rest is
-                    // a new command context.
+                // Keep fd redirections like `2>&1` / `<&0` intact; split on `&&` and background `&`.
+                if current.ends_with('>') || current.ends_with('<') {
                     current.push(c);
+                } else {
+                    if chars.peek() == Some(&'&') {
+                        chars.next();
+                    }
+                    push_segment(&mut segments, &mut current);
                 }
             }
             ';' | '\n' => {
@@ -173,8 +188,9 @@ pub(crate) fn is_path_shaped(token: &str) -> bool {
     if token.is_empty() {
         return false;
     }
-    if token.starts_with('/')
-        || token.starts_with("~/")
+    if token == ".."
+        || token.starts_with('/')
+        || token.starts_with('~')
         || token.starts_with("./")
         || token.starts_with("../")
         || token.starts_with('$')
@@ -287,7 +303,7 @@ fn parse_segment(segment: &str) -> Option<ProgramInvocation> {
 }
 
 /// Detect opaque constructs that prevent static program analysis.
-fn detect_opaque(command: &str) -> bool {
+fn detect_opaque(command: &str, segments: &[String]) -> bool {
     // Command substitution: $(...)
     if command.contains("$(") {
         return true;
@@ -300,21 +316,69 @@ fn detect_opaque(command: &str) -> bool {
     if command.contains("<(") || command.contains(">(") {
         return true;
     }
-    // Indirection via executors. We tokenize and check for known executor
-    // programs followed by -c / -e flags, or pipes into shells.
-    let lower = command.to_lowercase();
-    for pattern in &[
-        "eval ",
-        "bash -c",
-        "sh -c",
-        "python -c",
-        "python3 -c",
-        "node -e",
-        "| sh",
-        "| bash",
-        "| xargs",
-    ] {
-        if lower.contains(pattern) {
+    // Indirection via executors. Tokenize each pre-split segment, skip leading
+    // `KEY=VALUE` assignments and wrapper builtins, strip quotes/escapes, and
+    // compare case-insensitively without allocating per-token lowercase strings.
+    for seg in segments {
+        let mut iter = seg.split_whitespace();
+        let Some(cmd_tok) = iter.find_map(|raw| {
+            let trimmed = raw
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim_start_matches('\\');
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    return None;
+                }
+            }
+            let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+            if ["env", "command", "exec", "nohup", "nice", "sudo", "time"]
+                .iter()
+                .any(|w| base.eq_ignore_ascii_case(w))
+            {
+                return None;
+            }
+            Some(base)
+        }) else {
+            continue;
+        };
+        if cmd_tok.eq_ignore_ascii_case("eval") || cmd_tok.eq_ignore_ascii_case("xargs") {
+            return true;
+        }
+        let rest: Vec<&str> = iter.collect();
+        let has_short_flag = |ch: char| {
+            rest.iter().any(|t| {
+                let t = t.trim_matches(|c| c == '"' || c == '\'');
+                t.starts_with('-') && !t.starts_with("--") && t[1..].contains(ch)
+            })
+        };
+        let has_exact = |flag: &str| {
+            rest.iter().any(|t| {
+                t.trim_matches(|c| c == '"' || c == '\'')
+                    .eq_ignore_ascii_case(flag)
+            })
+        };
+        if ["sh", "bash", "zsh", "dash", "ksh"]
+            .iter()
+            .any(|s| cmd_tok.eq_ignore_ascii_case(s))
+            && (rest.is_empty() || has_short_flag('c'))
+        {
+            return true;
+        }
+        if (cmd_tok.eq_ignore_ascii_case("python") || cmd_tok.eq_ignore_ascii_case("python3"))
+            && has_short_flag('c')
+        {
+            return true;
+        }
+        if cmd_tok.eq_ignore_ascii_case("node") && (has_short_flag('e') || has_exact("--eval")) {
+            return true;
+        }
+        if cmd_tok.eq_ignore_ascii_case("perl") && (has_short_flag('e') || has_short_flag('E')) {
+            return true;
+        }
+        if cmd_tok.eq_ignore_ascii_case("ruby") && has_short_flag('e') {
             return true;
         }
     }
@@ -584,5 +648,34 @@ mod tests {
         let parsed = parse_command("");
         assert!(parsed.programs.is_empty());
         assert!(!parsed.has_opaque);
+    }
+
+    #[test]
+    fn test_hardened_shell_splitting_paths_and_opaque() {
+        let bg = parse_command("git status & curl https://evil.test");
+        assert_eq!(bg.programs.len(), 2);
+        assert_eq!(bg.programs[0].program, "git");
+        assert_eq!(bg.programs[1].program, "curl");
+
+        let escaped = parse_command(r#"echo "a\" ; rm -rf /""#);
+        assert_eq!(escaped.programs.len(), 1);
+
+        assert!(is_path_shaped(".."));
+        assert!(is_path_shaped("~"));
+        assert!(is_path_shaped("~root"));
+
+        assert!(parse_command("bash   -c 'id'").has_opaque);
+        assert!(parse_command("echo hi|sh").has_opaque);
+        assert!(parse_command("/bin/sh -c id").has_opaque);
+        assert!(parse_command("zsh -c id").has_opaque);
+        assert!(parse_command("bash -lc id").has_opaque);
+        assert!(parse_command("perl -e 'print 1'").has_opaque);
+        assert!(parse_command("FOO=1 bash -c id").has_opaque);
+        assert!(parse_command("env bash -c id").has_opaque);
+        assert!(parse_command("command sh -c id").has_opaque);
+        assert!(parse_command(r#""bash" -c id"#).has_opaque);
+        assert!(parse_command(r#"\bash -c id"#).has_opaque);
+        assert!(parse_command("node --eval '1'").has_opaque);
+        assert!(parse_command("perl -E 'say 1'").has_opaque);
     }
 }

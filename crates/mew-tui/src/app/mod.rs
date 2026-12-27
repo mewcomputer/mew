@@ -217,6 +217,8 @@ pub struct App {
     pub md_state: mdstream::DocumentState,
     pub md_stream: Option<mdstream::MdStream>,
     pub md_render_cache: ratatui_mdstream::cache::RenderCache,
+    pub(crate) md_highlighter_cache:
+        RefCell<Option<(String, ratatui_mdstream::highlight::SyntectHighlighter)>>,
     pub(crate) python_render_cache: RefCell<HashMap<PartId, PythonRenderCacheEntry>>,
     pub rendered_md_cache:
         HashMap<mew_message::PartId, (u16, String, Rc<ratatui_mdstream::RenderedLines>)>,
@@ -1003,6 +1005,7 @@ impl App {
             md_state: mdstream::DocumentState::new(),
             md_stream: None,
             md_render_cache: ratatui_mdstream::cache::RenderCache::new(),
+            md_highlighter_cache: RefCell::new(None),
             python_render_cache: RefCell::new(HashMap::new()),
             rendered_md_cache: HashMap::new(),
             last_md_width: 0,
@@ -1205,6 +1208,12 @@ impl App {
                 // the full message list on attach.
                 self.messages.clear();
                 self.python_render_cache.get_mut().clear();
+                self.rendered_md_cache.clear();
+                self.tool_states.clear();
+                self.reasoning_expanded.clear();
+                self.reasoning_elapsed.clear();
+                self.tool_batch_expanded.clear();
+                self.clear_selection();
                 self.md_stream = None;
                 self.md_state = mdstream::DocumentState::new();
                 self.md_render_cache.invalidate();
@@ -1243,6 +1252,12 @@ impl App {
                 if *replace {
                     self.messages.clear();
                     self.python_render_cache.get_mut().clear();
+                    self.rendered_md_cache.clear();
+                    self.tool_states.clear();
+                    self.reasoning_expanded.clear();
+                    self.reasoning_elapsed.clear();
+                    self.tool_batch_expanded.clear();
+                    self.clear_selection();
                     self.awaiting_transcript = false;
                 }
                 if *replace {
@@ -1324,6 +1339,7 @@ impl App {
                         self.status.context_window = cw as u32;
                     }
                 }
+                self.refresh_model_picker();
             }
             ServerMessage::SessionReady {
                 session_id,
@@ -1910,8 +1926,10 @@ impl App {
                 self.render_count += 1;
             }
             let built = crate::ui::chat::build_chat_lines(self, md_width, chat_width);
-            let total_lines = built.lines.len() as u16;
+            let total_lines = built.lines.len().min(u16::MAX as usize) as u16;
             let max_scroll = total_lines.saturating_sub(area_height);
+            let dirty_gen = dirty.unwrap_or(0);
+            self.chat_dirty = Some(dirty_gen);
             self.max_scroll = max_scroll;
             // Publish the plain-text mirror for mouse selection + the
             // companion overlay. Only on rebuild — idle scroll frames skip
@@ -1923,7 +1941,7 @@ impl App {
                 chat_rows: built.chat_rows,
                 total_wrapped: total_lines,
                 max_scroll,
-                dirty_gen: dirty.unwrap_or(0),
+                dirty_gen,
             });
             self.rendered_chat_width = chat_width;
             // Re-attach auto-scroll to the new bottom. While streaming we
@@ -2042,6 +2060,8 @@ impl App {
         self.python_render_cache.get_mut().clear();
         self.tool_states.clear();
         self.rendered_md_cache.clear();
+        self.md_stream = None;
+        self.md_state = mdstream::DocumentState::new();
         self.md_render_cache.invalidate();
         self.pending_md_rerender = None;
         self.mark_chat_dirty();
@@ -2065,6 +2085,10 @@ impl App {
         self.python_render_cache
             .get_mut()
             .retain(|id, _| surviving.contains(id));
+        self.tool_states.clear();
+        self.md_stream = None;
+        self.md_state = mdstream::DocumentState::new();
+        self.md_render_cache.invalidate();
         self.pending_md_rerender = None;
         self.mark_chat_dirty();
     }
@@ -2374,16 +2398,38 @@ impl App {
                     }
                     _ => {}
                 }
-                // Append part to the last assistant message, or create one.
+                // Append part to the last non-synthetic assistant message, or create one.
+                let seed_text = match &part {
+                    Part::Text(tp) if !tp.text.is_empty() => {
+                        Some(tp.text.replace('\u{2014}', "— "))
+                    }
+                    _ => None,
+                };
                 if let Some(msg) = self.messages.last_mut() {
-                    if msg.role == Role::Assistant {
+                    let is_synthetic_assistant = msg.role == Role::Assistant
+                        && !msg.parts.is_empty()
+                        && msg.parts.iter().all(|p| {
+                            matches!(
+                                p,
+                                Part::Text(mew_message::TextPart {
+                                    synthetic: true,
+                                    ..
+                                })
+                            )
+                        });
+                    if msg.role == Role::Assistant && !is_synthetic_assistant {
                         // When a new text part starts (e.g. after tool execution in a
                         // multi-turn loop), reset the streaming state so incremental
                         // deltas are rendered for this part, not silently dropped.
                         if matches!(part, Part::Text(_)) {
-                            self.md_stream =
-                                Some(mdstream::MdStream::new(mdstream::Options::default()));
-                            self.md_state = mdstream::DocumentState::new();
+                            let mut stream = mdstream::MdStream::new(mdstream::Options::default());
+                            let mut state = mdstream::DocumentState::new();
+                            if let Some(ref initial) = seed_text {
+                                let update = stream.append(initial);
+                                state.apply(update);
+                            }
+                            self.md_stream = Some(stream);
+                            self.md_state = state;
                             self.md_render_cache.invalidate();
                         }
                         msg.parts.push(part);
@@ -2391,7 +2437,7 @@ impl App {
                         return;
                     }
                 }
-                // No assistant message exists; create one.
+                // No suitable assistant message exists; create one.
                 self.messages.push(Message {
                     id: ulid::Ulid::new(),
                     session_id: ulid::Ulid::new(),
@@ -2404,20 +2450,26 @@ impl App {
                     assistant: None,
                 });
                 // Start incremental markdown stream for this message.
-                self.md_stream = Some(mdstream::MdStream::new(mdstream::Options::default()));
-                self.md_state = mdstream::DocumentState::new();
+                let mut stream = mdstream::MdStream::new(mdstream::Options::default());
+                let mut state = mdstream::DocumentState::new();
+                if let Some(ref initial) = seed_text {
+                    let update = stream.append(initial);
+                    state.apply(update);
+                }
+                self.md_stream = Some(stream);
+                self.md_state = state;
                 self.md_render_cache.invalidate();
                 self.mark_chat_dirty();
             }
             AgentEvent::Provider(ProviderEvent::PartDelta { part_id, delta, .. }) => {
                 let mut is_text_delta = false;
-                if let Some(msg) = self.messages.last_mut() {
+                'search: for msg in self.messages.iter_mut().rev() {
                     if msg.role == Role::Assistant {
                         for part in &mut msg.parts {
                             if part.id() == part_id {
                                 append_to_part(part, &delta);
                                 is_text_delta = matches!(part, Part::Text(_));
-                                break;
+                                break 'search;
                             }
                         }
                     }

@@ -328,55 +328,108 @@ pub mod imageutil {
         }
     }
 
-    async fn validate_public_url(raw: &str) -> anyhow::Result<reqwest::Url> {
-        let parsed = reqwest::Url::parse(raw)?;
-        anyhow::ensure!(
-            matches!(parsed.scheme(), "http" | "https"),
-            "unsupported image url scheme"
-        );
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| anyhow::anyhow!("image url is missing host"))?;
-        if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
-            anyhow::bail!("image url resolves to a restricted local address");
+    struct PublicDnsResolver;
+
+    impl reqwest::dns::Resolve for PublicDnsResolver {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let host = name.as_str().to_owned();
+            Box::pin(async move {
+                if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "image url resolves to a restricted local address",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                    .await
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                    .collect();
+                if addrs.is_empty() {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "image url DNS lookup returned no addresses",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                for addr in &addrs {
+                    if is_disallowed_ip(addr.ip()) {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "image url resolves to a private or local IP address",
+                        ))
+                            as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
+                let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+                Ok(iter)
+            })
         }
-        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-            anyhow::ensure!(
-                !is_disallowed_ip(ip),
-                "image url uses a private or local IP address"
-            );
-            return Ok(parsed);
+    }
+
+    fn http_client() -> anyhow::Result<&'static reqwest::Client> {
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        if let Some(client) = CLIENT.get() {
+            return Ok(client);
         }
-        let port = parsed.port_or_known_default().unwrap_or(80);
-        let mut saw_any = false;
-        for addr in tokio::net::lookup_host((host, port)).await? {
-            saw_any = true;
-            anyhow::ensure!(
-                !is_disallowed_ip(addr.ip()),
-                "image url resolves to a private or local IP address"
-            );
-        }
-        anyhow::ensure!(saw_any, "image url DNS lookup returned no addresses");
-        Ok(parsed)
+        let built = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(PublicDnsResolver))
+            .build()?;
+        Ok(CLIENT.get_or_init(|| built))
     }
 
     pub async fn resolve(url: &str) -> anyhow::Result<(String, String)> {
         if let Some(rest) = url.strip_prefix("data:") {
             parse_data_url(rest)
-        } else if let Some(path) = url.strip_prefix("file://") {
-            let bytes = tokio::fs::read(path).await?;
-            let mime = guess_mime(path);
+        } else if url.starts_with("file://") {
+            let parsed = reqwest::Url::parse(url)?;
+            let path = parsed
+                .to_file_path()
+                .map_err(|()| anyhow::anyhow!("invalid file:// image URL"))?;
+            let meta = tokio::fs::metadata(&path).await?;
+            anyhow::ensure!(meta.is_file(), "file:// image path is not a regular file");
+            anyhow::ensure!(
+                meta.len() <= MAX_REMOTE_IMAGE_BYTES as u64,
+                "local image exceeds size limit"
+            );
+            use tokio::io::AsyncReadExt;
+            let file = tokio::fs::File::open(&path).await?;
+            let mut bytes = Vec::new();
+            file.take((MAX_REMOTE_IMAGE_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .await?;
+            anyhow::ensure!(
+                bytes.len() <= MAX_REMOTE_IMAGE_BYTES,
+                "local image exceeds size limit"
+            );
+            let path_str = path.to_string_lossy();
+            let mime = guess_mime(&path_str);
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok((mime, b64))
         } else if url.starts_with("http://") || url.starts_with("https://") {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?;
+            let client = http_client()?;
             let mut current = url.to_owned();
             let mut hops = 0u8;
             let mut resp = loop {
-                let parsed = validate_public_url(&current).await?;
+                let parsed = reqwest::Url::parse(&current)?;
+                anyhow::ensure!(
+                    matches!(parsed.scheme(), "http" | "https"),
+                    "unsupported image url scheme"
+                );
+                let host = parsed
+                    .host_str()
+                    .ok_or_else(|| anyhow::anyhow!("image url is missing host"))?;
+                if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+                    anyhow::bail!("image url resolves to a restricted local address");
+                }
+                if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+                    anyhow::ensure!(
+                        !is_disallowed_ip(ip),
+                        "image url uses a private or local IP address"
+                    );
+                }
                 let resp = client.get(parsed.clone()).send().await?;
                 if resp.status().is_redirection() {
                     anyhow::ensure!(hops < 5, "too many image redirects");
@@ -609,5 +662,18 @@ mod tests {
                 "expected blocked image URL: {blocked}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn imageutil_resolve_rejects_oversized_file_url() {
+        let file_path =
+            std::env::temp_dir().join(format!("mew-huge-image-{}.png", std::process::id()));
+        let f = std::fs::File::create(&file_path).unwrap();
+        f.set_len(21 * 1024 * 1024).unwrap();
+        drop(f);
+        let url = format!("file://{}", file_path.display());
+        let res = imageutil::resolve(&url).await;
+        let _ = std::fs::remove_file(&file_path);
+        assert!(res.is_err());
     }
 }

@@ -1404,12 +1404,21 @@ impl ClientState {
                     error,
                 }]
             }
-            ServerMessage::TerminalOpened { terminal_id } => {
+            ServerMessage::TerminalOpened { terminal_id, .. } => {
                 vec![ClientEvent::TerminalOpened { terminal_id }]
             }
-            ServerMessage::TerminalOutput { terminal_id, bytes } => {
-                vec![ClientEvent::TerminalOutput { terminal_id, bytes }]
+            ServerMessage::TerminalOutput {
+                terminal_id,
+                bytes,
+                data_base64,
+            } => {
+                let decoded = mew_protocol::decode_terminal_bytes(&bytes, data_base64.as_deref());
+                vec![ClientEvent::TerminalOutput {
+                    terminal_id,
+                    bytes: decoded,
+                }]
             }
+            ServerMessage::TerminalList { .. } => Vec::new(),
             ServerMessage::TerminalExited {
                 terminal_id,
                 status,
@@ -1603,8 +1612,8 @@ impl ClientState {
                 for message in session.messages.iter_mut().rev() {
                     if let Some(part) = message.parts.iter_mut().find(|part| part.id() == part_id) {
                         match part {
-                            Part::Text(part) => part.text = session.streaming_text.clone(),
-                            Part::Reasoning(part) => part.text = session.streaming_text.clone(),
+                            Part::Text(part) => part.text.push_str(&delta),
+                            Part::Reasoning(part) => part.text.push_str(&delta),
                             _ => {}
                         }
                         break;
@@ -2274,6 +2283,9 @@ mod tests {
         let mut state = ClientState::default();
         let opened = state.apply_server_message(ServerMessage::TerminalOpened {
             terminal_id: "term-1".into(),
+            cwd: Some("/tmp".into()),
+            rows: 24,
+            cols: 80,
         });
         assert!(matches!(
             opened.as_slice(),
@@ -2282,7 +2294,8 @@ mod tests {
 
         let output = state.apply_server_message(ServerMessage::TerminalOutput {
             terminal_id: "term-1".into(),
-            bytes: b"$ pwd\n".to_vec(),
+            bytes: Vec::new(),
+            data_base64: Some(mew_protocol::encode_terminal_bytes(b"$ pwd\n")),
         });
         assert!(matches!(
             output.as_slice(),

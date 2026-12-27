@@ -214,10 +214,7 @@ async fn async_main(cli: Cli, daemonized: bool) -> Result<()> {
         // In TUI mode (Run/Chat without --connect), redirect tracing to
         // a log file so log output doesn't corrupt the terminal display.
         // Daemon and non-TUI commands keep the default stderr writer.
-        let is_tui = matches!(
-            cli.command,
-            Some(Commands::Run { .. }) | Some(Commands::Chat { connect: None, .. }) | None
-        );
+        let is_tui = matches!(cli.command, Some(Commands::Chat { .. }) | None);
         if is_tui {
             let log_path = std::env::temp_dir().join(format!("mew-{}.log", std::process::id()));
             let file = std::fs::OpenOptions::new()

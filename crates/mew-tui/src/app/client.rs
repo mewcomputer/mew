@@ -359,22 +359,27 @@ impl App {
                     replace,
                 } if session_id == &self.status.session_id => {
                     if let Some(session) = state.session(session_id) {
-                        let count = if *replace {
-                            session.messages.len()
+                        let page_messages = if *replace {
+                            session.messages.clone()
                         } else {
-                            self.messages
-                                .first()
-                                .and_then(|first| {
-                                    session
-                                        .messages
-                                        .iter()
-                                        .position(|message| message.id == first.id)
-                                })
-                                .unwrap_or(session.messages.len())
+                            let existing_ids: std::collections::HashSet<_> =
+                                self.messages.iter().map(|m| m.id).collect();
+                            let anchor = self.messages.iter().find_map(|msg| {
+                                session
+                                    .messages
+                                    .iter()
+                                    .position(|message| message.id == msg.id)
+                            });
+                            let end = anchor.unwrap_or(session.messages.len());
+                            session.messages[..end]
+                                .iter()
+                                .filter(|msg| !existing_ids.contains(&msg.id))
+                                .cloned()
+                                .collect()
                         };
                         self.apply_daemon_notification(&ServerMessage::SessionHistoryPage {
                             session_id: session_id.clone(),
-                            messages: session.messages[..count].to_vec(),
+                            messages: page_messages,
                             next_cursor: session.history_before,
                             replace: *replace,
                         });

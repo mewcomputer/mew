@@ -195,8 +195,22 @@ const INLINE_IMAGE = /^data:image\/(png|jpe?g|gif|webp|avif|bmp);base64,/i;
 const SAFE_RASTER_MIME = /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i;
 const BLOB_URL_RE = /^mew-blob:\/\/([0-9a-f]{64})$/;
 
+const MAX_BLOB_URL_CACHE = 64;
 const blobUrlCache = new Map<string, string>();
 const pendingBlobFetches = new Map<string, Promise<string | null>>();
+
+function setBlobCacheEntry(id: string, objectUrl: string): void {
+  if (blobUrlCache.has(id)) {
+    blobUrlCache.delete(id);
+  }
+  blobUrlCache.set(id, objectUrl);
+  while (blobUrlCache.size > MAX_BLOB_URL_CACHE) {
+    const oldest = blobUrlCache.entries().next().value;
+    if (!oldest) break;
+    blobUrlCache.delete(oldest[0]);
+    URL.revokeObjectURL(oldest[1]);
+  }
+}
 
 function parseBlobId(url: string): string | null {
   return url.match(BLOB_URL_RE)?.[1] ?? null;
@@ -213,7 +227,11 @@ function base64ToObjectUrl(dataBase64: string, mime: string): string {
 
 function fetchBlobObjectUrl(id: string, mime: string): Promise<string | null> {
   const cached = blobUrlCache.get(id);
-  if (cached) return Promise.resolve(cached);
+  if (cached) {
+    blobUrlCache.delete(id);
+    blobUrlCache.set(id, cached);
+    return Promise.resolve(cached);
+  }
   const inFlight = pendingBlobFetches.get(id);
   if (inFlight) return inFlight;
 
@@ -224,7 +242,7 @@ function fetchBlobObjectUrl(id: string, mime: string): Promise<string | null> {
     .getAttachment(id)
     .then(({ data_base64 }) => {
       const objectUrl = base64ToObjectUrl(data_base64, mime);
-      blobUrlCache.set(id, objectUrl);
+      setBlobCacheEntry(id, objectUrl);
       return objectUrl;
     })
     .catch(() => null)

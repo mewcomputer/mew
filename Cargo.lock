@@ -3572,6 +3572,7 @@ dependencies = [
 name = "mew-protocol"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "mew-diff",
  "mew-hooks",
  "mew-message",

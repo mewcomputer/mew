@@ -234,6 +234,10 @@ impl runtime::target::CommandTarget for RecordingTarget {
         self.record("unflag_file");
         self.check()
     }
+    async fn list_models(&mut self) -> Result<(), runtime::target::Unsupported> {
+        self.record("list_models");
+        self.check()
+    }
     async fn list_projects(&mut self) -> Result<(), runtime::target::Unsupported> {
         self.record("list_projects");
         self.check()
@@ -1330,6 +1334,40 @@ async fn closing_a_child_question_is_scoped_and_preserves_the_parent_turn() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn open_model_picker_and_model_slash_request_fresh_models() {
+    let mut app = mew_tui::App::new();
+    app.daemon_mode = true;
+    let mut target = RecordingTarget::new();
+    let mut should_break = false;
+    let plugin_info = std::sync::Arc::new(std::sync::Mutex::new(PluginInfo {
+        active_persona: None,
+    }));
+    let mut cx = runtime::Ctx {
+        app: &mut app,
+        target: &mut target,
+        should_break: &mut should_break,
+        cat: None,
+        loaded_personas: &[],
+        plugin_info: &plugin_info,
+    };
+    runtime::handle_action(&mut cx, Action::OpenModelPicker).await;
+    assert_eq!(cx.target.calls, vec!["list_models"]);
+    assert_eq!(
+        cx.app.picker.as_ref().map(|picker| picker.kind.as_str()),
+        Some("model")
+    );
+
+    cx.target.calls.clear();
+    cx.app.close_picker();
+    runtime::handle_action(&mut cx, Action::SlashCommand("/model".into())).await;
+    assert_eq!(cx.target.calls, vec!["list_models"]);
+    assert_eq!(
+        cx.app.picker.as_ref().map(|picker| picker.kind.as_str()),
+        Some("command")
+    );
 }
 
 #[tokio::test]

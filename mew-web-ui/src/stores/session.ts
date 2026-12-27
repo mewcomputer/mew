@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { navigateToSession } from "../lib/router-ref";
 import { getClient } from "../lib/client-ref";
+import { consumeFileExistenceProbe, invalidateFileExistenceCache } from "../lib/file-existence";
 import type {
   MewClient,
   ProviderEventWire,
@@ -452,6 +453,7 @@ interface SessionState {
   setConnectionState: (s: ConnectionState) => void;
   setConnectionError: (message: string | null) => void;
   retryConnection: () => void;
+  resetForNodeSwitch: () => void;
   setSessionId: (id: string | null) => void;
 
   addUserMessage: (text: string, steered?: boolean) => void;
@@ -682,6 +684,37 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       connectionError: null,
       connectionRetryToken: state.connectionRetryToken + 1,
     })),
+  resetForNodeSwitch: () =>
+    set({
+      ...resetSessionState(),
+      connectionState: "connecting",
+      connectionError: null,
+      sessionId: null,
+      confirmedSessionId: null,
+      sessionIndex: [],
+      availableSessions: [],
+      sessionsLoading: true,
+      sessionTitles: new Map(),
+      sessionSummaries: new Map(),
+      sessionUsage: new Map(),
+      groups: [],
+      projects: [],
+      subagentDrafts: new Map(),
+      alerts: [],
+      dirResults: new Map(),
+      dirListing: null,
+      dirListingError: null,
+      dirListingPath: null,
+      filePreview: null,
+      gitStatus: [],
+      gitStatusLoaded: false,
+      gitStatusError: null,
+      daemonVersion: null,
+      availableModels: [],
+      availablePersonas: [],
+      mentionSkills: [],
+      mentionSubagents: [],
+    }),
   setSessionId: (id) => set({ sessionId: id }),
 
   addUserMessage: (text, steered) =>
@@ -878,17 +911,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
       case "part_end": {
         if (state.streamingPartId === ev.part_id) {
-          // Finalize the streaming text into the message
+          // Finalize the streaming text into the message without mutating in place
           set((s) => {
             const msgs = [...s.messages];
             const last = msgs[msgs.length - 1];
             if (last && last.role === "assistant") {
-              const textPart = last.parts.find(
+              const partIndex = last.parts.findIndex(
                 (p) => p.type === "text" && p.streaming,
               );
-              if (textPart && textPart.type === "text") {
-                textPart.text = s.streamingText;
-                textPart.streaming = false;
+              if (partIndex >= 0) {
+                const textPart = last.parts[partIndex];
+                if (textPart && textPart.type === "text") {
+                  const parts = [...last.parts];
+                  parts[partIndex] = { ...textPart, text: s.streamingText, streaming: false };
+                  msgs[msgs.length - 1] = { ...last, parts };
+                }
               }
             }
             return {
@@ -898,17 +935,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             };
           });
         } else if (state.streamingReasoningId === ev.part_id) {
-          // Finalize the streaming reasoning into the message
+          // Finalize the streaming reasoning into the message without mutating in place
           set((s) => {
             const msgs = [...s.messages];
             const last = msgs[msgs.length - 1];
             if (last && last.role === "assistant") {
-              const reasoningPart = last.parts.find(
+              const partIndex = last.parts.findIndex(
                 (p) => p.type === "reasoning" && p.streaming,
               );
-              if (reasoningPart && reasoningPart.type === "reasoning") {
-                reasoningPart.text = s.streamingReasoningText;
-                reasoningPart.streaming = false;
+              if (partIndex >= 0) {
+                const reasoningPart = last.parts[partIndex];
+                if (reasoningPart && reasoningPart.type === "reasoning") {
+                  const parts = [...last.parts];
+                  parts[partIndex] = { ...reasoningPart, text: s.streamingReasoningText, streaming: false };
+                  msgs[msgs.length - 1] = { ...last, parts };
+                }
               }
             }
             return {
@@ -1017,7 +1058,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => {
       const ts = new Map(s.toolStates);
       ts.set(callId, success ? "completed" : "error");
-      return { toolStates: ts };
+      if (!s.toolOutputs.has(callId)) return { toolStates: ts };
+      const outs = new Map(s.toolOutputs);
+      outs.delete(callId);
+      return { toolStates: ts, toolOutputs: outs };
     }),
 
   onToolProgress: (callId, chunk) =>
@@ -1790,9 +1834,9 @@ export function bridgeClientToStore(client: MewClient): () => void {
     // Model and persona discovery is session-scoped. Waiting until the
     // daemon confirms a session prevents startup errors from being rendered
     // as chat messages on the home screen.
-    void client.listModels();
-    void client.listPersonas();
-    void client.listMentionCandidates?.();
+    void client.listModels().catch(() => {});
+    void client.listPersonas().catch(() => {});
+    void client.listMentionCandidates?.().catch(() => {});
   });
 
   on("provider", (ev) => store.getState().onProviderEvent(ev));
@@ -1915,6 +1959,7 @@ export function bridgeClientToStore(client: MewClient): () => void {
     else store.getState().onDirListing(data.path, data.entries);
   });
   on("file-preview", (data) => {
+    if (consumeFileExistenceProbe(data.session_id, data.path)) return;
     if (!data.session_id) {
       store.getState().onFilePreview(data.path, "", false, undefined, "Please update the daemon to view file previews safely.");
       return;
@@ -1935,7 +1980,9 @@ export function bridgeClientToStore(client: MewClient): () => void {
     store.getState().onGitStatus(data.entries);
   });
   on("fs-changed", (data) => {
-    if (data.session_id && data.session_id !== store.getState().sessionId) return;
+    const activeSessionId = store.getState().sessionId;
+    if (data.session_id && data.session_id !== activeSessionId) return;
+    invalidateFileExistenceCache(data.session_id ?? activeSessionId, data.paths);
     store.getState().onFsChanged(data.paths);
   });
 

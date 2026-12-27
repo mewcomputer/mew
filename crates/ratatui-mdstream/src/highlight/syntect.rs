@@ -112,39 +112,59 @@ impl Highlighter for SyntectHighlighter {
             return vec![(line.to_string(), Style::default())];
         };
 
+        let had_newline = line.ends_with('\n');
+        let line_buf: std::borrow::Cow<'_, str> = if had_newline {
+            std::borrow::Cow::Borrowed(line)
+        } else {
+            // `extra_newlines()` syntaxes expect `\n`-terminated lines to close
+            // single-line constructs such as `//` and `#` comments.
+            std::borrow::Cow::Owned(format!("{line}\n"))
+        };
         let ss = syntax_set();
-        let ops = match parse_state.parse_line(line, ss) {
+        let ops = match parse_state.parse_line(&line_buf, ss) {
             Ok(ops) => ops,
             Err(_) => return vec![(line.to_string(), Style::default())],
         };
 
         let highlighter = SyntectHighlighterInner::new(&self.theme);
 
-        let iter = HighlightIterator::new(highlight_state, &ops[..], line, &highlighter);
-        iter.map(|(style, text)| {
-            let mut ratatui_style = Style::default();
+        let iter = HighlightIterator::new(highlight_state, &ops[..], &line_buf, &highlighter);
+        let mut runs: Vec<StyledRun> = iter
+            .map(|(style, text)| {
+                let mut ratatui_style = Style::default();
 
-            // Foreground only — code fence background is handled by the caller.
-            let fg = style.foreground;
-            if fg.a > 0 {
-                ratatui_style = ratatui_style.fg(Color::Rgb(fg.r, fg.g, fg.b));
-            }
+                // Foreground only — code fence background is handled by the caller.
+                let fg = style.foreground;
+                if fg.a > 0 {
+                    ratatui_style = ratatui_style.fg(Color::Rgb(fg.r, fg.g, fg.b));
+                }
 
-            // Font style (bold, italic, underline)
-            let font_style = style.font_style;
-            if font_style.contains(syntect::highlighting::FontStyle::BOLD) {
-                ratatui_style = ratatui_style.add_modifier(Modifier::BOLD);
-            }
-            if font_style.contains(syntect::highlighting::FontStyle::ITALIC) {
-                ratatui_style = ratatui_style.add_modifier(Modifier::ITALIC);
-            }
-            if font_style.contains(syntect::highlighting::FontStyle::UNDERLINE) {
-                ratatui_style = ratatui_style.add_modifier(Modifier::UNDERLINED);
-            }
+                // Font style (bold, italic, underline)
+                let font_style = style.font_style;
+                if font_style.contains(syntect::highlighting::FontStyle::BOLD) {
+                    ratatui_style = ratatui_style.add_modifier(Modifier::BOLD);
+                }
+                if font_style.contains(syntect::highlighting::FontStyle::ITALIC) {
+                    ratatui_style = ratatui_style.add_modifier(Modifier::ITALIC);
+                }
+                if font_style.contains(syntect::highlighting::FontStyle::UNDERLINE) {
+                    ratatui_style = ratatui_style.add_modifier(Modifier::UNDERLINED);
+                }
 
-            (text.to_string(), ratatui_style)
-        })
-        .collect()
+                (text.to_string(), ratatui_style)
+            })
+            .collect();
+        if !had_newline {
+            if let Some((text, _)) = runs.last_mut() {
+                if text.ends_with('\n') {
+                    text.pop();
+                }
+                if text.is_empty() {
+                    runs.pop();
+                }
+            }
+        }
+        runs
     }
 }
 
@@ -203,5 +223,28 @@ mod tests {
             style.fg.is_some() || style.add_modifier != ratatui::style::Modifier::empty()
         });
         assert!(has_styled, "gleam `pub fn` should be syntax-highlighted");
+    }
+
+    #[test]
+    fn single_line_comment_does_not_bleed_without_trailing_newline() {
+        let mut highlighter = SyntectHighlighter::default();
+        highlighter.begin_block(Some("rust"));
+
+        let comment_runs = highlighter.highlight_line(Some("rust"), "// comment");
+        let code_runs = highlighter.highlight_line(Some("rust"), "let x = 1;");
+
+        let comment_fg = comment_runs
+            .iter()
+            .find(|(t, _)| !t.is_empty())
+            .and_then(|(_, s)| s.fg);
+        let let_fg = code_runs
+            .iter()
+            .find(|(t, _)| t.contains("let"))
+            .and_then(|(_, s)| s.fg);
+        assert!(comment_runs.iter().all(|(t, _)| !t.ends_with('\n')));
+        assert_ne!(
+            comment_fg, let_fg,
+            "comment color must not bleed onto next line"
+        );
     }
 }

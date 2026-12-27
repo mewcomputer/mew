@@ -85,13 +85,18 @@ pub(crate) fn wrap_styled_with_metadata(runs: &[StyledRun], width: u16) -> Vec<W
                         // Single grapheme wider than width — take it anyway.
                         let g = remaining.graphemes(true).next().unwrap_or("");
                         chunk = g.to_string();
+                        chunk_width = chunk.width();
                     }
 
                     let chunk_len = chunk.len();
                     current_line.push(Span::styled(chunk, *style));
-                    flush(&mut lines, &mut current_line, &mut continues);
-
                     remaining = &remaining[chunk_len..];
+                    if !remaining.is_empty() {
+                        flush(&mut lines, &mut current_line, &mut continues);
+                        current_width = 0;
+                    } else {
+                        current_width = chunk_width;
+                    }
                 }
             }
             if hard_break {
@@ -161,5 +166,13 @@ mod tests {
         let lines = wrap_styled(&runs, 12);
         assert_eq!(lines[0][0].style, style);
         assert_eq!(lines[1][0].style, style);
+    }
+
+    #[test]
+    fn test_long_word_tail_continues_on_same_line() {
+        let tail = vec![run("abcdefg hi", Style::default())];
+        let tail_lines = wrap_styled(&tail, 5);
+        assert_eq!(line_text(&tail_lines[0]), "abcde");
+        assert_eq!(line_text(&tail_lines[1]), "fg hi");
     }
 }

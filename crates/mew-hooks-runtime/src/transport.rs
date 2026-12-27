@@ -88,30 +88,39 @@ impl SpawnSpec {
 
     /// Build the tokio Command from the spec.
     fn to_command(&self) -> Command {
-        match self {
+        let mut cmd = match self {
             Self::Path(p) => Command::new(p),
             Self::Command {
                 program,
                 args,
                 sandbox,
             } => {
-                if let Some((ref profile, ref params)) = sandbox {
-                    if cfg!(target_os = "macos") {
-                        let mut cmd = Command::new("sandbox-exec");
-                        cmd.args(["-p", profile]);
-                        for (k, v) in params {
-                            cmd.args(["-D", &format!("{}={}", k, v)]);
-                        }
-                        cmd.arg(program);
-                        cmd.args(args);
-                        return cmd;
+                if let Some((ref profile, ref params)) =
+                    sandbox.as_ref().filter(|_| cfg!(target_os = "macos"))
+                {
+                    let mut cmd = Command::new("sandbox-exec");
+                    cmd.args(["-p", profile]);
+                    for (k, v) in params {
+                        cmd.args(["-D", &format!("{}={}", k, v)]);
                     }
+                    cmd.arg(program);
+                    cmd.args(args);
+                    cmd
+                } else {
+                    let mut cmd = Command::new(program);
+                    cmd.args(args);
+                    cmd
                 }
-                let mut cmd = Command::new(program);
-                cmd.args(args);
-                cmd
+            }
+        };
+        for (key, _) in std::env::vars_os() {
+            if let Some(name) = key.to_str() {
+                if name == "MEW_DAEMON_TOKEN" || name.starts_with("MEW_CRED_") {
+                    cmd.env_remove(&key);
+                }
             }
         }
+        cmd
     }
 }
 
@@ -294,6 +303,8 @@ pub struct PluginSlot {
     /// may run at a time. Set to `true` at entry, reset on success or
     /// exhaustion.
     restarting: AtomicBool,
+    /// Set by `shutdown()` so reader EOF does not trigger an automatic restart.
+    shutting_down: AtomicBool,
 }
 
 /// Backoff schedule: 200ms, 5s, 30s, then give up.
@@ -330,6 +341,7 @@ impl PluginSlot {
             reader: StdMutex::new(None),
             restart_attempts: StdMutex::new(0),
             restarting: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
         });
 
         // Spawn the reader task.
@@ -375,6 +387,9 @@ impl PluginSlot {
     /// Perform the actual restart: abort old reader, drop old process,
     /// spawn new process, send new handles.
     async fn do_restart(slot: &Arc<Self>) -> anyhow::Result<()> {
+        if slot.shutting_down.load(Ordering::Acquire) {
+            return Ok(());
+        }
         // Abort old reader task if still alive.
         {
             let mut reader = slot.reader.lock().unwrap();
@@ -455,9 +470,18 @@ impl PluginSlot {
 
     /// Graceful shutdown.
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
         let process = self.process.lock().unwrap().take();
         if let Some(p) = process {
-            let _ = p.call("shutdown", &serde_json::json!({})).await;
+            let _ = tokio::time::timeout(
+                Duration::from_millis(500),
+                p.call("shutdown", &serde_json::json!({})),
+            )
+            .await;
+        }
+        let reader = self.reader.lock().unwrap().take();
+        if let Some(handle) = reader {
+            handle.abort();
         }
     }
 
@@ -638,6 +662,10 @@ fn spawn_reader_task(
         }
         drop(pending);
 
+        if slot.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+
         error!("plugin {} died: {}", name, death_reason);
 
         // Spawn a dedicated restart task (not inline — the reader is done).
@@ -666,6 +694,10 @@ async fn do_restart_with_backoff(slot: Arc<PluginSlot>) {
     }
 
     loop {
+        if slot.shutting_down.load(Ordering::Acquire) {
+            slot.restarting.store(false, Ordering::Release);
+            return;
+        }
         let attempts = {
             let mut a = slot.restart_attempts.lock().unwrap();
             let current = *a;
@@ -694,6 +726,10 @@ async fn do_restart_with_backoff(slot: Arc<PluginSlot>) {
             backoff
         );
         tokio::time::sleep(backoff).await;
+        if slot.shutting_down.load(Ordering::Acquire) {
+            slot.restarting.store(false, Ordering::Release);
+            return;
+        }
 
         match PluginSlot::do_restart(&slot).await {
             Ok(()) => {
@@ -720,3 +756,25 @@ async fn do_restart_with_backoff(slot: Arc<PluginSlot>) {
 // exposes the same surface via inherent methods; the trait impl will
 // be added when the broker is built, to avoid method-name ambiguity
 // between inherent and trait methods during W1.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_spec_strips_sensitive_env_vars() {
+        let spec = SpawnSpec::Path(std::path::PathBuf::from("/usr/bin/true"));
+        std::env::set_var("MEW_CRED_TEST_SECRET", "super-secret");
+        std::env::set_var("MEW_DAEMON_TOKEN", "tok-secret");
+        let cmd = spec.to_command();
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        std::env::remove_var("MEW_CRED_TEST_SECRET");
+        std::env::remove_var("MEW_DAEMON_TOKEN");
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "MEW_CRED_TEST_SECRET" && v.is_none()));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "MEW_DAEMON_TOKEN" && v.is_none()));
+    }
+}

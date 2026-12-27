@@ -52,40 +52,44 @@ export function WebSearchSettings({
         label="Provider"
         description="The search backend used by the single web_search tool. If it fails, the other configured provider is tried."
         trailing={
-          <div
-            role="radiogroup"
-            aria-label="Web search provider"
-            className="inline-flex rounded-lg border border-border/80 bg-muted/60 p-0.5"
-          >
-            {providers.map((entry) => {
-              const selected = entry.id === provider;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  title={entry.configured ? `${entry.id} api key found` : `${entry.id} api key missing`}
-                  disabled={!connected || pendingWebSearch || !loaded}
-                  onClick={() => setWebSearchSettings({ provider: entry.id })}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 disabled:opacity-60",
-                    selected
-                      ? "bg-accent text-foreground shadow-xs ring-1 ring-border/70"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {entry.id}
-                  <span
+          providers.length > 0 ? (
+            <div
+              role="radiogroup"
+              aria-label="Web search provider"
+              className="inline-flex rounded-lg border border-border/80 bg-muted/60 p-0.5"
+            >
+              {providers.map((entry) => {
+                const selected = entry.id === provider;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    title={entry.configured ? `${entry.id} api key found` : `${entry.id} api key missing`}
+                    disabled={!connected || pendingWebSearch || !loaded}
+                    onClick={() => setWebSearchSettings({ provider: entry.id })}
                     className={cn(
-                      "ml-1.5 inline-block size-1.5 rounded-full align-middle",
-                      entry.configured ? "bg-primary" : "bg-muted-foreground/40",
+                      "rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 disabled:opacity-60",
+                      selected
+                        ? "bg-accent text-foreground shadow-xs ring-1 ring-border/70"
+                        : "text-muted-foreground hover:text-foreground",
                     )}
-                  />
-                </button>
-              );
-            })}
-          </div>
+                  >
+                    {entry.id}
+                    <span
+                      className={cn(
+                        "ml-1.5 inline-block size-1.5 rounded-full align-middle",
+                        entry.configured ? "bg-primary" : "bg-muted-foreground/40",
+                      )}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          )
         }
       />
       <SettingsRow

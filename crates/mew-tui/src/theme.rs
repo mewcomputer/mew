@@ -47,7 +47,7 @@ pub fn accent_for_name(name: &str) -> AccentColor {
 /// Returns `None` if the string is not a valid 6-digit hex color.
 pub fn parse_hex(s: &str) -> Option<Color> {
     let s = s.strip_prefix('#').unwrap_or(s);
-    if s.len() != 6 {
+    if s.len() != 6 || !s.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -765,5 +765,11 @@ mod tests {
         let json = r##"{"name": "bad", "tokens": {"background": "not-a-color"}}"##;
         let err = Theme::from_json_str(json).unwrap_err();
         assert!(matches!(err, ThemeError::InvalidColor(_)));
+    }
+
+    #[test]
+    fn test_parse_hex_rejects_six_byte_non_ascii() {
+        assert_eq!(parse_hex("你好"), None);
+        assert_eq!(parse_hex("#你好"), None);
     }
 }

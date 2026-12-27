@@ -724,8 +724,8 @@ function SubagentRailPanel({ subagents, parentId, active }: {
 
 function SubagentRailRow({ sub, onOpen }: { sub: SubagentInfo; onOpen?: () => void }) {
   const dotColor = {
-    running: "bg-blue-500 animate-pulse",
-    completed: "bg-green-500",
+    running: "bg-text-accent animate-pulse",
+    completed: "bg-text-success",
     cancelled: "bg-muted-foreground",
     failed: "bg-destructive",
   }[sub.status] ?? "bg-muted-foreground";
@@ -791,11 +791,11 @@ function JobRailRow({ job }: { job: JobInfo }) {
   const isTerminal = job.state === "done" || job.state === "failed" || job.state === "cancelled";
   const dotColor = isTerminal
     ? job.state === "done"
-      ? "bg-green-500"
+      ? "bg-text-success"
       : job.state === "failed"
         ? "bg-destructive"
         : "bg-muted-foreground"
-    : "bg-blue-500 animate-pulse";
+    : "bg-text-accent animate-pulse";
 
   return (
     <div className="rounded-md border border-border bg-card/50 px-2 py-1.5">

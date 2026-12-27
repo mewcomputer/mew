@@ -184,7 +184,8 @@ impl DaemonClient {
     /// `take_required_action`. Drain this channel in the main event loop.
     pub async fn connect(url: &str) -> Result<(Self, mpsc::Receiver<ServerMessage>)> {
         let config = WebSocketConfig {
-            max_frame_size: None,
+            max_message_size: Some(64 * 1024 * 1024),
+            max_frame_size: Some(64 * 1024 * 1024),
             ..WebSocketConfig::default()
         };
         let mut request = tungstenite::client::IntoClientRequest::into_client_request(url)
@@ -1083,6 +1084,7 @@ async fn translate_server_message(
         | ServerMessage::SessionAttentionChanged { .. }
         | ServerMessage::TerminalOpened { .. }
         | ServerMessage::TerminalOutput { .. }
+        | ServerMessage::TerminalList { .. }
         | ServerMessage::TerminalExited { .. }
         | ServerMessage::TerminalError { .. }
         | ServerMessage::AttachmentUploaded { .. }

@@ -349,16 +349,16 @@ body {
   -webkit-app-region: no-drag;
 }
 
-[data-desktop-host] .mew-navigation-header {
+[data-desktop-host]:not([data-fullscreen="true"]) .mew-navigation-header {
   padding-left: 4.5rem;
 }
 
-[data-desktop-host][data-sidebar-open="false"] .mew-conversation-header {
+[data-desktop-host]:not([data-fullscreen="true"])[data-sidebar-open="false"] .mew-conversation-header {
   padding-left: 5.5rem;
 }
 
 @media (max-width: 767px) {
-  [data-desktop-host] .mew-conversation-header {
+  [data-desktop-host]:not([data-fullscreen="true"]) .mew-conversation-header {
     padding-left: 5.5rem;
   }
 }

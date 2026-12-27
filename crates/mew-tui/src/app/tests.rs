@@ -2210,6 +2210,65 @@ fn test_thinking_variant_picker_for_bare_model_id() {
 }
 
 #[test]
+fn test_model_list_refreshes_open_model_picker_preserving_filter_and_selection() {
+    let model = |provider: &str, name: &str| mew_protocol::ModelInfo {
+        id: format!("{provider}/{name}"),
+        provider: provider.into(),
+        model: name.into(),
+        display_name: None,
+        description: Some("ctx".into()),
+        thinking_variants: Vec::new(),
+        thinking_budget: None,
+        thinking_always_on: false,
+        context_window: None,
+    };
+
+    let mut app = App::new();
+    app.apply_daemon_notification(&mew_protocol::ServerMessage::ModelList {
+        models: vec![model("openai", "gpt-5"), model("openai", "gpt-5-mini")],
+    });
+    app.open_model_picker();
+    app.picker.as_mut().unwrap().selected = 1;
+
+    // Async refresh arrives with a new AGY model while picker is open.
+    app.apply_daemon_notification(&mew_protocol::ServerMessage::ModelList {
+        models: vec![
+            model("antigravity", "gemini-4-neon"),
+            model("openai", "gpt-5"),
+            model("openai", "gpt-5-mini"),
+        ],
+    });
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.items.len(), 3);
+    assert_eq!(picker.items[0].id, "antigravity/gemini-4-neon");
+    assert_eq!(
+        picker.selected_item().map(|item| item.id.as_str()),
+        Some("openai/gpt-5-mini")
+    );
+
+    // Filter stays active and matches newly arrived model.
+    app.picker.as_mut().unwrap().filter = "gemini".into();
+    app.apply_daemon_notification(&mew_protocol::ServerMessage::ModelList {
+        models: vec![
+            model("antigravity", "gemini-4-neon"),
+            model("antigravity", "gemini-4-carbon"),
+            model("openai", "gpt-5"),
+        ],
+    });
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.filter, "gemini");
+    let filtered: Vec<&str> = picker.filtered().iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        filtered,
+        vec!["antigravity/gemini-4-neon", "antigravity/gemini-4-carbon"]
+    );
+    assert_eq!(
+        picker.selected_item().map(|item| item.id.as_str()),
+        Some("antigravity/gemini-4-neon")
+    );
+}
+
+#[test]
 fn test_model_picker_has_thinking_hint() {
     let mut app = App::new();
     app.open_model_picker();
@@ -4037,4 +4096,49 @@ fn empty_job_polls_keep_rendered_content_and_refresh_terminal_metadata() {
             .as_ptr(),
         cached_rows
     );
+}
+
+#[test]
+fn part_delta_survives_mid_turn_synthetic_message_and_non_empty_part_start_seeds_stream() {
+    let mut app = App::new();
+    let part_id = ulid::Ulid::new();
+    let msg_id = ulid::Ulid::new();
+    let session_id = ulid::Ulid::new();
+    app.handle_agent_event(AgentEvent::Provider(ProviderEvent::PartStart {
+        part: Part::Text(mew_message::TextPart {
+            base: mew_message::PartBase {
+                id: part_id,
+                message_id: msg_id,
+                session_id,
+            },
+            text: "Hello ".into(),
+            synthetic: false,
+        }),
+    }));
+    assert!(app.md_state.pending().is_some() || !app.md_state.committed().is_empty());
+
+    // Simulate a mid-turn synthetic assistant message (e.g. /cost).
+    app.push_synthetic_message("cost: $0.00".into());
+
+    app.handle_agent_event(AgentEvent::Provider(ProviderEvent::PartDelta {
+        part_id,
+        field: "text",
+        delta: "world".into(),
+    }));
+    let text = match &app.messages[0].parts[0] {
+        Part::Text(tp) => tp.text.as_str(),
+        other => panic!("expected text part, got {other:?}"),
+    };
+    assert_eq!(text, "Hello world");
+}
+
+#[test]
+fn ensure_chat_rendered_caches_idle_second_frame() {
+    let mut app = App::new();
+    app.push_user("hello".into(), Vec::new());
+    app.chat_dirty = None;
+    app.ensure_chat_rendered(60, 62, 24);
+    let first = app.render_count;
+    app.ensure_chat_rendered(60, 62, 24);
+    assert_eq!(app.render_count, first);
 }

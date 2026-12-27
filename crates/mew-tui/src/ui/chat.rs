@@ -446,6 +446,21 @@ pub(crate) fn build_chat_lines(
         chat_width,
     };
 
+    let mut cached_highlighter = app.md_highlighter_cache.borrow_mut();
+    let needs_rebuild = cached_highlighter
+        .as_ref()
+        .is_none_or(|(name, _)| name != &app.theme.name);
+    if needs_rebuild {
+        let built = ratatui_mdstream::highlight::SyntectHighlighter::from_theme_tokens(|token| {
+            match app.theme.resolve(token) {
+                Color::Rgb(r, g, b) => ((r as u32) << 16) | ((g as u32) << 8) | b as u32,
+                _ => 0,
+            }
+        });
+        *cached_highlighter = Some((app.theme.name.clone(), built));
+    }
+    let md_highlighter = &mut cached_highlighter.as_mut().expect("highlighter cached").1;
+
     for (msg_idx, msg) in app.messages.iter().enumerate() {
         if msg.role == Role::System {
             if let Some(compaction) = msg.parts.iter().find_map(|part| match part {
@@ -736,13 +751,11 @@ pub(crate) fn build_chat_lines(
                         let md_lines: RenderedLines = if use_streaming {
                             // Use incremental RenderCache: cache committed blocks,
                             // only render the pending block each frame.
-                            let mut highlighter =
-                                ratatui_mdstream::highlight::SyntectHighlighter::default();
                             app.md_render_cache.extend(
                                 app.md_state.committed(),
                                 md_width,
                                 &md_theme,
-                                &mut highlighter,
+                                md_highlighter,
                             );
                             let mut lines = app.md_render_cache.collect_with_metadata();
                             // Render only the pending block incrementally.
@@ -758,7 +771,7 @@ pub(crate) fn build_chat_lines(
                                         &pending_ref,
                                         md_width,
                                         &md_theme,
-                                        &mut highlighter,
+                                        md_highlighter,
                                         &ratatui_mdstream::pending::FullPending,
                                     );
                                 if !lines.lines.is_empty() && !pending_lines.lines.is_empty() {
@@ -777,9 +790,9 @@ pub(crate) fn build_chat_lines(
                             }
                             lines
                         } else {
-                            if app.pending_md_rerender == Some(msg.id) {
+                            let force_rerender = app.pending_md_rerender == Some(msg.id);
+                            if force_rerender {
                                 app.rendered_md_cache.remove(&tp.base.id);
-                                app.pending_md_rerender = None;
                             }
                             let cache = &mut app.rendered_md_cache;
                             if let Some((cached_width, cached_text, cached_lines)) =
@@ -790,9 +803,13 @@ pub(crate) fn build_chat_lines(
                                 } else {
                                     cache.remove(&tp.base.id);
                                     let expanded = tp.text.replace('\u{2014}', "— ");
-                                    let lines = ratatui_mdstream::render_markdown_with_metadata(
-                                        &expanded, md_width, &md_theme,
-                                    );
+                                    let lines =
+                                        ratatui_mdstream::render_markdown_with_metadata_and_highlighter(
+                                            &expanded,
+                                            md_width,
+                                            &md_theme,
+                                            md_highlighter,
+                                        );
                                     let rc = Rc::new(lines);
                                     cache.insert(
                                         tp.base.id,
@@ -802,9 +819,13 @@ pub(crate) fn build_chat_lines(
                                 }
                             } else {
                                 let expanded = tp.text.replace('\u{2014}', "— ");
-                                let lines = ratatui_mdstream::render_markdown_with_metadata(
-                                    &expanded, md_width, &md_theme,
-                                );
+                                let lines =
+                                    ratatui_mdstream::render_markdown_with_metadata_and_highlighter(
+                                        &expanded,
+                                        md_width,
+                                        &md_theme,
+                                        md_highlighter,
+                                    );
                                 let rc = Rc::new(lines);
                                 cache.insert(
                                     tp.base.id,
@@ -958,6 +979,9 @@ pub(crate) fn build_chat_lines(
                 _ => {}
             }
             part_idx += 1;
+        }
+        if app.pending_md_rerender == Some(msg.id) {
+            app.pending_md_rerender = None;
         }
 
         sel_ctx.surface_bg = app.theme.resolve("chat.surface.background");

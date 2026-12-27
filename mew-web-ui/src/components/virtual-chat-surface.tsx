@@ -24,6 +24,8 @@ export function VirtualChatSurface() {
   const sessionId = useSessionStore((s) => s.sessionId);
   const sessionIndex = useSessionStore((s) => s.sessionIndex);
   const streamingText = useSessionStore((s) => s.streamingText);
+  const hasStreamingText = streamingText.length > 0;
+  const streamingReasoningText = useSessionStore((s) => s.streamingReasoningText);
   const compacting = useSessionStore((s) => s.compacting);
   const compactingStartedAt = useSessionStore((s) => s.compactingStartedAt);
   const sessionRunning = useSessionStore(selectSessionRunning);
@@ -40,6 +42,7 @@ export function VirtualChatSurface() {
     turns.length,
     messages,
     streamingText,
+    streamingReasoningText,
     compacting,
     composerHeight,
   ]);
@@ -149,7 +152,7 @@ export function VirtualChatSurface() {
       <ConversationMinimap
         messages={messages}
         sessionId={sessionId}
-        streamingText={streamingText}
+        streamingText={hasStreamingText ? "…" : ""}
         activeMessageIndex={activeMessageIndex}
         onSelectMessageIndex={handleSelectMessageIndex}
         sessionIndex={sessionIndex}

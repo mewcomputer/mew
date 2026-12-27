@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# No messages.push in crates/mew/src outside mew-tui's app.rs.
+# No messages.push in crates/mew/src outside mew-tui's app module.
 if grep -rnF '.messages.push(' crates/mew/src --include='*.rs' \
-    | grep -v 'mew-tui/src/app.rs' ; then
-    echo "ERROR: messages.push outside app.rs in crates/mew/src" ; exit 1
+    | grep -v 'mew-tui/src/app/' ; then
+    echo "ERROR: messages.push outside app module in crates/mew/src" ; exit 1
 fi
 
 # No Action/SlashResult match-ARM lines outside runtime/dispatch.rs.
 if grep -rnE '^\s*(mew_tui::)?(events::)?(Action|SlashResult)::[^;]*=>' \
     crates/mew/src --include='*.rs' \
     | grep -v 'runtime/dispatch.rs' \
-    | grep -v '^\s*//' \
+    | grep -vE '^[^:]+:[0-9]+:\s*//' \
     | grep -v '=> Action::' \
     | grep -v '=> unreachable!' \
     | grep -v 'InsertNamespaceMention' \

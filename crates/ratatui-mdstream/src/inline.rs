@@ -101,29 +101,41 @@ pub fn parse_inline(text: &str, theme: &Theme) -> Vec<StyledRun> {
         // Check for *italic* or _italic_
         // But only if not already handled by ** check above (which requires 2 chars)
         let is_italic_star = bytes[i] == b'*';
-        let is_italic_underscore = bytes[i] == b'_';
+        let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let is_italic_underscore = bytes[i] == b'_' && (i == 0 || !is_word_byte(bytes[i - 1]));
 
         if is_italic_star || is_italic_underscore {
-            if !current.is_empty() {
-                runs.push((std::mem::take(&mut current), current_style));
-            }
             let start = i + 1;
             let mut end = start;
             let close_byte = if is_italic_star { b'*' } else { b'_' };
-            while end < bytes.len() && bytes[end] != close_byte {
+            let mut found_close = false;
+            while end < bytes.len() {
+                if bytes[end] == close_byte {
+                    let boundary_ok = if is_italic_underscore {
+                        end + 1 == bytes.len() || !is_word_byte(bytes[end + 1])
+                    } else {
+                        true
+                    };
+                    if boundary_ok && end > start {
+                        found_close = true;
+                        break;
+                    }
+                }
                 end += 1;
             }
-            let italic_text = &text[start..end];
-            runs.push((italic_text.to_string(), theme.emphasis));
-            i = end + 1;
-            continue;
+            if found_close {
+                if !current.is_empty() {
+                    runs.push((std::mem::take(&mut current), current_style));
+                }
+                let italic_text = &text[start..end];
+                runs.push((italic_text.to_string(), theme.emphasis));
+                i = end + 1;
+                continue;
+            }
         }
 
         // Check for [text](url) or [text][ref]
         if bytes[i] == b'[' {
-            if !current.is_empty() {
-                runs.push((std::mem::take(&mut current), current_style));
-            }
             let mut bracket_end = i + 1;
             while bracket_end < bytes.len() && bytes[bracket_end] != b']' {
                 bracket_end += 1;
@@ -155,12 +167,15 @@ pub fn parse_inline(text: &str, theme: &Theme) -> Vec<StyledRun> {
                     }
                 }
 
-                runs.push((link_text.to_string(), theme.link_text));
                 if let Some(u) = url {
+                    if !current.is_empty() {
+                        runs.push((std::mem::take(&mut current), current_style));
+                    }
+                    runs.push((link_text.to_string(), theme.link_text));
                     runs.push((format!(" ({u})"), theme.link_url));
+                    i = bracket_end + 1;
+                    continue;
                 }
-                i = bracket_end + 1;
-                continue;
             }
         }
 
@@ -322,5 +337,19 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].0, "strike \u{2014}");
         assert_eq!(runs[0].1, theme.strikethrough);
+    }
+
+    #[test]
+    fn test_snake_case_and_bare_brackets_stay_literal() {
+        let theme = theme();
+        let runs = parse_inline("foo_bar_baz and #[derive(Debug)] and arr[0]", &theme);
+        let combined: String = runs.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(combined, "foo_bar_baz and #[derive(Debug)] and arr[0]");
+        assert!(runs.iter().all(|(_, s)| *s == Style::default()));
+
+        let italic = parse_inline("an _italic_ word", &theme);
+        assert!(italic
+            .iter()
+            .any(|(t, s)| t == "italic" && *s == theme.emphasis));
     }
 }

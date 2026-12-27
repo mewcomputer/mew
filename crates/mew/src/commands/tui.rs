@@ -57,6 +57,30 @@ impl TuiSignals {
     }
 }
 
+static TERMINAL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PANIC_HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+
+fn restore_terminal() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::event::DisableMouseCapture,
+        crossterm::event::DisableBracketedPaste,
+        crossterm::event::DisableFocusChange,
+    );
+}
+
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if TERMINAL_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            restore_terminal();
+        }
+    }
+}
+
 async fn chat_with_daemon_until_signal(
     connect_url: &str,
     attach: Option<&str>,
@@ -131,6 +155,17 @@ async fn chat_with_daemon_until_signal(
         crossterm::event::EnableBracketedPaste,
         crossterm::event::EnableFocusChange,
     )?;
+    TERMINAL_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+    let _terminal_guard = TerminalGuard;
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if TERMINAL_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+                restore_terminal();
+            }
+            prev_hook(info);
+        }));
+    });
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
 
@@ -163,7 +198,7 @@ async fn chat_with_daemon_until_signal(
         let event = tokio::select! {
             _ = signals.recv() => break Ok(()),
             ev = event_rx.recv() => match ev {
-                Some(e) => e,
+                Some(e) => Some(e),
                 None => break Ok(()),
             },
             update = updates.recv() => {
@@ -172,63 +207,76 @@ async fn chat_with_daemon_until_signal(
                 if let Some((request_id,event)) = update.required_action {
                     app.handle_daemon_required_action(request_id,event);
                 }
+                for _ in 0..64 {
+                    match updates.try_recv() {
+                        Ok(next) => {
+                            app.apply_client_update(&next.events,&next.state,next.changed_message.as_ref());
+                            if let Some((request_id,event)) = next.required_action {
+                                app.handle_daemon_required_action(request_id,event);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
                 last_event_was_tick = false;
-                continue;
+                None
             }
         };
 
-        last_event_was_tick = matches!(event, mew_tui::Event::Tick);
-
         let mut should_break = false;
-        match event {
-            mew_tui::Event::Input(crossterm_event) => {
-                if let Some(action) = mew_tui::events::handle_input_event(&mut app, crossterm_event)
-                {
-                    let mut target = crate::runtime::daemon::DaemonTarget::new(client.clone());
-                    let mut cx = crate::runtime::Ctx {
-                        app: &mut app,
-                        target: &mut target,
-                        should_break: &mut should_break,
-                        cat: None,
-                        loaded_personas: &[],
-                        plugin_info: &plugin_info,
-                    };
-                    let _flow = crate::runtime::handle_action(&mut cx, action).await;
-                }
-            }
-            mew_tui::Event::Agent(_) | mew_tui::Event::TurnFinished => {}
-            mew_tui::Event::Quit => should_break = true,
-            mew_tui::Event::Tick => {
-                app.tick();
-                app.clear_expired_alerts();
-            }
-        }
-
-        if should_break {
-            break Ok(());
-        }
-
-        // Drain remaining events before next render (coalesces rapid input).
         let mut queued_actions: Vec<mew_tui::events::Action> = Vec::new();
-        'drain: while let Ok(event) = event_rx.try_recv() {
-            if !matches!(event, mew_tui::Event::Tick) {
-                last_event_was_tick = false;
-            }
+        if let Some(event) = event {
+            last_event_was_tick = matches!(event, mew_tui::Event::Tick);
             match event {
                 mew_tui::Event::Input(crossterm_event) => {
                     if let Some(action) =
                         mew_tui::events::handle_input_event(&mut app, crossterm_event)
                     {
-                        queued_actions.push(action);
+                        let mut target = crate::runtime::daemon::DaemonTarget::new(client.clone());
+                        let mut cx = crate::runtime::Ctx {
+                            app: &mut app,
+                            target: &mut target,
+                            should_break: &mut should_break,
+                            cat: None,
+                            loaded_personas: &[],
+                            plugin_info: &plugin_info,
+                        };
+                        let _flow = crate::runtime::handle_action(&mut cx, action).await;
                     }
                 }
                 mew_tui::Event::Agent(_) | mew_tui::Event::TurnFinished => {}
+                mew_tui::Event::Quit => should_break = true,
                 mew_tui::Event::Tick => {
                     app.tick();
+                    app.clear_expired_alerts();
                 }
-                mew_tui::Event::Quit => {
-                    should_break = true;
-                    break 'drain;
+            }
+
+            if should_break {
+                break Ok(());
+            }
+
+            // Drain remaining events before next render (coalesces rapid input).
+            'drain: while let Ok(event) = event_rx.try_recv() {
+                if !matches!(event, mew_tui::Event::Tick) {
+                    last_event_was_tick = false;
+                }
+                match event {
+                    mew_tui::Event::Input(crossterm_event) => {
+                        if let Some(action) =
+                            mew_tui::events::handle_input_event(&mut app, crossterm_event)
+                        {
+                            queued_actions.push(action);
+                        }
+                    }
+                    mew_tui::Event::Agent(_) | mew_tui::Event::TurnFinished => {}
+                    mew_tui::Event::Tick => {
+                        app.tick();
+                    }
+                    mew_tui::Event::Quit => {
+                        should_break = true;
+                        break 'drain;
+                    }
                 }
             }
         }
@@ -277,14 +325,7 @@ async fn chat_with_daemon_until_signal(
         }
     };
 
-    crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(
-        std::io::stdout(),
-        crossterm::terminal::LeaveAlternateScreen,
-        crossterm::event::DisableMouseCapture,
-        crossterm::event::DisableBracketedPaste,
-        crossterm::event::DisableFocusChange,
-    )?;
+    drop(_terminal_guard);
     mew_tui::title::set_terminal_title("mew");
     result
 }
@@ -489,21 +530,35 @@ pub(crate) async fn toggle_mouse_capture(
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn pipe_to_command(program: &str, args: &[&str], text: &str) -> bool {
+    use std::io::Write;
+    use std::process::Stdio;
+    let Ok(mut child) = std::process::Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    child.wait().is_ok_and(|status| status.success())
+}
+
 pub(crate) fn copy_to_clipboard(text: &str) {
     #[cfg(target_os = "macos")]
     {
-        let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("set the clipboard to \"{}\"", escaped)])
-            .output();
+        let _ = pipe_to_command("pbcopy", &[], text);
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("wl-copy").arg(text).output();
-        let _ = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .arg(text)
-            .output();
+        if !pipe_to_command("wl-copy", &[], text) {
+            let _ = pipe_to_command("xclip", &["-selection", "clipboard"], text);
+        }
     }
     #[cfg(target_os = "windows")]
     {

@@ -66,7 +66,7 @@ fn session_metadata(permissions: u32, questions: u32, last_message_at: Option<i6
 }
 
 impl App {
-    pub fn open_model_picker(&mut self) {
+    fn model_picker_items(&self) -> Vec<PickerItem> {
         let mut items: Vec<PickerItem> = Vec::new();
 
         // Prepend a "Recent" section when there are recent models and no
@@ -116,12 +116,34 @@ impl App {
             ..Default::default()
         }));
 
+        items
+    }
+
+    pub fn refresh_model_picker(&mut self) {
+        let Some(picker) = self.picker.as_ref().filter(|picker| picker.kind == "model") else {
+            return;
+        };
+        let selected = picker.selected_item().map(|item| item.id.clone());
+        let items = self.model_picker_items();
+        let picker = self.picker.as_mut().unwrap();
+        picker.items = items;
+        let filtered = picker.filtered();
+        picker.selected = selected
+            .and_then(|id| filtered.iter().position(|item| item.id == id))
+            .or_else(|| filtered.iter().position(|item| !item.header))
+            .unwrap_or(0);
+    }
+
+    pub fn open_model_picker(&mut self) {
+        let items = self.model_picker_items();
+        let selected = items.iter().position(|item| !item.header).unwrap_or(0);
+
         self.mode = Mode::CommandPalette;
         self.picker = Some(PickerState {
             kind: "model".into(),
             items,
             filter: String::new(),
-            selected: if !self.recent_models.is_empty() { 1 } else { 0 },
+            selected,
             cursor: 0,
             filter_undo: editor::UndoHistory::default(),
             scroll: 0,

@@ -1,5 +1,5 @@
 use super::*;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{client_async, WebSocketStream};
 
 type TestSocket = WebSocketStream<tokio::io::DuplexStream>;

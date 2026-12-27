@@ -79,7 +79,7 @@ pub(crate) fn compose_table(
     max_width: u16,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    if table.headers.is_empty() || table.headers[0].is_empty() {
+    if table.headers.is_empty() || table.headers.iter().all(|h| h.is_empty()) {
         return vec![];
     }
 
@@ -191,10 +191,41 @@ fn fit_widths(raw: &[usize], available: usize) -> Vec<usize> {
     if total <= available {
         return raw.to_vec();
     }
+    if raw.is_empty() {
+        return vec![];
+    }
     let ratio = available as f64 / total as f64;
-    raw.iter()
-        .map(|w| (*w as f64 * ratio).ceil() as usize)
-        .collect()
+    let min_col = if available >= raw.len() * 3 { 3 } else { 1 };
+    let mut widths: Vec<usize> = raw
+        .iter()
+        .map(|w| ((*w as f64 * ratio).floor() as usize).max(min_col).min(*w))
+        .collect();
+    let mut sum: usize = widths.iter().sum();
+    // Trim excess if minimums pushed the sum above available.
+    while sum > available {
+        if let Some((idx, _)) = widths.iter().enumerate().max_by_key(|(_, w)| **w) {
+            if widths[idx] == 0 {
+                break;
+            }
+            widths[idx] -= 1;
+            sum -= 1;
+        } else {
+            break;
+        }
+    }
+    // Distribute remaining slack to the columns that lost the most width.
+    while sum < available {
+        let next = widths
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| **w < raw[*i])
+            .max_by_key(|(i, w)| raw[*i] - **w)
+            .map(|(i, _)| i);
+        let Some(idx) = next else { break };
+        widths[idx] += 1;
+        sum += 1;
+    }
+    widths
 }
 
 fn border_line(
@@ -269,11 +300,18 @@ fn render_narrow(table: &ParsedTable, max_width: u16, theme: &Theme) -> Vec<Line
             let header = table
                 .headers
                 .get(col)
-                .and_then(|h| h.first())
-                .map(|(t, _)| format!("{t}: "))
+                .map(|h| {
+                    let text: String = h.iter().map(|(t, _)| t.as_str()).collect();
+                    if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{text}: ")
+                    }
+                })
                 .unwrap_or_default();
             let runs: Vec<StyledRun> = cell.iter().map(|(t, s)| (t.clone(), *s)).collect();
-            let wrapped = wrap_styled(&runs, max_width.saturating_sub(header.len() as u16 + 2));
+            let header_w = UnicodeWidthStr::width(header.as_str()).min(u16::MAX as usize) as u16;
+            let wrapped = wrap_styled(&runs, max_width.saturating_sub(header_w.saturating_add(2)));
             for wrap_line in wrapped {
                 let mut spans = vec![
                     Span::styled("  ", Style::default()),
@@ -290,8 +328,22 @@ fn render_narrow(table: &ParsedTable, max_width: u16, theme: &Theme) -> Vec<Line
 fn split_table_row(line: &str) -> Vec<String> {
     let mut cells = vec![];
     let mut current = String::new();
-    for ch in line.chars() {
-        if ch == '|' {
+    let mut chars = line.chars().peekable();
+    let mut in_code = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next) = chars.peek() {
+                if next == '|' {
+                    current.push('|');
+                    chars.next();
+                    continue;
+                }
+            }
+            current.push(ch);
+        } else if ch == '`' {
+            in_code = !in_code;
+            current.push(ch);
+        } else if ch == '|' && !in_code {
             cells.push(current.trim().to_string());
             current.clear();
         } else {
@@ -418,5 +470,22 @@ mod tests {
         assert!(first.contains('┌'));
         let first_cell = &lines[1].spans;
         assert!(first_cell.iter().any(|s| s.content.contains("A")));
+    }
+
+    #[test]
+    fn test_blank_first_header_escaped_pipe_and_fit_widths() {
+        let text = "| | Col A | Col B |\n| --- | --- | --- |\n| r1 | `a|b` | x\\|y |";
+        let table = parse_table(text, &theme());
+        assert_eq!(table.rows.len(), 1);
+        assert_eq!(table.rows[0].len(), 3);
+        let lines = compose_table(&table, 60, &theme());
+        assert!(
+            !lines.is_empty(),
+            "table with empty first header must still render"
+        );
+
+        let fitted = fit_widths(&[20, 20, 20, 20], 30);
+        assert!(fitted.iter().sum::<usize>() <= 30);
+        assert!(fitted.iter().all(|w| *w >= 3));
     }
 }

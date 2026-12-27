@@ -1,6 +1,7 @@
 import { MewClient } from "@mew/web-client";
 import { bridgeClientToStore, useSessionStore } from "../stores/session";
 import { setClient } from "./client-ref";
+import { clearFileExistenceCache } from "./file-existence";
 import { getWebSocketUrl, isDesktopHost } from "./host";
 import { setupAutomationSync } from "./automation-sync";
 
@@ -53,39 +54,20 @@ export async function switchClientNode(nodeId: string, websocketUrl: string): Pr
   }
 
   activeNodeId = nodeId;
-  useSessionStore.setState({
-    connectionState: "connecting",
-    sessionId: null,
-    confirmedSessionId: null,
-    sessionCwd: null,
-    sessionScratch: false,
-    messages: [],
-    availableSessions: [],
-    sessionsLoading: true,
-    groups: [],
-    projects: [],
-    sessionActivity: null,
-    pendingPermissions: [],
-    pendingAskUser: [],
-    pendingGoals: [],
-    todos: [],
-    flaggedFiles: [],
-    gitStatus: [],
-    gitStatusLoaded: false,
-    gitStatusError: null,
-    connectionError: null,
-  });
+  clearFileExistenceCache();
+  useSessionStore.getState().resetForNodeSwitch();
 
   const client = createAndAttach(websocketUrl);
   clientInstance = client;
   try {
     await client.connect();
+    const version = await client.ping();
     if (clientInstance === client) {
-      useSessionStore.setState({ connectionState: "connected" });
-      client.listSessions();
-      client.listModels();
+      useSessionStore.setState({ connectionState: "connected", daemonVersion: version });
+      void client.listSessions().catch(() => {});
+      void client.listModels().catch(() => {});
       client.listProjects();
-      client.listPersonas();
+      void client.listPersonas().catch(() => {});
     }
   } catch (err) {
     if (clientInstance === client) {

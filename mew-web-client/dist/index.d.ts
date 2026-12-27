@@ -356,19 +356,45 @@ export type ClientMessage = {
     type: "terminal_open";
     rows: number;
     cols: number;
+    pixel_width?: number;
+    pixel_height?: number;
+    cwd?: string;
 } | {
     type: "terminal_input";
     terminal_id: string;
-    bytes: number[];
+    bytes?: number[];
+    data_base64?: string;
 } | {
     type: "terminal_resize";
     terminal_id: string;
     rows: number;
     cols: number;
+    pixel_width?: number;
+    pixel_height?: number;
 } | {
     type: "terminal_close";
     terminal_id: string;
+} | {
+    type: "terminal_list";
+} | {
+    type: "terminal_attach";
+    terminal_id: string;
+    rows?: number;
+    cols?: number;
+    pixel_width?: number;
+    pixel_height?: number;
+} | {
+    type: "terminal_detach";
+    terminal_id: string;
 };
+export interface TerminalInfo {
+    terminal_id: string;
+    cwd: string;
+    rows: number;
+    cols: number;
+    alive: boolean;
+    exit_status?: string | null;
+}
 export type QueueMode = "follow_up" | "steer";
 export interface QueuedMessageWire {
     id: string;
@@ -563,6 +589,13 @@ export type SubagentOutcome = {
     type: "failed";
     reason: string;
 };
+/** Rust `SubagentOutcome` serializes externally tagged (`"completed"`, `"cancelled"`, `{ failed: { reason } }`). */
+export type SubagentOutcomeWire = SubagentOutcome | "completed" | "cancelled" | {
+    failed: {
+        reason: string;
+    };
+};
+export declare function normalizeSubagentOutcome(raw: unknown): SubagentOutcome;
 /** A skill or subagent definition offered by the inline @ picker. */
 export interface MentionCandidate {
     name: string;
@@ -654,6 +687,8 @@ export interface ProjectInfo {
     session_count: number;
     /** Timestamp of the last activity (epoch seconds). */
     last_used_at: number | null;
+    /** Whether this workspace is pinned in the daemon-owned sidebar order. */
+    pinned?: boolean;
 }
 /** Metadata returned by `list_sessions` for one session. */
 export interface SessionInfo {
@@ -669,6 +704,7 @@ export interface SessionInfo {
     summary?: string;
     client_count: number;
     cwd?: string;
+    workspace_path?: string;
     scratch?: boolean;
     last_turn_failed?: boolean;
     archived?: boolean;
@@ -942,7 +978,7 @@ export type ServerMessage = {
     type: "subagent_end";
     parent_call_id: string;
     child_session_id: string;
-    outcome: SubagentOutcome;
+    outcome: SubagentOutcomeWire;
     manifests?: TurnManifest[];
 } | {
     type: "subagent_permission_request";
@@ -1179,6 +1215,21 @@ export type ServerMessage = {
     data_base64: string;
     size: number;
 } | {
+    type: "file_bytes";
+    request_id: string;
+    session_id: string;
+    path: string;
+    mime: string;
+    data_base64: string;
+    size: number;
+    error?: string;
+} | {
+    type: "artifact_file";
+    request_id: string;
+    mime: string;
+    data_base64: string;
+    error?: string;
+} | {
     type: "session_queue_changed";
     session_id: string;
     items: QueuedMessageWire[];
@@ -1191,10 +1242,17 @@ export type ServerMessage = {
 } | {
     type: "terminal_opened";
     terminal_id: string;
+    cwd?: string | null;
+    rows?: number;
+    cols?: number;
 } | {
     type: "terminal_output";
     terminal_id: string;
-    bytes: number[];
+    bytes?: number[];
+    data_base64?: string | null;
+} | {
+    type: "terminal_list";
+    terminals: TerminalInfo[];
 } | {
     type: "terminal_exited";
     terminal_id: string;
@@ -1252,6 +1310,7 @@ export interface MewClientEvents {
     provider: (ev: ProviderEventWire) => void;
     "user-message": (data: {
         text: string;
+        request_id?: string;
         steered?: boolean;
     }) => void;
     "tool-start": (data: {
@@ -1286,6 +1345,7 @@ export interface MewClientEvents {
         request_id: string;
         tool_name: string;
         input: Record<string, unknown>;
+        parent_call_id?: string;
     }, respond: (decision: PermissionDecision) => void) => void;
     "workspace-permission-request": (data: {
         request_id: string;
@@ -1537,6 +1597,21 @@ export interface MewClientEvents {
         data_base64: string;
         size: number;
     }) => void;
+    "file-bytes": (data: {
+        request_id: string;
+        session_id: string;
+        path: string;
+        mime: string;
+        data_base64: string;
+        size: number;
+        error?: string;
+    }) => void;
+    "artifact-file": (data: {
+        request_id: string;
+        mime: string;
+        data_base64: string;
+        error?: string;
+    }) => void;
     "session-queue-changed": (data: {
         session_id: string;
         items: QueuedMessageWire[];
@@ -1552,10 +1627,16 @@ export interface MewClientEvents {
     }) => void;
     "terminal-opened": (data: {
         terminal_id: string;
+        cwd?: string | null;
+        rows?: number;
+        cols?: number;
     }) => void;
     "terminal-output": (data: {
         terminal_id: string;
         bytes: number[];
+    }) => void;
+    "terminal-list": (data: {
+        terminals: TerminalInfo[];
     }) => void;
     "terminal-exited": (data: {
         terminal_id: string;
@@ -1668,6 +1749,7 @@ export declare class MewClient {
     /** Read a receipt without sending new guidance. */
     readSubagentMessageReceipt(sessionId: string, childSessionId: string, requestId: string): Promise<SubagentMessageReceipt>;
     private requestSubagentReceipt;
+    private awaitEvent;
     /** List all sessions known to the daemon (active + persisted idle).
      *  The daemon responds with a `session-list` event. */
     listSessions(): Promise<SessionInfo[]>;
@@ -1793,9 +1875,24 @@ export declare class MewClient {
     browserFill(selector: string, text: string, tabId?: string): void;
     browserPress(key: string, tabId?: string): void;
     browserClose(tabId?: string): void;
-    terminalOpen(rows: number, cols: number): void;
+    terminalOpen(rows: number, cols: number, options?: {
+        pixelWidth?: number;
+        pixelHeight?: number;
+        cwd?: string;
+    }): void;
+    terminalList(): void;
+    terminalAttach(terminalId: string, options?: {
+        rows?: number;
+        cols?: number;
+        pixelWidth?: number;
+        pixelHeight?: number;
+    }): void;
+    terminalDetach(terminalId: string): void;
     terminalInput(terminalId: string, bytes: Uint8Array | number[]): void;
-    terminalResize(terminalId: string, rows: number, cols: number): void;
+    terminalResize(terminalId: string, rows: number, cols: number, options?: {
+        pixelWidth?: number;
+        pixelHeight?: number;
+    }): void;
     terminalClose(terminalId: string): void;
     on<E extends MewEventName>(event: E, cb: MewClientEvents[E]): void;
     off<E extends MewEventName>(event: E, cb: MewClientEvents[E]): void;

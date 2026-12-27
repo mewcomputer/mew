@@ -7,7 +7,7 @@ const { startSupport } = require('./support.cjs');
 const { installMenuBar } = require('./menu-bar.cjs');
 
 async function start() {
-  const { app, BrowserWindow, ipcMain, Menu, session, dialog, nativeTheme, protocol, net } = require('electron');
+  const { app, BrowserWindow, ipcMain, Menu, session, dialog, nativeTheme, protocol, net, shell } = require('electron');
   app.setName('mew Electron');
   app.enableSandbox();
   protocol.registerSchemesAsPrivileged([{ scheme: 'mew', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
@@ -57,13 +57,24 @@ async function start() {
   const daemonUrl = new URL(support.bootstrap.websocketUrl);
   const { ports, unavailable } = browserProtection(support.appUrl, support.bootstrap.daemonUrl, endpoint, daemonUrl);
   const hostSession = session.fromPartition('persist:mew-ui');
+  const FORWARDED_REQUEST_HEADERS = ['accept', 'range', 'if-none-match', 'if-modified-since', 'cache-control'];
   hostSession.protocol.handle('mew', async (request) => {
     if (!isAppUrl(request.url, appUrl) || !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return new Response(null, { status: 403 });
     const source = new URL(request.url);
     const asset = new URL(support.appUrl);
     asset.pathname = source.pathname;
     asset.search = source.search;
-    const upstream = await net.fetch(asset.href, { method: request.method });
+    const forwardedHeaders = new Headers();
+    for (const name of FORWARDED_REQUEST_HEADERS) {
+      const value = request.headers.get(name);
+      if (value) forwardedHeaders.set(name, value);
+    }
+    let upstream;
+    try {
+      upstream = await net.fetch(asset.href, { method: request.method, headers: forwardedHeaders });
+    } catch {
+      return new Response('Upstream UI host unavailable', { status: 502 });
+    }
     if (source.pathname.startsWith('/artifacts/') || source.pathname.startsWith('/artifact-runtime/')) {
       const headers = new Headers(upstream.headers);
       if (!headers.has('access-control-allow-origin')) {
@@ -84,6 +95,17 @@ async function start() {
     hostPermissionAllowed(permission, requestingOrigin || details?.requestingUrl || webContents?.getURL?.(), appUrl)
   ));
   hostSession.on('will-download', (event) => event.preventDefault());
+  window = new BrowserWindow({
+    title: 'mew', width: 1440, height: 960, minWidth: 760, minHeight: 540,
+    titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 12 },
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#181818' : '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'), session: hostSession,
+      sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true,
+    },
+  });
+  installMenuBar(window, () => stopping);
+  const contents = window.webContents;
   hostSession.webRequest.onBeforeRequest((details, callback) => {
     let frame = details.frame;
     let frameUrl = frame?.url || '';
@@ -104,20 +126,14 @@ async function start() {
     });
     callback({ cancel: !allowed });
   });
-  window = new BrowserWindow({
-    title: 'mew', width: 1440, height: 960, minWidth: 760, minHeight: 540,
-    titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: 12 },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#181818' : '#ffffff',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'), session: hostSession,
-      sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true,
-    },
-  });
-  installMenuBar(window, () => stopping);
-  const contents = window.webContents;
+  const sendFullscreen = (isFullscreen) => {
+    if (!contents.isDestroyed()) contents.send('mew:event', { type: 'fullscreen', detail: Boolean(isFullscreen) });
+  };
+  window.on('enter-full-screen', () => sendFullscreen(true));
+  window.on('leave-full-screen', () => sendFullscreen(false));
   const allowShellDevTools = !app.isPackaged || process.env.MEW_DESKTOP_DEVTOOLS === '1';
   contents.on('context-menu', (_event, params) => {
-    const canInspect = allowShellDevTools || params?.frameURL?.includes('/artifacts/');
+    const canInspect = allowShellDevTools;
     const template = contextMenuTemplate(params, canInspect ? {
       onInspect: (x, y) => {
         if (contents.isDestroyed()) return;
@@ -129,9 +145,27 @@ async function start() {
   });
   browsers = new BrowserHost(contents, session.fromPartition('persist:mew-browser'), endpoint, ports, unavailable);
   await browsers.listen();
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const openExternalIfHttp = (url) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.href);
+      }
+    } catch {
+      // Ignore invalid URLs.
+    }
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!isAppUrl(url, appUrl)) openExternalIfHttp(url);
+    return { action: 'deny' };
+  });
   for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
-    contents.on(name, (event) => { if (!isAppUrl(event.url, appUrl)) event.preventDefault(); });
+    contents.on(name, (event) => {
+      if (!isAppUrl(event.url, appUrl)) {
+        event.preventDefault();
+        if (name === 'will-navigate') openExternalIfHttp(event.url);
+      }
+    });
   }
   contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) browsers.dispose();
@@ -168,10 +202,19 @@ async function start() {
     { label: 'File', submenu: [
       { label: 'New chat', accelerator: 'CmdOrCtrl+N', click: menuAction('new-chat') },
       { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: menuAction('new-tab') },
-      { type: 'separator' }, { role: 'close' },
+      { type: 'separator' },
+      { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: menuAction('close-tab') },
+      { label: 'Close Window', role: 'close', accelerator: 'CmdOrCtrl+Shift+W' },
     ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [
+      { role: 'reload' },
+      { role: 'forceReload' },
+      { type: 'separator' },
+      { role: 'resetZoom' },
+      { role: 'zoomIn' },
+      { role: 'zoomOut' },
+      { type: 'separator' },
       { label: 'Search chats', accelerator: 'CmdOrCtrl+K', click: menuAction('search') },
       { label: 'Toggle sidebar', accelerator: 'CmdOrCtrl+B', click: menuAction('toggle-sidebar') },
       { label: 'Toggle workbench', accelerator: 'CmdOrCtrl+Shift+B', click: menuAction('toggle-workbench') },
@@ -197,9 +240,10 @@ async function start() {
   console.log(JSON.stringify({ host: 'electron', packaged: app.isPackaged, pid: process.pid, appUrl }));
 }
 
-start().catch((error) => {
+start().catch(async (error) => {
   console.error(error.message);
   const { app, dialog } = require('electron');
+  await app.whenReady().catch(() => {});
   if (app.isReady()) dialog.showErrorBox('Could not start mew', error.message);
   app.quit();
 });

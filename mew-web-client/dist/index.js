@@ -19,6 +19,43 @@
 //! });
 //! await client.prompt("Summarize the last commit");
 //! ```
+function encodeTerminalBytesBase64(bytes) {
+    const chunkSize = 0x8000;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+}
+function decodeTerminalBytesBase64(encoded) {
+    const binary = atob(encoded);
+    const out = new Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        out[i] = binary.charCodeAt(i);
+    }
+    return out;
+}
+export function normalizeSubagentOutcome(raw) {
+    if (raw === "completed")
+        return { type: "completed" };
+    if (raw === "cancelled")
+        return { type: "cancelled" };
+    if (raw && typeof raw === "object") {
+        const obj = raw;
+        if (obj.type === "completed")
+            return { type: "completed" };
+        if (obj.type === "cancelled")
+            return { type: "cancelled" };
+        if (obj.type === "failed") {
+            return { type: "failed", reason: typeof obj.reason === "string" ? obj.reason : "Subagent failed." };
+        }
+        if (obj.failed && typeof obj.failed === "object") {
+            const reason = obj.failed.reason;
+            return { type: "failed", reason: typeof reason === "string" ? reason : "Subagent failed." };
+        }
+    }
+    return { type: "failed", reason: "Unknown subagent outcome." };
+}
 const defaultSocketFactory = (url) => {
     if (typeof WebSocket === "undefined") {
         throw new Error("No WebSocket implementation available. In Node, pass `socketFactory` using the `ws` package.");
@@ -146,6 +183,10 @@ export class MewClient {
     }
     /** Close the current socket and discard its attachment confirmations. */
     disconnect(code = 1000, reason = "client disconnect") {
+        for (const pending of [...this.pendingPrompts.values()]) {
+            pending.finish("unknown");
+        }
+        this.pendingPrompts.clear();
         const socket = this.ws;
         if (!socket || !this.endConnection(socket, "The daemon disconnected."))
             return;
@@ -352,19 +393,33 @@ export class MewClient {
      * `slash_result.text` if the daemon produces one.
      */
     slashCommand(command) {
-        return new Promise((resolve) => {
-            const onResult = (data) => {
+        const signal = this.connectionLifetime?.signal;
+        return new Promise((resolve, reject) => {
+            const cleanup = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onClose);
                 this.off("slash-result", onResult);
+            };
+            const onResult = (data) => {
+                cleanup();
                 resolve(data.text);
             };
-            this.on("slash-result", onResult);
-            this.send({ type: "slash_command", command });
+            const onClose = () => {
+                cleanup();
+                resolve(null);
+            };
             // Daemon may not produce a SlashResult for unknown commands; resolve
             // null after a short grace period if nothing arrived.
-            setTimeout(() => {
-                this.off("slash-result", onResult);
-                resolve(null);
-            }, 5000);
+            const timer = setTimeout(onClose, 5000);
+            signal?.addEventListener("abort", onClose, { once: true });
+            this.on("slash-result", onResult);
+            try {
+                this.send({ type: "slash_command", command });
+            }
+            catch (error) {
+                cleanup();
+                reject(error);
+            }
         });
     }
     /** Respond to a `permission_request`. The callback in `on("permission-request", ...)` calls this. */
@@ -451,17 +506,41 @@ export class MewClient {
             }
         });
     }
+    awaitEvent(event, message, select) {
+        const signal = this.connectionLifetime?.signal;
+        return new Promise((resolve, reject) => {
+            const cleanup = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onAbort);
+                this.off(event, listener);
+            };
+            const listener = ((...args) => {
+                cleanup();
+                resolve(select(...args));
+            });
+            const onAbort = () => {
+                cleanup();
+                reject(signal?.reason instanceof Error ? signal.reason : new Error("The daemon disconnected."));
+            };
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error(`Timed out waiting for ${event}.`));
+            }, 15000);
+            signal?.addEventListener("abort", onAbort, { once: true });
+            this.on(event, listener);
+            try {
+                this.send(message);
+            }
+            catch (error) {
+                cleanup();
+                reject(error);
+            }
+        });
+    }
     /** List all sessions known to the daemon (active + persisted idle).
      *  The daemon responds with a `session-list` event. */
     listSessions() {
-        return new Promise((resolve) => {
-            const onList = (data) => {
-                this.off("session-list", onList);
-                resolve(data.sessions);
-            };
-            this.on("session-list", onList);
-            this.send({ type: "list_sessions" });
-        });
+        return this.awaitEvent("session-list", { type: "list_sessions" }, (data) => data.sessions);
     }
     /** Delete a session from disk and remove it from the active list. */
     deleteSession(session_id) {
@@ -554,49 +633,21 @@ export class MewClient {
     }
     /** List available models from all configured providers. */
     listModels() {
-        return new Promise((resolve) => {
-            const onList = (data) => {
-                this.off("model-list", onList);
-                resolve(data.models);
-            };
-            this.on("model-list", onList);
-            this.send({ type: "list_models" });
-        });
+        return this.awaitEvent("model-list", { type: "list_models" }, (data) => data.models);
     }
     /** List skill and subagent definitions for the inline @ picker. */
     listMentionCandidates() {
-        return new Promise((resolve) => {
-            const onList = (data) => {
-                this.off("mention-candidates", onList);
-                resolve(data);
-            };
-            this.on("mention-candidates", onList);
-            this.send({ type: "list_mention_candidates" });
-        });
+        return this.awaitEvent("mention-candidates", { type: "list_mention_candidates" }, (data) => data);
     }
     /** Switch the active session to a different model. Resolves when the
      *  daemon confirms via `model-switched`. */
     switchModel(provider, model) {
-        return new Promise((resolve) => {
-            const onSwitched = (data) => {
-                this.off("model-switched", onSwitched);
-                resolve(data);
-            };
-            this.on("model-switched", onSwitched);
-            this.send({ type: "switch_model", provider, model });
-        });
+        return this.awaitEvent("model-switched", { type: "switch_model", provider, model }, (data) => data);
     }
     /** List available personas for the active session. Resolves when the
      *  daemon replies with `persona-list`. */
     listPersonas() {
-        return new Promise((resolve) => {
-            const onList = (data) => {
-                this.off("persona-list", onList);
-                resolve(data.personas);
-            };
-            this.on("persona-list", onList);
-            this.send({ type: "list_personas" });
-        });
+        return this.awaitEvent("persona-list", { type: "list_personas" }, (data) => data.personas);
     }
     /** Switch the active session to a different persona. Fire-and-forget:
      *  the store is updated when the daemon confirms via `persona-switched`
@@ -611,14 +662,7 @@ export class MewClient {
      *  `thinking-variant-changed`. Returns the resolved variant name, or
      *  null if thinking was disabled. */
     setThinkingVariant(variant) {
-        return new Promise((resolve) => {
-            const onChanged = (data) => {
-                this.off("thinking-variant-changed", onChanged);
-                resolve(data.variant ?? null);
-            };
-            this.on("thinking-variant-changed", onChanged);
-            this.send({ type: "set_thinking_variant", variant });
-        });
+        return this.awaitEvent("thinking-variant-changed", { type: "set_thinking_variant", variant }, (data) => data.variant ?? null);
     }
     /** Set a numeric token budget for thinking via `setThinkingVariant`
      *  (`"budget:<n>"`). Only valid for models that declare a
@@ -630,14 +674,7 @@ export class MewClient {
      *  "standard", "permissive", "auto", "auto_plus", "dangerous".
      *  Resolves when the daemon confirms via `permission-mode-changed`. */
     setPermissionMode(mode) {
-        return new Promise((resolve) => {
-            const onChanged = (data) => {
-                this.off("permission-mode-changed", onChanged);
-                resolve(data.mode);
-            };
-            this.on("permission-mode-changed", onChanged);
-            this.send({ type: "set_permission_mode", mode });
-        });
+        return this.awaitEvent("permission-mode-changed", { type: "set_permission_mode", mode }, (data) => data.mode);
     }
     // -- Phase 2: groups & archive --
     createGroup(name, color) {
@@ -896,18 +933,49 @@ export class MewClient {
     browserFill(selector, text, tabId) { this.send({ type: "browser_fill", selector, text, tab_id: tabId }); }
     browserPress(key, tabId) { this.send({ type: "browser_press", key, tab_id: tabId }); }
     browserClose(tabId) { this.send({ type: "browser_close", tab_id: tabId }); }
-    terminalOpen(rows, cols) {
-        this.send({ type: "terminal_open", rows, cols });
+    terminalOpen(rows, cols, options) {
+        this.send({
+            type: "terminal_open",
+            rows,
+            cols,
+            ...(options?.pixelWidth !== undefined ? { pixel_width: options.pixelWidth } : {}),
+            ...(options?.pixelHeight !== undefined ? { pixel_height: options.pixelHeight } : {}),
+            ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+        });
+    }
+    terminalList() {
+        this.send({ type: "terminal_list" });
+    }
+    terminalAttach(terminalId, options) {
+        this.send({
+            type: "terminal_attach",
+            terminal_id: terminalId,
+            ...(options?.rows !== undefined ? { rows: options.rows } : {}),
+            ...(options?.cols !== undefined ? { cols: options.cols } : {}),
+            ...(options?.pixelWidth !== undefined ? { pixel_width: options.pixelWidth } : {}),
+            ...(options?.pixelHeight !== undefined ? { pixel_height: options.pixelHeight } : {}),
+        });
+    }
+    terminalDetach(terminalId) {
+        this.send({ type: "terminal_detach", terminal_id: terminalId });
     }
     terminalInput(terminalId, bytes) {
+        const arr = Array.isArray(bytes) ? Uint8Array.from(bytes) : bytes;
         this.send({
             type: "terminal_input",
             terminal_id: terminalId,
-            bytes: Array.isArray(bytes) ? bytes : Array.from(bytes),
+            data_base64: encodeTerminalBytesBase64(arr),
         });
     }
-    terminalResize(terminalId, rows, cols) {
-        this.send({ type: "terminal_resize", terminal_id: terminalId, rows, cols });
+    terminalResize(terminalId, rows, cols, options) {
+        this.send({
+            type: "terminal_resize",
+            terminal_id: terminalId,
+            rows,
+            cols,
+            ...(options?.pixelWidth !== undefined ? { pixel_width: options.pixelWidth } : {}),
+            ...(options?.pixelHeight !== undefined ? { pixel_height: options.pixelHeight } : {}),
+        });
     }
     terminalClose(terminalId) {
         this.send({ type: "terminal_close", terminal_id: terminalId });
@@ -1008,7 +1076,11 @@ export class MewClient {
                 this.emit("provider", msg.event);
                 break;
             case "user_message":
-                this.emit("user-message", { text: msg.text, ...(msg.steered ? { steered: true } : {}) });
+                this.emit("user-message", {
+                    text: msg.text,
+                    ...(msg.request_id !== undefined ? { request_id: msg.request_id } : {}),
+                    ...(msg.steered ? { steered: true } : {}),
+                });
                 break;
             case "tool_start":
                 this.emit("tool-start", { call_id: msg.call_id });
@@ -1065,6 +1137,7 @@ export class MewClient {
             case "subagent_permission_request":
                 this.emit("permission-request", {
                     request_id: msg.request_id,
+                    parent_call_id: msg.parent_call_id,
                     tool_name: msg.tool_name,
                     input: msg.input,
                 }, (decision) => this.respondToPermission(msg.request_id, decision));
@@ -1088,7 +1161,7 @@ export class MewClient {
                 this.emit("subagent-end", {
                     parent_call_id: msg.parent_call_id,
                     child_session_id: msg.child_session_id,
-                    outcome: msg.outcome,
+                    outcome: normalizeSubagentOutcome(msg.outcome),
                     manifests: msg.manifests ?? [],
                 });
                 break;
@@ -1366,6 +1439,25 @@ export class MewClient {
                     size: msg.size,
                 });
                 break;
+            case "file_bytes":
+                this.emit("file-bytes", {
+                    request_id: msg.request_id,
+                    session_id: msg.session_id,
+                    path: msg.path,
+                    mime: msg.mime,
+                    data_base64: msg.data_base64,
+                    size: msg.size,
+                    ...(msg.error !== undefined ? { error: msg.error } : {}),
+                });
+                break;
+            case "artifact_file":
+                this.emit("artifact-file", {
+                    request_id: msg.request_id,
+                    mime: msg.mime,
+                    data_base64: msg.data_base64,
+                    ...(msg.error !== undefined ? { error: msg.error } : {}),
+                });
+                break;
             case "session_queue_changed":
                 this.emit("session-queue-changed", {
                     session_id: msg.session_id,
@@ -1381,10 +1473,21 @@ export class MewClient {
                 });
                 break;
             case "terminal_opened":
-                this.emit("terminal-opened", { terminal_id: msg.terminal_id });
+                this.emit("terminal-opened", {
+                    terminal_id: msg.terminal_id,
+                    ...(msg.cwd !== undefined ? { cwd: msg.cwd } : {}),
+                    ...(msg.rows !== undefined ? { rows: msg.rows } : {}),
+                    ...(msg.cols !== undefined ? { cols: msg.cols } : {}),
+                });
                 break;
             case "terminal_output":
-                this.emit("terminal-output", { terminal_id: msg.terminal_id, bytes: msg.bytes });
+                this.emit("terminal-output", {
+                    terminal_id: msg.terminal_id,
+                    bytes: msg.data_base64 ? decodeTerminalBytesBase64(msg.data_base64) : (msg.bytes ?? []),
+                });
+                break;
+            case "terminal_list":
+                this.emit("terminal-list", { terminals: msg.terminals });
                 break;
             case "terminal_exited":
                 this.emit("terminal-exited", { terminal_id: msg.terminal_id, status: msg.status });

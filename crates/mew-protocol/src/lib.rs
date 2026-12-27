@@ -14,7 +14,36 @@
 pub use mew_message::SubagentQuestionSource;
 pub use mew_message::TurnSummary;
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+
+/// Metadata for a daemon-owned interactive terminal session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalInfo {
+    pub terminal_id: String,
+    pub cwd: String,
+    pub rows: u16,
+    pub cols: u16,
+    #[serde(default)]
+    pub alive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_status: Option<String>,
+}
+
+/// Encode raw terminal bytes as standard base64 for compact JSON transport.
+pub fn encode_terminal_bytes(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Decode terminal bytes from `data_base64` when present, falling back to legacy `bytes`.
+pub fn decode_terminal_bytes(bytes: &[u8], data_base64: Option<&str>) -> Vec<u8> {
+    if let Some(encoded) = data_base64 {
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded) {
+            return decoded;
+        }
+    }
+    bytes.to_vec()
+}
 
 /// Wire revision required by native clients. Increment for incompatible changes.
 pub const PROTOCOL_VERSION: u32 = 5;
@@ -499,25 +528,56 @@ pub enum ClientMessage {
     },
 
     // -- Native terminal ----------------------------------------------------
-    /// Open one interactive shell for the current daemon connection.
-    /// The shell runs in the attached session's workspace.
+    /// Open an interactive shell owned by the daemon.
+    /// When `cwd` is omitted, uses the attached session's workspace or daemon cwd.
     TerminalOpen {
         rows: u16,
         cols: u16,
+        #[serde(default)]
+        pixel_width: u16,
+        #[serde(default)]
+        pixel_height: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// Write raw bytes to the active terminal's stdin.
     TerminalInput {
         terminal_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bytes: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_base64: Option<String>,
     },
     /// Resize the active terminal grid without restarting the shell.
     TerminalResize {
         terminal_id: String,
         rows: u16,
         cols: u16,
+        #[serde(default)]
+        pixel_width: u16,
+        #[serde(default)]
+        pixel_height: u16,
     },
-    /// Close the active terminal shell.
+    /// Close and terminate the specified terminal shell.
     TerminalClose {
+        terminal_id: String,
+    },
+    /// List live daemon-owned terminal shells.
+    TerminalList,
+    /// Attach this connection to an existing daemon-owned terminal and replay its buffer.
+    TerminalAttach {
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(default)]
+        pixel_width: u16,
+        #[serde(default)]
+        pixel_height: u16,
+    },
+    /// Detach this connection from a terminal without terminating its shell.
+    TerminalDetach {
         terminal_id: String,
     },
 
@@ -1523,15 +1583,28 @@ pub enum ServerMessage {
     },
 
     // -- Native terminal ----------------------------------------------------
-    /// Confirms that a terminal shell was created for this connection.
+    /// Confirms that a terminal shell is open or attached for this connection.
     TerminalOpened {
         terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default)]
+        rows: u16,
+        #[serde(default)]
+        cols: u16,
     },
     /// Raw bytes emitted by the terminal shell. The client owns ANSI parsing
     /// and presentation so the daemon remains transport-only here.
     TerminalOutput {
         terminal_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bytes: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_base64: Option<String>,
+    },
+    /// Snapshot of daemon-owned terminal shells.
+    TerminalList {
+        terminals: Vec<TerminalInfo>,
     },
     /// The terminal shell exited and will not accept more input.
     TerminalExited {
@@ -2108,8 +2181,106 @@ mod tests {
 
     #[test]
     fn terminal_open_and_exit_tags_are_stable() {
-        let open = encode_json(&ClientMessage::TerminalOpen { rows: 24, cols: 80 }).unwrap();
+        let open = encode_json(&ClientMessage::TerminalOpen {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+            cwd: Some("/tmp".into()),
+        })
+        .unwrap();
         assert!(open.contains(r#""type":"terminal_open""#));
+        assert!(open.contains(r#""cwd":"/tmp""#));
+
+        // Legacy payload without pixel dimensions or cwd still decodes.
+        let legacy_open: ClientMessage =
+            decode_json(r#"{"type":"terminal_open","rows":30,"cols":100}"#).unwrap();
+        match legacy_open {
+            ClientMessage::TerminalOpen {
+                rows,
+                cols,
+                pixel_width,
+                pixel_height,
+                cwd,
+            } => {
+                assert_eq!((rows, cols, pixel_width, pixel_height), (30, 100, 0, 0));
+                assert!(cwd.is_none());
+            }
+            _ => panic!("expected TerminalOpen"),
+        }
+
+        // Legacy bytes array and new data_base64 both decode.
+        let legacy_out: ServerMessage =
+            decode_json(r#"{"type":"terminal_output","terminal_id":"t1","bytes":[104,105]}"#)
+                .unwrap();
+        match legacy_out {
+            ServerMessage::TerminalOutput {
+                bytes, data_base64, ..
+            } => {
+                assert_eq!(decode_terminal_bytes(&bytes, data_base64.as_deref()), b"hi");
+            }
+            _ => panic!("expected TerminalOutput"),
+        }
+
+        let b64 = encode_terminal_bytes(b"\x1b[32mok\x1b[0m\r\n");
+        let b64_msg = encode_json(&ClientMessage::TerminalInput {
+            terminal_id: "t1".into(),
+            bytes: Vec::new(),
+            data_base64: Some(b64.clone()),
+        })
+        .unwrap();
+        assert!(!b64_msg.contains(r#""bytes""#));
+        let decoded_in: ClientMessage = decode_json(&b64_msg).unwrap();
+        match decoded_in {
+            ClientMessage::TerminalInput {
+                bytes, data_base64, ..
+            } => {
+                assert_eq!(
+                    decode_terminal_bytes(&bytes, data_base64.as_deref()),
+                    b"\x1b[32mok\x1b[0m\r\n"
+                );
+            }
+            _ => panic!("expected TerminalInput"),
+        }
+
+        let list = encode_json(&ClientMessage::TerminalList).unwrap();
+        assert!(list.contains(r#""type":"terminal_list""#));
+        let attach = encode_json(&ClientMessage::TerminalAttach {
+            terminal_id: "t1".into(),
+            rows: Some(40),
+            cols: Some(120),
+            pixel_width: 800,
+            pixel_height: 600,
+        })
+        .unwrap();
+        assert!(attach.contains(r#""type":"terminal_attach""#));
+        let detach = encode_json(&ClientMessage::TerminalDetach {
+            terminal_id: "t1".into(),
+        })
+        .unwrap();
+        assert!(detach.contains(r#""type":"terminal_detach""#));
+
+        let list_reply = encode_json(&ServerMessage::TerminalList {
+            terminals: vec![TerminalInfo {
+                terminal_id: "t1".into(),
+                cwd: "/tmp".into(),
+                rows: 40,
+                cols: 120,
+                alive: true,
+                exit_status: None,
+            }],
+        })
+        .unwrap();
+        let decoded_list: ServerMessage = decode_json(&list_reply).unwrap();
+        match decoded_list {
+            ServerMessage::TerminalList { terminals } => {
+                assert_eq!(terminals.len(), 1);
+                assert_eq!(terminals[0].terminal_id, "t1");
+                assert!(terminals[0].alive);
+            }
+            _ => panic!("expected TerminalList"),
+        }
+
         let exited = encode_json(&ServerMessage::TerminalExited {
             terminal_id: "term-1".into(),
             status: "exit status: 0".into(),

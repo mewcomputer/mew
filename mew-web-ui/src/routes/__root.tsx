@@ -1,4 +1,4 @@
-import { createRootRoute, Outlet, useRouter } from "@tanstack/react-router";
+import { createRootRoute, Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { CommandPalette } from "@/components/command-palette";
 import { Toaster } from "@/components/ui/sonner";
@@ -17,6 +17,7 @@ export const Route = createRootRoute({
 
 function RootComponent() {
   const router = useRouter();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
   useMewConnection();
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -63,14 +64,17 @@ function RootComponent() {
       <WorkspaceFrame>
         <Outlet />
         <MobileNav
-          active="chat"
+          active={pathname.startsWith("/settings") ? "more" : "chat"}
           onChat={() => {
             const sid = useSessionStore.getState().sessionId;
-            if (sid)
+            if (sid) {
               router.navigate({
                 to: "/session/$sessionId",
                 params: { sessionId: sid },
               });
+            } else {
+              router.navigate({ to: "/" });
+            }
           }}
           onSessions={() => {}}
           onMore={() => router.navigate({ to: "/settings" })}

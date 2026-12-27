@@ -1318,25 +1318,99 @@ impl MobileCore {
     }
 
     /// Open a native PTY terminal shell on the daemon.
-    pub fn terminal_open(&self, id: DaemonId, rows: u16, cols: u16) -> bool {
+    pub fn terminal_open(
+        &self,
+        id: DaemonId,
+        rows: u16,
+        cols: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+        cwd: Option<String>,
+    ) -> bool {
         self.connections
             .lock()
             .unwrap()
             .get(&id.node_id)
-            .is_some_and(|conn| conn.send(ClientMessage::TerminalOpen { rows, cols }))
+            .is_some_and(|conn| {
+                conn.send(ClientMessage::TerminalOpen {
+                    rows,
+                    cols,
+                    pixel_width,
+                    pixel_height,
+                    cwd,
+                })
+            })
     }
 
-    /// Write raw bytes to an active PTY terminal's stdin.
+    /// List live daemon-owned PTY terminals.
+    pub fn terminal_list(&self, id: DaemonId) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| conn.send(ClientMessage::TerminalList))
+    }
+
+    /// Attach to an existing daemon-owned PTY terminal and replay its buffer.
+    pub fn terminal_attach(
+        &self,
+        id: DaemonId,
+        terminal_id: String,
+        rows: Option<u16>,
+        cols: Option<u16>,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| {
+                conn.send(ClientMessage::TerminalAttach {
+                    terminal_id,
+                    rows,
+                    cols,
+                    pixel_width,
+                    pixel_height,
+                })
+            })
+    }
+
+    /// Detach from a daemon-owned PTY terminal without terminating it.
+    pub fn terminal_detach(&self, id: DaemonId, terminal_id: String) -> bool {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id.node_id)
+            .is_some_and(|conn| conn.send(ClientMessage::TerminalDetach { terminal_id }))
+    }
+
+    /// Write raw bytes to an active PTY terminal's stdin (encoded as base64 on the wire).
     pub fn terminal_input(&self, id: DaemonId, terminal_id: String, bytes: Vec<u8>) -> bool {
+        let data_base64 = Some(mew_protocol::encode_terminal_bytes(&bytes));
         self.connections
             .lock()
             .unwrap()
             .get(&id.node_id)
-            .is_some_and(|conn| conn.send(ClientMessage::TerminalInput { terminal_id, bytes }))
+            .is_some_and(|conn| {
+                conn.send(ClientMessage::TerminalInput {
+                    terminal_id,
+                    bytes: Vec::new(),
+                    data_base64,
+                })
+            })
     }
 
-    /// Resize an active PTY terminal grid.
-    pub fn terminal_resize(&self, id: DaemonId, terminal_id: String, rows: u16, cols: u16) -> bool {
+    /// Resize an active PTY terminal grid (with optional pixel dimensions).
+    pub fn terminal_resize(
+        &self,
+        id: DaemonId,
+        terminal_id: String,
+        rows: u16,
+        cols: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> bool {
         self.connections
             .lock()
             .unwrap()
@@ -1346,11 +1420,13 @@ impl MobileCore {
                     terminal_id,
                     rows,
                     cols,
+                    pixel_width,
+                    pixel_height,
                 })
             })
     }
 
-    /// Close an active PTY terminal shell.
+    /// Close and terminate an active PTY terminal shell.
     pub fn terminal_close(&self, id: DaemonId, terminal_id: String) -> bool {
         self.connections
             .lock()
@@ -3187,17 +3263,46 @@ fn translate_message(
                     .collect(),
             });
         }
-        ServerMessage::TerminalOpened { terminal_id } => {
+        ServerMessage::TerminalOpened {
+            terminal_id,
+            cwd,
+            rows,
+            cols,
+        } => {
             events.push(CoreEvent::TerminalOpened {
                 daemon: daemon_id.to_string(),
                 terminal_id: terminal_id.clone(),
+                cwd: cwd.clone(),
+                rows: *rows,
+                cols: *cols,
             });
         }
-        ServerMessage::TerminalOutput { terminal_id, bytes } => {
+        ServerMessage::TerminalOutput {
+            terminal_id,
+            bytes,
+            data_base64,
+        } => {
+            let decoded = mew_protocol::decode_terminal_bytes(bytes, data_base64.as_deref());
             events.push(CoreEvent::TerminalOutput {
                 daemon: daemon_id.to_string(),
                 terminal_id: terminal_id.clone(),
-                bytes: bytes.clone(),
+                bytes: decoded,
+            });
+        }
+        ServerMessage::TerminalList { terminals } => {
+            events.push(CoreEvent::TerminalList {
+                daemon: daemon_id.to_string(),
+                terminals: terminals
+                    .iter()
+                    .map(|t| crate::events::TerminalSummary {
+                        terminal_id: t.terminal_id.clone(),
+                        cwd: t.cwd.clone(),
+                        rows: t.rows,
+                        cols: t.cols,
+                        alive: t.alive,
+                        exit_status: t.exit_status.clone(),
+                    })
+                    .collect(),
             });
         }
         ServerMessage::TerminalExited {
@@ -5720,6 +5825,9 @@ mod tests {
         let opened = translate_message(
             &ServerMessage::TerminalOpened {
                 terminal_id: "t1".into(),
+                cwd: Some("/tmp".into()),
+                rows: 30,
+                cols: 100,
             },
             &conn,
             &mut last_prompt,
@@ -5727,13 +5835,20 @@ mod tests {
         );
         assert!(matches!(
             opened.as_slice(),
-            [CoreEvent::TerminalOpened { terminal_id, .. }] if terminal_id == "t1"
+            [CoreEvent::TerminalOpened {
+                terminal_id,
+                cwd: Some(cwd),
+                rows: 30,
+                cols: 100,
+                ..
+            }] if terminal_id == "t1" && cwd == "/tmp"
         ));
 
         let output = translate_message(
             &ServerMessage::TerminalOutput {
                 terminal_id: "t1".into(),
-                bytes: b"hi\n".to_vec(),
+                bytes: Vec::new(),
+                data_base64: Some(mew_protocol::encode_terminal_bytes(b"hi\n")),
             },
             &conn,
             &mut last_prompt,
@@ -5742,6 +5857,27 @@ mod tests {
         assert!(matches!(
             output.as_slice(),
             [CoreEvent::TerminalOutput { terminal_id, bytes, .. }] if terminal_id == "t1" && bytes == b"hi\n"
+        ));
+
+        let listed = translate_message(
+            &ServerMessage::TerminalList {
+                terminals: vec![mew_protocol::TerminalInfo {
+                    terminal_id: "t1".into(),
+                    cwd: "/tmp".into(),
+                    rows: 30,
+                    cols: 100,
+                    alive: true,
+                    exit_status: None,
+                }],
+            },
+            &conn,
+            &mut last_prompt,
+            &daemon_id,
+        );
+        assert!(matches!(
+            listed.as_slice(),
+            [CoreEvent::TerminalList { terminals, .. }]
+                if terminals.len() == 1 && terminals[0].terminal_id == "t1" && terminals[0].alive
         ));
     }
 

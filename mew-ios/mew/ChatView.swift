@@ -16,6 +16,7 @@ struct ChatView: View {
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mewTheme) private var theme
 
@@ -42,13 +43,11 @@ struct ChatView: View {
     @State private var autoLoadHistory = HistoryAutoLoad()
     @State private var toolDisclosures = ToolDisclosures()
 
-    // Sheets
-    @State private var showsReview = false
-    @State private var showsTools = false
-    @State private var showsActivity = false
-    @State private var showsTerminal = false
+    // Sheets & Workbench
+    @State private var showsWorkbench = false
+    @State private var workbenchDetent: PresentationDetent = .large
+    @State private var showsFullScreenTerminal = false
     @State private var showsDaemonSwitcher = false
-    @State private var referencedFilePath: String?
     @State private var presentedArtifact: MessagePart?
     @State private var dismissedPromptIds = Set<String>()
 
@@ -60,7 +59,104 @@ struct ChatView: View {
     @State private var pendingAttachments: [StagedAttachment] = []
     @State private var attachmentError: String? = nil
 
+    private var activeWorkbenchTabIsTerminal: Bool {
+        store.workbenchState(for: sessionId).activeTab?.kind == .terminal
+    }
+
+    private var workbenchBadgeCount: Int {
+        let activeWorkers = ownsSelection ? store.subagents.filter { $0.status == "running" }.count : 0
+        let activeJobs = ownsSelection ? store.jobs.filter { $0.state == "running" }.count : 0
+        let liveTerminals = store.terminalsByDaemon[daemonNodeId]?.count ?? 0
+        return activeWorkers + activeJobs + liveTerminals
+    }
+
+    private var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
+    private func insertFileMention(_ path: String) {
+        let mentionPath: String
+        if let cwd = initialBrowserPath(), !cwd.isEmpty {
+            let prefix = cwd.hasSuffix("/") ? cwd : cwd + "/"
+            mentionPath = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        } else {
+            mentionPath = path
+        }
+        if !inputText.isEmpty, !inputText.hasSuffix(" ") {
+            inputText += " "
+        }
+        inputText += "@\(mentionPath) "
+    }
+
+    private func openFileInWorkbench(_ path: String) {
+        store.updateWorkbench(for: sessionId) {
+            $0.openOrAdd(kind: .files, filePath: path)
+        }
+        showsWorkbench = true
+    }
+
     var body: some View {
+        HStack(spacing: 0) {
+            chatColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if isRegularWidth && showsWorkbench {
+                Divider()
+                WorkbenchView(
+                    daemonNodeId: daemonNodeId,
+                    sessionId: sessionId,
+                    initialDirectory: initialBrowserPath() ?? "",
+                    isDocked: true,
+                    onClose: { showsWorkbench = false },
+                    onExpandTerminalFullScreen: { showsFullScreenTerminal = true },
+                    onInsertFileMention: { path in
+                        insertFileMention(path)
+                    }
+                )
+                .frame(width: 400)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(
+            Theme.Motion.value(Theme.Motion.surface, reduced: reduceMotion),
+            value: showsWorkbench
+        )
+        .sheet(isPresented: Binding(
+            get: { !isRegularWidth && showsWorkbench },
+            set: { if !$0 { showsWorkbench = false } }
+        )) {
+            WorkbenchView(
+                daemonNodeId: daemonNodeId,
+                sessionId: sessionId,
+                initialDirectory: initialBrowserPath() ?? "",
+                isDocked: false,
+                onClose: { showsWorkbench = false },
+                onExpandTerminalFullScreen: {
+                    showsWorkbench = false
+                    showsFullScreenTerminal = true
+                },
+                onInsertFileMention: { path in
+                    insertFileMention(path)
+                    showsWorkbench = false
+                }
+            )
+            .presentationDetents(
+                activeWorkbenchTabIsTerminal ? [.large] : [.medium, .large],
+                selection: $workbenchDetent
+            )
+            .presentationDragIndicator(.visible)
+            .interactiveDismissDisabled(activeWorkbenchTabIsTerminal)
+            .onChange(of: activeWorkbenchTabIsTerminal) { _, isTerminal in
+                if isTerminal {
+                    workbenchDetent = .large
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $showsFullScreenTerminal) {
+            TerminalSheetView(daemonNodeId: daemonNodeId)
+        }
+    }
+
+    private var chatColumn: some View {
         content
             .background(theme.background.ignoresSafeArea())
             // Float the composer over the content so messages scroll under the
@@ -75,6 +171,13 @@ struct ChatView: View {
                     }
                     if ownsSelection, let queued = store.queuedMessages[sessionId], !queued.isEmpty {
                         queuedMessagesBanner(queued)
+                    }
+                    if !store.isStreaming, ownsSelection,
+                       let review = store.review,
+                       review.daemon == daemonNodeId,
+                       review.sessionId == sessionId,
+                       !review.files.isEmpty {
+                        changesBar(files: review.files)
                     }
                     composer
                 }
@@ -164,29 +267,12 @@ struct ChatView: View {
                     currentPath: item.path,
                     onNavigate: { newPath in fileBrowserPath = newPath },
                     onPick: { path in
-                        let mentionPath: String
-                        if let cwd = initialBrowserPath(), !cwd.isEmpty {
-                            let prefix = cwd.hasSuffix("/") ? cwd : cwd + "/"
-                            mentionPath = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
-                        } else {
-                            mentionPath = path
-                        }
-                        if !inputText.isEmpty, !inputText.hasSuffix(" ") {
-                            inputText += " "
-                        }
-                        inputText += "@\(mentionPath) "
+                        insertFileMention(path)
                         fileBrowserPath = nil
                     },
                     onClose: { fileBrowserPath = nil }
                 )
                 .presentationDetents([.large])
-            }
-            .sheet(item: Binding(
-                get: { referencedFilePath.map { FileBrowserItem(path: $0) } },
-                set: { referencedFilePath = $0?.path }
-            )) { item in
-                FilePreviewSheet(sessionId: sessionId, path: item.path)
-                    .presentationDetents([.large])
             }
             .sheet(item: Binding(
                 get: { presentedArtifact.map { ArtifactSheetItem(part: $0) } },
@@ -195,18 +281,6 @@ struct ChatView: View {
                 ArtifactSheetView(part: item.part)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
-            }
-            .sheet(isPresented: $showsReview) {
-                ReviewView(daemon: daemonNodeId, sessionId: sessionId)
-            }
-            .sheet(isPresented: $showsTools) {
-                ToolHistoryView(messages: store.messages, liveNestedCalls: store.liveNestedCalls)
-            }
-            .sheet(isPresented: $showsActivity) {
-                ActivityView(daemon: daemonNodeId, sessionId: sessionId)
-            }
-            .sheet(isPresented: $showsTerminal) {
-                TerminalSheetView(daemonNodeId: daemonNodeId)
             }
             .sheet(isPresented: $showsDaemonSwitcher) {
                 DaemonSwitcherView { daemon in
@@ -325,7 +399,7 @@ struct ChatView: View {
                             message: item.message,
                             fontChoice: store.fontChoice,
                             sessionId: sessionId,
-                            onOpenFile: { referencedFilePath = $0 },
+                            onOpenFile: { openFileInWorkbench($0) },
                             onOpenArtifact: { presentedArtifact = $0 },
                             liveNestedCalls: store.liveNestedCalls,
                             disclosures: $toolDisclosures
@@ -336,7 +410,7 @@ struct ChatView: View {
                         StreamingBubble(
                             text: store.streamingText,
                             fontChoice: store.fontChoice,
-                            onOpenFile: { referencedFilePath = $0 }
+                            onOpenFile: { openFileInWorkbench($0) }
                         )
                         .id("streaming")
                     }
@@ -607,6 +681,58 @@ struct ChatView: View {
     }
 
     @ViewBuilder
+    private func changesBar(files: [ReviewFile]) -> some View {
+        let added = files.reduce(0) { $0 + Int($1.added) }
+        let removed = files.reduce(0) { $0 + Int($1.removed) }
+        Button {
+            store.updateWorkbench(for: sessionId) {
+                $0.openOrAdd(kind: .changes)
+            }
+            showsWorkbench = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(theme.mutedForeground)
+                Text("\(files.count) \(files.count == 1 ? "file" : "files") changed")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(theme.foreground)
+                if added > 0 || removed > 0 {
+                    HStack(spacing: 4) {
+                        Text("+\(added)")
+                            .foregroundStyle(theme.textSuccess)
+                        Text("-\(removed)")
+                            .foregroundStyle(theme.textError)
+                    }
+                    .font(.mewMono(11))
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    Text("Review")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(theme.textAccent)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(theme.card.opacity(0.95))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(theme.border, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(MewPressButtonStyle())
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .accessibilityLabel("Review \(files.count) changed files")
+    }
+
+    @ViewBuilder
     private func queuedMessagesBanner(_ queued: [MobileQueuedMessage]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Queued (\(queued.count))")
@@ -852,23 +978,27 @@ struct ChatView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button("Review changes", systemImage: "doc.text.magnifyingglass") {
-                showsReview = true
+            Button {
+                showsWorkbench.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sidebar.right")
+                    if workbenchBadgeCount > 0 {
+                        Text("\(workbenchBadgeCount)")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(theme.isDark ? theme.background : .white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(theme.primary, in: Capsule())
+                    }
+                }
             }
+            .accessibilityLabel(showsWorkbench ? "Close workbench" : "Open workbench")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button("Tools", systemImage: "wrench.and.screwdriver") {
-                    showsTools = true
-                }
-                Button("Files", systemImage: "folder") {
-                    fileBrowserPath = initialBrowserPath() ?? ""
-                }
-                Button("Terminal", systemImage: "terminal") {
-                    showsTerminal = true
-                }
-                Button("Workers & jobs", systemImage: "person.2") {
-                    showsActivity = true
+                Button("New terminal", systemImage: "terminal") {
+                    showsFullScreenTerminal = true
                 }
                 Button("Switch machine", systemImage: "arrow.left.arrow.right") {
                     showsDaemonSwitcher = true
@@ -2118,6 +2248,8 @@ struct FileBrowserSheet: View {
     let onNavigate: (String) -> Void
     let onPick: (String) -> Void
     let onClose: () -> Void
+    var embedded: Bool = false
+    var onOpenFile: ((String) -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.mewTheme) private var theme
@@ -2143,8 +2275,10 @@ struct FileBrowserSheet: View {
                 .navigationTitle(currentPath.isEmpty ? "Files" : (currentPath as NSString).lastPathComponent)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done", action: onClose)
+                    if !embedded {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done", action: onClose)
+                        }
                     }
                     ToolbarItem(placement: .topBarLeading) {
                         if !currentPath.isEmpty {
@@ -2199,7 +2333,11 @@ struct FileBrowserSheet: View {
                         ForEach(flagged, id: \.path) { file in
                             HStack(spacing: 8) {
                                 Button {
-                                    previewingPath = file.path
+                                    if let onOpenFile {
+                                        onOpenFile(file.path)
+                                    } else {
+                                        previewingPath = file.path
+                                    }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text((file.path as NSString).lastPathComponent)
@@ -2237,6 +2375,8 @@ struct FileBrowserSheet: View {
                                 Button {
                                     if entry.isDir {
                                         onNavigate(fullPath)
+                                    } else if let onOpenFile {
+                                        onOpenFile(fullPath)
                                     } else {
                                         previewingPath = fullPath
                                     }
@@ -2355,10 +2495,12 @@ struct FileBrowserSheet: View {
     }
 }
 
-private struct FilePreviewSheet: View {
+struct FilePreviewSheet: View {
     let sessionId: String
     let path: String
     var onInsert: (() -> Void)? = nil
+    var embedded: Bool = false
+    var onBackToBrowser: (() -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -2377,7 +2519,11 @@ private struct FilePreviewSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Close") { dismiss() }
+                        if embedded, let onBackToBrowser {
+                            Button("Files", systemImage: "chevron.left", action: onBackToBrowser)
+                        } else if !embedded {
+                            Button("Close") { dismiss() }
+                        }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         if let onInsert {

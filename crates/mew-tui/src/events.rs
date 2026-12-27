@@ -1888,10 +1888,7 @@ fn handle_picker_key(app: &mut crate::app::App, key: KeyEvent) -> Option<Action>
                         Some(Action::SlashCommand(id))
                     } else {
                         match id.as_str() {
-                            "switch-model" => {
-                                app.open_model_picker();
-                                None
-                            }
+                            "switch-model" => Some(Action::OpenModelPicker),
                             "thinking-variant" => {
                                 app.open_thinking_variant_picker();
                                 None
@@ -2082,6 +2079,8 @@ pub enum Action {
     Clear,
     /// Switch to a different model.
     SwitchModel(String),
+    /// Request a fresh model list and open the model picker.
+    OpenModelPicker,
     /// Set the active goal to the given objective (from the `/goal` modal).
     SetGoal(String),
     /// Insert an @mention path into the input.

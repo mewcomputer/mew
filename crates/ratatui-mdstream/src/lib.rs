@@ -80,6 +80,17 @@ pub fn render_markdown(text: &str, width: u16, theme: &Theme) -> Vec<Line<'stati
 
 /// Render markdown with copy bounds and soft-wrap information for every row.
 pub fn render_markdown_with_metadata(text: &str, width: u16, theme: &Theme) -> RenderedLines {
+    let mut highlighter = highlight::SyntectHighlighter::default();
+    render_markdown_with_metadata_and_highlighter(text, width, theme, &mut highlighter)
+}
+
+/// Render markdown with copy bounds, soft-wrap metadata, and a caller-supplied highlighter.
+pub fn render_markdown_with_metadata_and_highlighter(
+    text: &str,
+    width: u16,
+    theme: &Theme,
+    highlighter: &mut dyn highlight::Highlighter,
+) -> RenderedLines {
     let mut stream = mdstream::MdStream::new(mdstream::Options::default());
     let mut doc_state = mdstream::DocumentState::new();
     let update = stream.append(text);
@@ -87,8 +98,7 @@ pub fn render_markdown_with_metadata(text: &str, width: u16, theme: &Theme) -> R
     let finalize = stream.finalize();
     doc_state.apply(finalize);
 
-    let mut highlighter = highlight::SyntectHighlighter::default();
-    render_doc_state(&doc_state, width, theme, &mut highlighter)
+    render_doc_state(&doc_state, width, theme, highlighter)
 }
 
 /// Render a `DocumentState` including any pending (incomplete) blocks.

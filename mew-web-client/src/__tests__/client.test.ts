@@ -1502,29 +1502,128 @@ test("terminal methods send wire commands and terminal events dispatch payloads"
   client.on("terminal-opened", (d) => opened.push(d));
   client.on("terminal-output", (d) => output.push(d));
   client.on("terminal-exited", (d) => exited.push(d));
+  const listed: unknown[] = [];
   client.on("terminal-error", (d) => errors.push(d));
+  client.on("terminal-list", (d) => listed.push(d));
 
-  client.terminalOpen(24, 80);
+  client.terminalOpen(24, 80, { pixelWidth: 800, pixelHeight: 600, cwd: "/tmp" });
   client.terminalInput("term-1", new Uint8Array([108, 115, 10]));
-  client.terminalResize("term-1", 40, 120);
+  client.terminalResize("term-1", 40, 120, { pixelWidth: 960, pixelHeight: 720 });
+  client.terminalList();
+  client.terminalAttach("term-1", { rows: 40, cols: 120 });
+  client.terminalDetach("term-1");
   client.terminalClose("term-1");
 
-  const recent = latest().sent.slice(-4);
+  const recent = latest().sent.slice(-7);
   assert.deepEqual(recent, [
-    { type: "terminal_open", rows: 24, cols: 80 },
-    { type: "terminal_input", terminal_id: "term-1", bytes: [108, 115, 10] },
-    { type: "terminal_resize", terminal_id: "term-1", rows: 40, cols: 120 },
+    { type: "terminal_open", rows: 24, cols: 80, pixel_width: 800, pixel_height: 600, cwd: "/tmp" },
+    { type: "terminal_input", terminal_id: "term-1", data_base64: btoa("ls\n") },
+    { type: "terminal_resize", terminal_id: "term-1", rows: 40, cols: 120, pixel_width: 960, pixel_height: 720 },
+    { type: "terminal_list" },
+    { type: "terminal_attach", terminal_id: "term-1", rows: 40, cols: 120 },
+    { type: "terminal_detach", terminal_id: "term-1" },
     { type: "terminal_close", terminal_id: "term-1" },
   ]);
 
-  latest().peerSend({ type: "terminal_opened", terminal_id: "term-1" });
-  latest().peerSend({ type: "terminal_output", terminal_id: "term-1", bytes: [111, 107] });
+  latest().peerSend({ type: "terminal_opened", terminal_id: "term-1", cwd: "/tmp", rows: 24, cols: 80 });
+  latest().peerSend({ type: "terminal_output", terminal_id: "term-1", data_base64: btoa("ok") });
+  latest().peerSend({ type: "terminal_output", terminal_id: "term-1", bytes: [33] });
+  latest().peerSend({
+    type: "terminal_list",
+    terminals: [{ terminal_id: "term-1", cwd: "/tmp", rows: 24, cols: 80, alive: true }],
+  });
   latest().peerSend({ type: "terminal_exited", terminal_id: "term-1", status: "exited with code 0" });
   latest().peerSend({ type: "terminal_error", message: "terminal is not open" });
 
-  assert.deepEqual(opened, [{ terminal_id: "term-1" }]);
-  assert.deepEqual(output, [{ terminal_id: "term-1", bytes: [111, 107] }]);
+  assert.deepEqual(opened, [{ terminal_id: "term-1", cwd: "/tmp", rows: 24, cols: 80 }]);
+  assert.deepEqual(output, [
+    { terminal_id: "term-1", bytes: [111, 107] },
+    { terminal_id: "term-1", bytes: [33] },
+  ]);
+  assert.deepEqual(listed, [
+    { terminals: [{ terminal_id: "term-1", cwd: "/tmp", rows: 24, cols: 80, alive: true }] },
+  ]);
   assert.deepEqual(exited, [{ terminal_id: "term-1", status: "exited with code 0" }]);
   assert.deepEqual(errors, [{ terminal_id: null, message: "terminal is not open" }]);
+  client.disconnect();
+});
+
+test("subagent_end normalizes Rust externally tagged outcomes and already-normalized outcomes", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  latest().open();
+  await connected;
+
+  const outcomes: unknown[] = [];
+  client.on("subagent-end", (d) => outcomes.push(d.outcome));
+
+  latest().peerSend({ type: "subagent_end", parent_call_id: "c1", child_session_id: "s1", outcome: "completed" });
+  latest().peerSend({ type: "subagent_end", parent_call_id: "c2", child_session_id: "s2", outcome: "cancelled" });
+  latest().peerSend({ type: "subagent_end", parent_call_id: "c3", child_session_id: "s3", outcome: { failed: { reason: "boom" } } });
+  latest().peerSend({ type: "subagent_end", parent_call_id: "c4", child_session_id: "s4", outcome: { type: "failed", reason: "legacy" } });
+
+  assert.deepEqual(outcomes, [
+    { type: "completed" },
+    { type: "cancelled" },
+    { type: "failed", reason: "boom" },
+    { type: "failed", reason: "legacy" },
+  ]);
+  client.disconnect();
+});
+
+test("file_bytes, artifact_file, parent_call_id, and request_id are dispatched", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  latest().open();
+  await connected;
+
+  const fileBytes: unknown[] = [];
+  const artifactFiles: unknown[] = [];
+  const perms: unknown[] = [];
+  const users: unknown[] = [];
+  client.on("file-bytes", (d) => fileBytes.push(d));
+  client.on("artifact-file", (d) => artifactFiles.push(d));
+  client.on("permission-request", (d) => perms.push(d));
+  client.on("user-message", (d) => users.push(d));
+
+  latest().peerSend({ type: "file_bytes", request_id: "r1", session_id: "s1", path: "a.png", mime: "image/png", data_base64: "AAAA", size: 3 });
+  latest().peerSend({ type: "artifact_file", request_id: "r2", mime: "text/html", data_base64: "PGgxPg==" });
+  latest().peerSend({ type: "subagent_permission_request", request_id: "p1", parent_call_id: "pc1", tool_name: "bash", input: {} });
+  latest().peerSend({ type: "user_message", text: "hi", request_id: "u1" });
+
+  assert.deepEqual(fileBytes, [{ request_id: "r1", session_id: "s1", path: "a.png", mime: "image/png", data_base64: "AAAA", size: 3 }]);
+  assert.deepEqual(artifactFiles, [{ request_id: "r2", mime: "text/html", data_base64: "PGgxPg==" }]);
+  assert.deepEqual(perms, [{ request_id: "p1", parent_call_id: "pc1", tool_name: "bash", input: {} }]);
+  assert.deepEqual(users, [{ text: "hi", request_id: "u1" }]);
+  client.disconnect();
+});
+
+test("explicit disconnect rejects pending one-shot requests and clears pending prompts", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  const first = latest();
+  first.open();
+  await connected;
+  first.peerSend({ type: "pong", version: "test", protocol_version: 3 });
+  first.peerSend({ type: "session_ready", session_id: "active" });
+
+  const listP = client.listSessions();
+  const slashP = client.slashCommand("/unknown");
+  const promptP = client.submitPrompt("active", "hello");
+
+  client.disconnect();
+  await assert.rejects(listP, /disconnected/i);
+  assert.equal(await slashP, null);
+  await assert.rejects(promptP, /could not be confirmed/i);
+
+  const reconnected = client.connect();
+  const second = latest();
+  second.open();
+  await reconnected;
+  second.peerSend({ type: "pong", version: "test", protocol_version: 3 });
+  assert.deepEqual(second.sent, []);
   client.disconnect();
 });

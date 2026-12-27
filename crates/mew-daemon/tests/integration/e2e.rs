@@ -925,21 +925,40 @@ async fn desktop_terminal_is_owned_by_daemon_and_streams_bytes() {
     .await;
     recv_one_matching(&mut ws, |m| matches!(m, ServerMessage::SessionReady { .. })).await;
 
-    send(&mut ws, ClientMessage::TerminalOpen { rows: 24, cols: 80 }).await;
-    let opened = recv_one_matching(&mut ws, |m| {
-        matches!(m, ServerMessage::TerminalOpened { .. })
+    send(
+        &mut ws,
+        ClientMessage::TerminalOpen {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+            cwd: None,
+        },
+    )
+    .await;
+    let first_terminal_msg = recv_one_matching(&mut ws, |m| {
+        matches!(
+            m,
+            ServerMessage::TerminalOpened { .. }
+                | ServerMessage::TerminalOutput { .. }
+                | ServerMessage::TerminalExited { .. }
+                | ServerMessage::TerminalError { .. }
+        )
     })
     .await;
-    let terminal_id = match opened {
-        ServerMessage::TerminalOpened { terminal_id } => terminal_id,
-        _ => unreachable!(),
+    let terminal_id = match first_terminal_msg {
+        ServerMessage::TerminalOpened { terminal_id, .. } => terminal_id,
+        other => panic!("expected TerminalOpened first, got {other:?}"),
     };
 
     send(
         &mut ws,
         ClientMessage::TerminalInput {
             terminal_id: terminal_id.clone(),
-            bytes: b"printf 'daemon-wire\\n'; exit\n".to_vec(),
+            bytes: Vec::new(),
+            data_base64: Some(mew_protocol::encode_terminal_bytes(
+                b"printf 'daemon-wire\\n'; exit\n",
+            )),
         },
     )
     .await;
@@ -956,17 +975,142 @@ async fn desktop_terminal_is_owned_by_daemon_and_streams_bytes() {
             ServerMessage::TerminalOutput {
                 terminal_id: id,
                 bytes,
-            } if id == &terminal_id => Some(bytes.as_slice()),
+                data_base64,
+            } if id == &terminal_id => Some(mew_protocol::decode_terminal_bytes(
+                bytes,
+                data_base64.as_deref(),
+            )),
             _ => None,
         })
         .flatten()
-        .copied()
         .collect();
     assert!(
         String::from_utf8_lossy(&output).contains("daemon-wire"),
         "terminal output was {:?}",
         String::from_utf8_lossy(&output)
     );
+}
+
+#[tokio::test]
+async fn daemon_terminals_persist_across_disconnect_and_support_multiple_tabs() {
+    let script = Arc::new(|| FakeProvider::text_response("hello"));
+    let (_dir, socket) = spawn_daemon(make_text_agent_factory(script)).await;
+
+    let mut ws1 = connect(&socket).await;
+    // Works without attaching a chat session first.
+    send(
+        &mut ws1,
+        ClientMessage::TerminalOpen {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+            cwd: None,
+        },
+    )
+    .await;
+    let t1 = match recv_one_matching(&mut ws1, |m| {
+        matches!(m, ServerMessage::TerminalOpened { .. })
+    })
+    .await
+    {
+        ServerMessage::TerminalOpened { terminal_id, .. } => terminal_id,
+        _ => unreachable!(),
+    };
+
+    send(
+        &mut ws1,
+        ClientMessage::TerminalOpen {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+            cwd: None,
+        },
+    )
+    .await;
+    let t2 = match recv_one_matching(&mut ws1, |m| {
+        matches!(m, ServerMessage::TerminalOpened { .. })
+    })
+    .await
+    {
+        ServerMessage::TerminalOpened { terminal_id, .. } => terminal_id,
+        _ => unreachable!(),
+    };
+    assert_ne!(t1, t2);
+
+    send(
+        &mut ws1,
+        ClientMessage::TerminalInput {
+            terminal_id: t1.clone(),
+            bytes: Vec::new(),
+            data_base64: Some(mew_protocol::encode_terminal_bytes(
+                b"printf 'persist-check\\n'\n",
+            )),
+        },
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // Disconnect ws1 without closing either terminal.
+    drop(ws1);
+
+    // Reconnect and verify both terminals are still listed and t1 replays output.
+    let mut ws2 = connect(&socket).await;
+    send(&mut ws2, ClientMessage::TerminalList).await;
+    let listed = recv_one_matching(&mut ws2, |m| {
+        matches!(m, ServerMessage::TerminalList { .. })
+    })
+    .await;
+    match listed {
+        ServerMessage::TerminalList { terminals } => {
+            let ids: Vec<_> = terminals.iter().map(|t| t.terminal_id.as_str()).collect();
+            assert!(ids.contains(&t1.as_str()), "missing t1 in {ids:?}");
+            assert!(ids.contains(&t2.as_str()), "missing t2 in {ids:?}");
+        }
+        _ => unreachable!(),
+    }
+
+    send(
+        &mut ws2,
+        ClientMessage::TerminalAttach {
+            terminal_id: t1.clone(),
+            rows: Some(30),
+            cols: Some(100),
+            pixel_width: 800,
+            pixel_height: 600,
+        },
+    )
+    .await;
+    let attached = recv_until(&mut ws2, |m| {
+        matches!(
+            m,
+            ServerMessage::TerminalOutput { terminal_id, .. } if terminal_id == &t1
+        )
+    })
+    .await;
+    let replay: Vec<u8> = attached
+        .iter()
+        .filter_map(|m| match m {
+            ServerMessage::TerminalOutput {
+                terminal_id,
+                bytes,
+                data_base64,
+            } if terminal_id == &t1 => Some(mew_protocol::decode_terminal_bytes(
+                bytes,
+                data_base64.as_deref(),
+            )),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        String::from_utf8_lossy(&replay).contains("persist-check"),
+        "expected replay marker in {:?}",
+        String::from_utf8_lossy(&replay)
+    );
+
+    send(&mut ws2, ClientMessage::TerminalClose { terminal_id: t1 }).await;
+    send(&mut ws2, ClientMessage::TerminalClose { terminal_id: t2 }).await;
 }
 
 #[tokio::test]
@@ -2096,4 +2240,76 @@ async fn usage_broadcast_and_session_list_carry_context_tokens() {
         }
         _ => unreachable!(),
     }
+}
+
+#[tokio::test]
+async fn back_to_back_enqueue_messages_serialize_without_dropping_second() {
+    let script = Arc::new(|| FakeProvider::text_response("ok"));
+    let (_dir, socket) = spawn_daemon(make_text_agent_factory(script)).await;
+
+    let mut ws = connect(&socket).await;
+    send(
+        &mut ws,
+        ClientMessage::NewSession {
+            cwd: None,
+            scratch: false,
+            client_kind: mew_protocol::ClientKind::Desktop,
+        },
+    )
+    .await;
+    let ready =
+        recv_one_matching(&mut ws, |m| matches!(m, ServerMessage::SessionReady { .. })).await;
+    let session_id = match ready {
+        ServerMessage::SessionReady { session_id, .. } => session_id,
+        _ => unreachable!(),
+    };
+
+    // Send two EnqueueMessage frames back-to-back on an idle session.
+    send(
+        &mut ws,
+        ClientMessage::EnqueueMessage {
+            session_id: session_id.clone(),
+            request_id: "enq-1".into(),
+            text: "first".into(),
+            attachments: Vec::new(),
+            mode: mew_protocol::QueueMode::FollowUp,
+        },
+    )
+    .await;
+    send(
+        &mut ws,
+        ClientMessage::EnqueueMessage {
+            session_id: session_id.clone(),
+            request_id: "enq-2".into(),
+            text: "second".into(),
+            attachments: Vec::new(),
+            mode: mew_protocol::QueueMode::FollowUp,
+        },
+    )
+    .await;
+
+    // Wait until both "first" and "second" UserMessage echoes have arrived.
+    let mut seen_first = false;
+    let mut seen_second = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !(seen_first && seen_second) {
+        let remaining = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .expect("timed out waiting for both enqueued messages");
+        let frame = tokio::time::timeout(remaining, ws.next())
+            .await
+            .expect("ws read timed out")
+            .expect("ws closed")
+            .expect("ws error");
+        if let Message::Text(text) = frame {
+            if let Ok(ServerMessage::UserMessage { text, .. }) = mew_protocol::decode_json(&text) {
+                if text == "first" {
+                    seen_first = true;
+                } else if text == "second" {
+                    seen_second = true;
+                }
+            }
+        }
+    }
+    assert!(seen_first && seen_second);
 }

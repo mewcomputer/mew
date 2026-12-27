@@ -60,9 +60,10 @@ impl ModelCache {
             let mut state = cache.state.lock().unwrap_or_else(|e| e.into_inner());
             match result {
                 Ok(models) => state.models = models,
-                Err(_) => {
+                Err(error) => {
                     state.models.clear();
                     tracing::warn!(
+                        error = %error,
                         "Antigravity model discovery failed; check its sign-in and sandbox setup"
                     );
                 }
@@ -242,7 +243,7 @@ fn setup_workspaces(data: &Path) -> io::Result<PathBuf> {
 
 fn login_command(executable: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(executable);
-    command.args(["acp", "--login"]);
+    command.arg("login");
     command
 }
 
@@ -812,8 +813,7 @@ gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n";
         assert!(error.to_string().contains("7"));
         let captured = std::fs::read_to_string(capture).unwrap();
         let lines: Vec<_> = captured.lines().collect();
-        assert_eq!(&lines[..2], &["acp", "--login"]);
-        assert_eq!(lines[2], std::env::var("HOME").unwrap());
+        assert_eq!(lines, vec!["login", &std::env::var("HOME").unwrap()]);
     }
 
     #[tokio::test]

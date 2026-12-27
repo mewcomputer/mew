@@ -149,9 +149,11 @@ theme-codegen-check:
     cargo build -p mew-tui --bin theme_codegen
     cargo run -p mew-tui --bin theme_codegen -- --check
 
-# CI-ready check: format, clippy, unit/integration tests (Rust + JS), site build.
+# CI-ready check: format, clippy, unit/integration tests (Rust + JS), doctests, web typecheck, site tests/build.
 ci: build-ui fmt clippy arch-check theme-codegen-check test-all
-    pnpm --filter site build
+    cargo test --locked --workspace --doc
+    pnpm --filter mew-web-ui exec tsc --noEmit
+    pnpm --filter site test
 
 mew *args: build
     cargo run -p mew -- "$@"

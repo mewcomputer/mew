@@ -38,9 +38,11 @@ pub enum ConsentDecision {
     Approved,
     /// Observe-only (fire-and-forget observe hooks only).
     ///
-    /// Returned for plugins/extensions that the user declined.
+    /// Returned for plugins/extensions restricted to observe-only hooks.
     /// The broker maps this to `CapabilitySet::observe_only()`.
     Restricted,
+    /// Explicitly denied or revoked — the broker skips spawning the executable.
+    Denied,
     /// Approved with specific capabilities (manifest-based extensions).
     ///
     /// The broker uses the `CapabilitySet` directly.
@@ -51,12 +53,12 @@ impl ConsentDecision {
     /// Serialize this decision into capability ID strings for persistence.
     ///
     /// - `Approved` → `["__legacy_full__"]` (bare-plugin sentinel)
-    /// - `Restricted` → `[]` (empty)
+    /// - `Restricted` / `Denied` → `[]` (empty)
     /// - `ApprovedWithCaps(caps)` → the actual capability IDs
     pub fn to_granted_ids(&self) -> Vec<String> {
         match self {
             ConsentDecision::Approved => vec![LEGACY_FULL_SENTINEL.to_string()],
-            ConsentDecision::Restricted => vec![],
+            ConsentDecision::Restricted | ConsentDecision::Denied => vec![],
             ConsentDecision::ApprovedWithCaps(caps) => {
                 caps.iter().map(|cap| cap.id().to_string()).collect()
             }
@@ -70,6 +72,7 @@ impl ConsentDecision {
         match self {
             ConsentDecision::Approved => approved_fallback,
             ConsentDecision::Restricted => CapabilitySet::observe_only(),
+            ConsentDecision::Denied => CapabilitySet::empty(),
             ConsentDecision::ApprovedWithCaps(c) => c.clone(),
         }
     }
@@ -197,10 +200,34 @@ impl ConsentState {
 
         let json = serde_json::to_string_pretty(&*inner).map_err(std::io::Error::other)?;
 
-        // Atomic write: write to temp file, then rename.
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &self.path)?;
+        // Atomic write: write to a unique 0o600 temp file, then rename.
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("consent.json");
+        let tmp = self.path.with_file_name(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            ulid::Ulid::new()
+        ));
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+        }
+        if let Err(err) = std::fs::rename(&tmp, &self.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
 
         Ok(())
     }

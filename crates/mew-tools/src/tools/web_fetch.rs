@@ -36,7 +36,60 @@ fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-async fn validate_public_url(raw: &str) -> Result<reqwest::Url, ToolError> {
+struct PublicDnsResolver;
+
+impl reqwest::dns::Resolve for PublicDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "url host resolves to a restricted local address",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "DNS lookup returned no addresses",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &addrs {
+                if is_disallowed_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "url host resolves to a private or local IP address",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn web_fetch_client() -> Result<&'static reqwest::Client, ToolError> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let built = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(PublicDnsResolver))
+        .build()
+        .map_err(|e| ToolError::Execution(format!("failed to build HTTP client: {e}")))?;
+    Ok(CLIENT.get_or_init(|| built))
+}
+
+fn validate_public_url(raw: &str) -> Result<reqwest::Url, ToolError> {
     let parsed = reqwest::Url::parse(raw)
         .map_err(|e| ToolError::InvalidInput(format!("invalid url: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -47,40 +100,17 @@ async fn validate_public_url(raw: &str) -> Result<reqwest::Url, ToolError> {
     let host = parsed
         .host_str()
         .ok_or_else(|| ToolError::InvalidInput("url is missing a host".into()))?;
-    let port = parsed.port_or_known_default().unwrap_or(80);
     if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
         return Err(ToolError::InvalidInput(
             "url host resolves to a restricted local address".into(),
         ));
     }
-    let literal = host
-        .trim_matches(['[', ']'])
-        .parse::<std::net::IpAddr>()
-        .ok();
-    if let Some(ip) = literal {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
         if is_disallowed_ip(ip) {
             return Err(ToolError::InvalidInput(
                 "url host is a private or local IP address".into(),
             ));
         }
-        return Ok(parsed);
-    }
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| ToolError::Execution(format!("DNS lookup failed: {e}")))?;
-    let mut saw_any = false;
-    for addr in addrs {
-        saw_any = true;
-        if is_disallowed_ip(addr.ip()) {
-            return Err(ToolError::InvalidInput(
-                "url host resolves to a private or local IP address".into(),
-            ));
-        }
-    }
-    if !saw_any {
-        return Err(ToolError::Execution(
-            "DNS lookup returned no addresses".into(),
-        ));
     }
     Ok(parsed)
 }
@@ -130,16 +160,12 @@ impl Tool for WebFetch {
             .ok_or_else(|| ToolError::InvalidInput("missing 'url' field".into()))?
             .to_owned();
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| ToolError::Execution(format!("failed to build HTTP client: {e}")))?;
+        let client = web_fetch_client()?;
 
         let response = {
             let mut hops = 0u8;
             loop {
-                let parsed = validate_public_url(&current_url).await?;
+                let parsed = validate_public_url(&current_url)?;
                 let resp = client
                     .get(parsed.clone())
                     .header(
@@ -284,7 +310,7 @@ mod tests {
             "file:///etc/passwd",
         ] {
             assert!(
-                validate_public_url(blocked).await.is_err(),
+                validate_public_url(blocked).is_err(),
                 "expected blocked URL: {blocked}"
             );
         }

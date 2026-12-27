@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MewClient, MewClientEvents, MewEventName } from "@mew/web-client";
 import {
   TerminalPanel,
+  createDeviceAttributeResponder,
   type GhosttyFitAddonInstance,
   type GhosttyModule,
   type GhosttyTerminalInstance,
@@ -16,12 +17,16 @@ type HandlerMap = {
 function createMockClient() {
   const handlers: HandlerMap = {};
   const terminalOpen = vi.fn();
+  const terminalAttach = vi.fn();
+  const terminalDetach = vi.fn();
   const terminalInput = vi.fn();
   const terminalResize = vi.fn();
   const terminalClose = vi.fn();
 
   const client = {
     terminalOpen,
+    terminalAttach,
+    terminalDetach,
     terminalInput,
     terminalResize,
     terminalClose,
@@ -53,6 +58,8 @@ function createMockClient() {
     client,
     emit,
     terminalOpen,
+    terminalAttach,
+    terminalDetach,
     terminalInput,
     terminalResize,
     terminalClose,
@@ -245,5 +252,132 @@ describe("TerminalPanel", () => {
 
     expect(screen.getByText("Terminal unavailable")).toBeTruthy();
     expect(mock.terminalOpen).not.toHaveBeenCalled();
+  });
+
+  it("restarts by closing the old terminal and opening a fresh one, and marks data-terminal-surface", async () => {
+    const mock = createMockClient();
+    const harness = createFakeGhosttyHarness();
+
+    render(
+      <TerminalPanel
+        client={mock.client}
+        connected
+        active
+        sessionId="sess-1"
+        sessionCwd="/home/user/mew"
+        jobCount={0}
+        loadGhostty={harness.loadGhostty}
+      />,
+    );
+
+    await waitFor(() => expect(mock.terminalOpen).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("terminal-viewport").hasAttribute("data-terminal-surface")).toBe(true);
+
+    act(() => {
+      mock.emit("terminal-opened", { terminal_id: "term-1" });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart terminal" }));
+    await waitFor(() => expect(mock.terminalOpen).toHaveBeenCalledTimes(2));
+    expect(mock.terminalClose).toHaveBeenCalledWith("term-1");
+    expect(mock.terminalAttach).not.toHaveBeenCalled();
+  });
+
+  it("closes the previous session terminal and opens a fresh one when sessionId changes", async () => {
+    const mock = createMockClient();
+    const harness = createFakeGhosttyHarness();
+
+    const { rerender } = render(
+      <TerminalPanel
+        client={mock.client}
+        connected
+        active
+        sessionId="sess-1"
+        sessionCwd="/home/user/a"
+        jobCount={0}
+        loadGhostty={harness.loadGhostty}
+      />,
+    );
+
+    await waitFor(() => expect(mock.terminalOpen).toHaveBeenCalledTimes(1));
+    act(() => {
+      mock.emit("terminal-opened", { terminal_id: "term-a" });
+    });
+
+    rerender(
+      <TerminalPanel
+        client={mock.client}
+        connected
+        active
+        sessionId="sess-2"
+        sessionCwd="/home/user/b"
+        jobCount={0}
+        loadGhostty={harness.loadGhostty}
+      />,
+    );
+
+    await waitFor(() => expect(mock.terminalOpen).toHaveBeenCalledTimes(2));
+    expect(mock.terminalClose).toHaveBeenCalledWith("term-a");
+    expect(mock.terminalAttach).not.toHaveBeenCalled();
+  });
+
+  it("answers DA1 queries emitted in terminal-output", async () => {
+    const mock = createMockClient();
+    const harness = createFakeGhosttyHarness();
+    const encoder = new TextEncoder();
+
+    render(
+      <TerminalPanel
+        client={mock.client}
+        connected
+        active
+        sessionId="sess-1"
+        sessionCwd="/home/user/mew"
+        jobCount={0}
+        loadGhostty={harness.loadGhostty}
+      />,
+    );
+
+    await waitFor(() => expect(mock.terminalOpen).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      mock.emit("terminal-opened", { terminal_id: "term-da1" });
+      mock.emit("terminal-output", {
+        terminal_id: "term-da1",
+        bytes: Array.from(encoder.encode("\x1b[0c")),
+      });
+    });
+
+    expect(mock.terminalInput).toHaveBeenCalledTimes(1);
+    const call = mock.terminalInput.mock.calls[0];
+    if (!call) throw new Error("expected terminalInput DA1 reply");
+    expect(call[0]).toBe("term-da1");
+    expect(Array.from(call[1] as Uint8Array)).toEqual(Array.from(encoder.encode("\x1b[?62;22c")));
+  });
+});
+
+describe("createDeviceAttributeResponder", () => {
+  const enc = new TextEncoder();
+
+  it("responds to DA1 and DA2 queries", () => {
+    const scan = createDeviceAttributeResponder();
+    expect(scan(enc.encode("\x1b[c"))).toEqual(["\x1b[?62;22c"]);
+    expect(scan(enc.encode("\x1b[0c"))).toEqual(["\x1b[?62;22c"]);
+    expect(scan(enc.encode("\x1b[>c"))).toEqual(["\x1b[>1;10;0c"]);
+    expect(scan(enc.encode("\x1b[>0c"))).toEqual(["\x1b[>1;10;0c"]);
+  });
+
+  it("handles queries split across chunks", () => {
+    const scan = createDeviceAttributeResponder();
+    expect(scan(enc.encode("prefix\x1b["))).toEqual([]);
+    expect(scan(enc.encode("0csuffix"))).toEqual(["\x1b[?62;22c"]);
+    expect(scan(enc.encode("\x1b"))).toEqual([]);
+    expect(scan(enc.encode("[>"))).toEqual([]);
+    expect(scan(enc.encode("0c"))).toEqual(["\x1b[>1;10;0c"]);
+  });
+
+  it("ignores non-matching CSI sequences", () => {
+    const scan = createDeviceAttributeResponder();
+    expect(scan(enc.encode("\x1b[1c\x1b[?c\x1b[0m\x1b[6n\x1b[0>c"))).toEqual([]);
   });
 });

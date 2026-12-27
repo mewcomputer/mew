@@ -23,15 +23,15 @@ const controls = { code: { copy: true, download: false } };
 function fileStyle(path: string): { icon: LucideIcon; color: string } {
   const extension = path.split(".").pop()?.toLowerCase();
   if (["json", "jsonl", "yml", "yaml", "toml"].includes(extension ?? "")) {
-    return { icon: FileJson2, color: "#5ecb71" };
+    return { icon: FileJson2, color: "var(--color-text-success)" };
   }
   if (["ts", "tsx", "js", "jsx", "mjs", "cjs"].includes(extension ?? "")) {
-    return { icon: FileCode2, color: "#69b1ff" };
+    return { icon: FileCode2, color: "var(--color-text-accent)" };
   }
   if (["rs", "go", "py", "rb", "java", "c", "cpp"].includes(extension ?? "")) {
-    return { icon: FileCode2, color: "#ffa359" };
+    return { icon: FileCode2, color: "var(--color-text-warning)" };
   }
-  return { icon: FileText, color: "#a3a3a3" };
+  return { icon: FileText, color: "var(--color-text-muted)" };
 }
 
 function FileChip({ path, label }: { path: string; label: string }) {

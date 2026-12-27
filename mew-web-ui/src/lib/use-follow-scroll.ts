@@ -21,6 +21,7 @@ export function useFollowScroll<T extends HTMLElement>(dependencies: unknown[]) 
     setAttachedElement((version) => version + 1);
   }, []);
   const pinned = useRef(true);
+  const programmaticScroll = useRef(false);
   const held = useRef<{ height: number } | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [nearTop, setNearTop] = useState(false);
@@ -45,13 +46,20 @@ export function useFollowScroll<T extends HTMLElement>(dependencies: unknown[]) 
     const stopFollowing = (event: WheelEvent) => {
       if (event.deltaY < 0) {
         pinned.current = false;
+        programmaticScroll.current = false;
         setAtBottom(false);
       }
     };
     element.addEventListener("wheel", stopFollowing, { passive: true });
     // A counter of real scroll events, so callers can tell "the reader moved"
     // apart from "our own re-pin moved".
-    const bump = () => setScrollTick((tick) => tick + 1);
+    const bump = () => {
+      if (programmaticScroll.current) {
+        programmaticScroll.current = false;
+        return;
+      }
+      setScrollTick((tick) => tick + 1);
+    };
     element.addEventListener("scroll", bump, { passive: true });
     return () => {
       element.removeEventListener("scroll", measure);
@@ -98,12 +106,18 @@ export function useFollowScroll<T extends HTMLElement>(dependencies: unknown[]) 
     }
 
     if (!pinned.current) return;
+    const prevTop = element.scrollTop;
     element.scrollTop = element.scrollHeight;
+    if (element.scrollTop !== prevTop) programmaticScroll.current = true;
     // Virtual rows, fonts, and images can settle a frame later and push the
     // bottom down again, so re-pin once the browser has laid the frame out.
     const frame = requestAnimationFrame(() => {
       const node = ref.current;
-      if (node && pinned.current) node.scrollTop = node.scrollHeight;
+      if (node && pinned.current) {
+        const before = node.scrollTop;
+        node.scrollTop = node.scrollHeight;
+        if (node.scrollTop !== before) programmaticScroll.current = true;
+      }
     });
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps

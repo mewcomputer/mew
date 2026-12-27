@@ -3,6 +3,7 @@ import { ChevronRight, Clock3, CheckCircle2, XCircle, Loader2, Copy, FilePlus } 
 import { useSessionStore, type MessagePart } from "../stores/session";
 import { cn } from "../lib/utils";
 import { CodeBlock } from "./code-block";
+import { useOptionalWorkspaceFrame } from "./workspace-frame";
 import { formatPythonForDisplay, MAX_PYTHON_DISPLAY_LENGTH } from "../lib/python-display";
 import { describePythonCalls, parsePythonCalls } from "../lib/python-calls";
 
@@ -630,11 +631,27 @@ function StateIcon({ state }: { state: ToolPart["state"] }) {
 function ToolInputDetail({ input }: { input: Record<string, unknown> }) {
   // The expanded detail is where the exact path matters; the row compacts it.
   const path = inputPath(input);
+  const frame = useOptionalWorkspaceFrame();
+
+  const header = path ? (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0 break-all font-mono text-[10px] text-muted-foreground">{path}</div>
+      {frame && (
+        <button
+          type="button"
+          onClick={() => frame.openWorkbenchFile(path)}
+          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-text-accent hover:bg-accent"
+        >
+          Open file
+        </button>
+      )}
+    </div>
+  ) : null;
 
   if (isStringEdit(input)) {
     return (
       <div className="mt-1 space-y-1">
-        {path && <div className="break-all font-mono text-[10px] text-muted-foreground">{path}</div>}
+        {header}
         <Diff oldStr={String(input.old_string)} newStr={String(input.new_string)} />
       </div>
     );
@@ -643,7 +660,7 @@ function ToolInputDetail({ input }: { input: Record<string, unknown> }) {
   const text = String(input.text);
   return (
     <div className="mt-1 space-y-1">
-      {path && <div className="break-all font-mono text-[10px] text-muted-foreground">{path}</div>}
+      {header}
       <div className="flex items-center gap-2 text-muted-foreground">
         <FilePlus className="h-3 w-3" aria-hidden="true" />
         <span>Write {text.length} characters</span>
