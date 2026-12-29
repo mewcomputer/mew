@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState, useEffect, useRef, type ReactNode } from "react";
 import {
+  Bot,
   Folder,
   GitBranch,
   GitPullRequest,
@@ -10,12 +11,14 @@ import {
   X,
   XCircle,
   Globe,
+  LayoutPanelLeft,
   type LucideIcon,
 } from "lucide-react";
 import { useSessionStore, type SubagentInfo, type JobInfo } from "../stores/session";
 import { cn } from "../lib/utils";
 import type { GitEntry } from "@mew/web-client";
 import { useIsMobile } from "../hooks/use-mobile";
+import { useWorkbenchWindowEvents } from "../hooks/use-workbench-events";
 import {
   createWorkbenchTab,
   DEFAULT_WORKBENCH_TABS,
@@ -32,7 +35,8 @@ import { FileTreePanel, ChangesPanel } from "./file-tree";
 import { isMarkdownPath } from "./file-workbench";
 import { BrowserPanel } from "./browser-panel";
 import { TerminalPanel } from "./terminal-panel";
-import { ArtifactFrame, collectArtifactVersions, isSafeArtifactUrl } from "./artifact-frame";
+import { ArtifactFrame, collectArtifactVersions } from "./artifact-frame";
+import { PluginPanelFrame } from "./plugin-panel-frame";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FrameWorkbenchTitlebar, useOptionalWorkspaceFrame } from "./workspace-frame";
@@ -40,6 +44,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { SubagentIdenticon } from "./subagent-identicon";
 
 const SubagentConversation = lazy(() => import("./subagent-conversation"));
+const ChildSessionTab = lazy(() => import("./child-session-tab"));
 
 const NEW_TAB_TOOLS: ReadonlyArray<{
   kind: WorkbenchTabKind;
@@ -98,6 +103,7 @@ export function RightRail({
     else setSelectedWorkbenchTabs(workbenchTabsReducer(selectedWorkbenchTabs, action));
   };
   const subagents = useSessionStore((s) => s.subagents);
+  const pluginPanels = useSessionStore((s) => s.pluginPanels);
   const flaggedFiles = useSessionStore((s) => s.flaggedFiles);
   const jobs = useSessionStore((s) => s.jobs);
   const connected = useSessionStore((s) => s.connectionState === "connected");
@@ -157,76 +163,14 @@ export function RightRail({
     }
   };
 
-  const openFileRef = useRef(openChangedFile);
-  openFileRef.current = openChangedFile;
-  const openChangeRef = useRef(onOpenChange);
-  openChangeRef.current = onOpenChange;
-  useEffect(() => {
-    const receive = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string | null; path?: string }>).detail;
-      if (!detail?.path || detail.sessionId !== sessionId) return;
-      openChangeRef.current(true);
-      openFileRef.current(detail.path, true);
-    };
-    window.addEventListener("mew:open-file", receive);
-    return () => window.removeEventListener("mew:open-file", receive);
-  }, [sessionId]);
-
-  const tabsStateRef = useRef(selectedWorkbenchTabs);
-  tabsStateRef.current = selectedWorkbenchTabs;
-  const applyActionRef = useRef(applyWorkbenchAction);
-  applyActionRef.current = applyWorkbenchAction;
-  useEffect(() => {
-    const receive = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        sessionId?: string | null;
-        title?: string;
-        url?: string;
-        sourcePath?: string;
-        version?: number;
-      }>).detail;
-      if (!isSafeArtifactUrl(detail?.url)) return;
-      if (detail.sessionId != null && detail.sessionId !== sessionId) return;
-      openChangeRef.current(true);
-      const existing = tabsStateRef.current.tabs.find(
-        (tab) =>
-          tab.kind === "artifact" &&
-          ((detail.sourcePath && tab.payload?.sourcePath === detail.sourcePath) ||
-            tab.payload?.url === detail.url),
-      );
-      if (existing) {
-        applyActionRef.current({
-          type: "update",
-          id: existing.id,
-          patch: {
-            title: detail.title?.trim() || existing.title,
-            payload: {
-              ...existing.payload,
-              url: detail.url,
-              sourcePath: detail.sourcePath ?? existing.payload?.sourcePath,
-              version: detail.version ?? existing.payload?.version,
-            },
-          },
-        });
-        applyActionRef.current({ type: "select", id: existing.id });
-        return;
-      }
-      applyActionRef.current({
-        type: "add",
-        tab: createWorkbenchTab("artifact", {
-          title: detail.title?.trim() || "Artifact",
-          sessionId: sessionId ?? undefined,
-          payload: {
-            url: detail.url,
-            sourcePath: detail.sourcePath,
-            version: detail.version,
-          },
-        }),
-      });
-    };
-    window.addEventListener("mew:open-artifact", receive);
-    return () => window.removeEventListener("mew:open-artifact", receive);
-  }, [sessionId]);
+  useWorkbenchWindowEvents({
+    sessionId,
+    pluginPanels,
+    tabsState: selectedWorkbenchTabs,
+    applyAction: applyWorkbenchAction,
+    onOpenChange,
+    openChangedFile,
+  });
 
   // When the Files or Changes tab is opened, enable workspace watching so
   // fs_changed events keep the listings/git status live. Stop watching
@@ -353,8 +297,25 @@ export function RightRail({
                 className="h-7 gap-1.5 rounded-md border-0 px-2 text-[11px] font-normal text-muted-foreground shadow-none hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                {tab.status && tab.status !== "idle" && (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full",
+                      tab.status === "running" && "animate-pulse bg-blue-500",
+                      tab.status === "attention" && "bg-amber-500",
+                      tab.status === "error" && "bg-destructive",
+                    )}
+                  />
+                )}
                 <span className="max-w-32 truncate">{tab.title}</span>
-                {count > 0 && <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary/10 px-1 text-[9px] text-primary">{count}</span>}
+                {tab.payload?.badge ? (
+                  <span className="flex h-4 max-w-16 min-w-4 items-center justify-center truncate rounded-full bg-primary/10 px-1 text-[9px] text-primary">
+                    {tab.payload.badge}
+                  </span>
+                ) : count > 0 ? (
+                  <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary/10 px-1 text-[9px] text-primary">{count}</span>
+                ) : null}
               </TabsTrigger>
               {tab.closable && (
                 <button
@@ -471,6 +432,33 @@ export function RightRail({
                 </button>;
               })}
             </div>
+            {pluginPanels.length > 0 && (
+              <div className="mt-6">
+                <h2 className="mb-3 text-xs font-medium">Panels</h2>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                  {pluginPanels.map((panel) => (
+                    <button
+                      key={`${panel.extension}/${panel.panel_id}`}
+                      type="button"
+                      title={`${panel.extension}: ${panel.title}`}
+                      className="flex h-9 min-w-0 items-center gap-2 rounded-md bg-muted/35 px-2.5 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => {
+                        const next = createWorkbenchTab("plugin-panel", {
+                          title: panel.title,
+                          sessionId: sessionId ?? undefined,
+                          payload: { extension: panel.extension, panelId: panel.panel_id },
+                        });
+                        if (tab.id !== "launcher" && !tab.payload?.url) applyWorkbenchAction({ type: "update", id: tab.id, patch: next });
+                        else applyWorkbenchAction({ type: "add", tab: next });
+                      }}
+                    >
+                      <LayoutPanelLeft className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{panel.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>}
         />;
       case "artifact": {
@@ -500,6 +488,30 @@ export function RightRail({
               })
             }
           />
+        );
+      }
+      case "plugin-panel":
+        return (
+          <PluginPanelFrame
+            extension={tab.payload?.extension ?? ""}
+            panelId={tab.payload?.panelId ?? ""}
+            sessionId={sessionId}
+            title={tab.title}
+          />
+        );
+      case "subagent": {
+        const parentId = tab.payload?.parentSessionId ?? sessionId ?? "";
+        const childSessionId = tab.payload?.childSessionId ?? "";
+        if (!parentId || !childSessionId) return null;
+        return (
+          <Suspense fallback={<p role="status" className="p-3 text-xs text-muted-foreground">Loading worker history…</p>}>
+            <ChildSessionTab
+              parentId={parentId}
+              childSessionId={childSessionId}
+              title={tab.title}
+              active={open && selectedWorkbenchTab?.id === tab.id}
+            />
+          </Suspense>
         );
       }
       case "file":
@@ -678,6 +690,10 @@ function workbenchTabMeta(kind: WorkbenchTabKind): {
       return { label: "Browser", icon: Globe };
     case "artifact":
       return { label: "Artifact", icon: Globe };
+    case "plugin-panel":
+      return { label: "Panel", icon: LayoutPanelLeft };
+    case "subagent":
+      return { label: "Subagent", icon: Bot };
     case "terminal":
       return { label: "Terminal", icon: Terminal };
     case "file":

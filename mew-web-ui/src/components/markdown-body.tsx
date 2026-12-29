@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileCode2, FileJson2, FileText, type LucideIcon } from "lucide-react";
+import { FileCode2, FileJson2, FileText, LayoutPanelLeft, type LucideIcon } from "lucide-react";
 import { Markdown, type IslandData } from "@pierre/words/react";
 import { createHighlightsPlugin } from "@pierre/words/highlights";
 import { createMermaidPlugin } from "@pierre/words/mermaid";
@@ -67,6 +67,50 @@ function FileRef({ path, label }: { path: string; label: string }) {
   return <FileChip path={path} label={label} />;
 }
 
+function PanelChip({ extension, panelId, label }: { extension: string; panelId: string; label: string }) {
+  const sessionId = useSessionStore((state) => state.sessionId);
+  return (
+    <button
+      type="button"
+      title={`Open panel ${extension}/${panelId}`}
+      aria-label={`Open panel ${label}`}
+      onClick={() =>
+        window.dispatchEvent(
+          new CustomEvent("mew:open-panel", {
+            detail: { sessionId, extension, panelId, title: label },
+          }),
+        )
+      }
+      className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 align-[-2px] text-foreground hover:bg-muted focus-visible:bg-muted"
+    >
+      <LayoutPanelLeft className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
+/**
+ * Rewrite markdown links `[label](mew://panel/<extension>/<panel_id>)` into
+ * inline `:panel` islands outside fenced code blocks and inline code spans so
+ * custom panel links remain clickable even if the markdown renderer sanitizes
+ * `mew://` URL schemes.
+ */
+function rewritePanelLinks(markdown: string): string {
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
+  return segments
+    .map((segment, index) => {
+      if (index % 2 === 1) return segment;
+      return segment.replace(
+        /\[([^\]]+)\]\(mew:\/\/panel\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\)/g,
+        (_match, label: string, extension: string, panelId: string) => {
+          const safeLabel = label.replace(/[[\]]/g, "");
+          return `:panel[${safeLabel}]{extension="${extension}" panel="${panelId}"}`;
+        },
+      );
+    })
+    .join("");
+}
+
 const islands = {
   file: {
     inline: true,
@@ -75,6 +119,16 @@ const islands = {
       if (!path) return null;
       const label = typeof data.label === "string" ? data.label : path;
       return <FileRef path={path} label={label} />;
+    },
+  },
+  panel: {
+    inline: true,
+    render: (data: IslandData) => {
+      const extension = typeof data.extension === "string" ? data.extension : "";
+      const panelId = typeof data.panel === "string" ? data.panel : "";
+      if (!extension || !panelId) return null;
+      const label = typeof data.label === "string" ? data.label : panelId;
+      return <PanelChip extension={extension} panelId={panelId} label={label} />;
     },
   },
 };
@@ -97,7 +151,7 @@ export function MarkdownBody({
         lineNumbers={false}
         islands={islands}
       >
-        {children}
+        {rewritePanelLinks(children)}
       </Markdown>
     </div>
   );

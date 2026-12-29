@@ -81,6 +81,7 @@ export class MewClient {
     protocolVersion = 0;
     sessionId = null;
     confirmedSessions = new Set();
+    childStreamSubscriptions = new Map();
     browserFocusPreflight = null;
     /** Messages currently projected from the most recent history pages. */
     sessionHistoryMessages = [];
@@ -199,6 +200,7 @@ export class MewClient {
         this.ws = null;
         this.openPromise = null;
         this.confirmedSessions.clear();
+        this.childStreamSubscriptions.clear();
         this.browserFocusPreflight = null;
         this.protocolVersion = 0;
         this.scopedSessionFailures = false;
@@ -638,6 +640,121 @@ export class MewClient {
     /** List skill and subagent definitions for the inline @ picker. */
     listMentionCandidates() {
         return this.awaitEvent("mention-candidates", { type: "list_mention_candidates" }, (data) => data);
+    }
+    /** List dynamically registered plugin slash commands. */
+    listPluginCommands() {
+        return this.awaitEvent("plugin-commands", { type: "list_plugin_commands" }, (data) => data.commands);
+    }
+    awaitMatchingEvent(event, message, timeoutMs, timeoutLabel, match) {
+        const signal = this.connectionLifetime?.signal;
+        return new Promise((resolve, reject) => {
+            const cleanup = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onAbort);
+                this.off(event, listener);
+            };
+            const listener = ((...args) => {
+                const result = match(...args);
+                if (result === null)
+                    return;
+                cleanup();
+                if (result.ok)
+                    resolve(result.value);
+                else
+                    reject(new Error(result.error));
+            });
+            const onAbort = () => {
+                cleanup();
+                reject(signal?.reason instanceof Error ? signal.reason : new Error("The daemon disconnected."));
+            };
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error(`Timeout waiting for ${timeoutLabel}`));
+            }, timeoutMs);
+            signal?.addEventListener("abort", onAbort, { once: true });
+            this.on(event, listener);
+            try {
+                this.send(message);
+            }
+            catch (error) {
+                cleanup();
+                reject(error);
+            }
+        });
+    }
+    /** Execute a plugin-registered slash command in the given session context. */
+    executePluginCommand(sessionId, name, args, requestId = `pcmd_${Date.now()}_${Math.random().toString(36).slice(2)}`) {
+        return this.awaitMatchingEvent("plugin-command-result", { type: "execute_plugin_command", session_id: sessionId, name, args, request_id: requestId }, 10_000, `plugin command ${name}`, (data) => {
+            if (data.session_id !== sessionId || data.request_id !== requestId)
+                return null;
+            return data.error ? { ok: false, error: data.error } : { ok: true, value: data.output ?? "" };
+        });
+    }
+    /** List sandboxed HTML UI panels declared by enabled extensions. */
+    listPluginPanels() {
+        return this.awaitEvent("plugin-panels", { type: "list_plugin_panels" }, (data) => data.panels);
+    }
+    /** Read the HTML entry file for an extension UI panel. */
+    readPluginPanel(extension, panelId, requestId = `ppanel_${Date.now()}_${Math.random().toString(36).slice(2)}`) {
+        return this.awaitMatchingEvent("plugin-panel-content", { type: "read_plugin_panel", extension, panel_id: panelId, request_id: requestId }, 10_000, `plugin panel ${extension}/${panelId}`, (data) => {
+            if (data.extension !== extension || data.panel_id !== panelId || data.request_id !== requestId)
+                return null;
+            return data.error ? { ok: false, error: data.error } : { ok: true, value: data.html ?? "" };
+        });
+    }
+    /** Forward an action payload from a panel iframe to its owning extension. */
+    sendPluginPanelAction(extension, panelId, sessionId, payload, requestId = `paction_${Date.now()}_${Math.random().toString(36).slice(2)}`) {
+        return this.awaitMatchingEvent("plugin-panel-action-result", { type: "plugin_panel_action", extension, panel_id: panelId, session_id: sessionId, request_id: requestId, payload }, 10_000, `panel action ${extension}/${panelId}`, (data) => {
+            if (data.extension !== extension || data.panel_id !== panelId || data.request_id !== requestId)
+                return null;
+            return data.error ? { ok: false, error: data.error } : { ok: true, value: data.result };
+        });
+    }
+    /** Subscribe or unsubscribe to live per-token events from a persistent child session.
+     * Ref-counted per `(sessionId, childSessionId)` so overlapping views (e.g. a panel
+     * and a child tab) do not cancel each other's stream prematurely. */
+    subscribeChildSession(sessionId, childSessionId, subscribe) {
+        const key = `${sessionId}\0${childSessionId}`;
+        const current = this.childStreamSubscriptions.get(key) ?? 0;
+        if (subscribe) {
+            this.childStreamSubscriptions.set(key, current + 1);
+            if (current === 0) {
+                this.send({
+                    type: "subscribe_child_session",
+                    session_id: sessionId,
+                    child_session_id: childSessionId,
+                    subscribe: true,
+                });
+            }
+            return;
+        }
+        if (current <= 0)
+            return;
+        if (current === 1) {
+            this.childStreamSubscriptions.delete(key);
+            this.send({
+                type: "subscribe_child_session",
+                session_id: sessionId,
+                child_session_id: childSessionId,
+                subscribe: false,
+            });
+        }
+        else {
+            this.childStreamSubscriptions.set(key, current - 1);
+        }
+    }
+    /** Send a direct follow-up prompt to a persistent child session owned by `sessionId`. */
+    promptChildSession(sessionId, childSessionId, text, requestId = `pchild_${Date.now()}_${Math.random().toString(36).slice(2)}`) {
+        return this.awaitMatchingEvent("subagent-message-receipt", { type: "prompt_child_session", session_id: sessionId, child_session_id: childSessionId, request_id: requestId, text }, 10_000, `child session prompt ${childSessionId}`, (receipt) => {
+            if (receipt.session_id !== sessionId
+                || receipt.child_session_id !== childSessionId
+                || receipt.request_id !== requestId) {
+                return null;
+            }
+            if (receipt.status === "accepted")
+                return { ok: true, value: undefined };
+            return { ok: false, error: receipt.message ?? `prompt ${receipt.status}` };
+        });
     }
     /** Switch the active session to a different model. Resolves when the
      *  daemon confirms via `model-switched`. */
@@ -1241,6 +1358,70 @@ export class MewClient {
                 break;
             case "mention_candidates":
                 this.emit("mention-candidates", { skills: msg.skills, subagents: msg.subagents });
+                break;
+            case "plugin_commands":
+                this.emit("plugin-commands", { commands: msg.commands });
+                break;
+            case "plugin_command_result":
+                this.emit("plugin-command-result", {
+                    session_id: msg.session_id,
+                    request_id: msg.request_id,
+                    output: msg.output ?? null,
+                    error: msg.error ?? null,
+                });
+                break;
+            case "plugin_panels":
+                this.emit("plugin-panels", { panels: msg.panels });
+                break;
+            case "plugin_panel_content":
+                this.emit("plugin-panel-content", {
+                    extension: msg.extension,
+                    panel_id: msg.panel_id,
+                    request_id: msg.request_id,
+                    html: msg.html ?? null,
+                    error: msg.error ?? null,
+                });
+                break;
+            case "plugin_panel_action_result":
+                this.emit("plugin-panel-action-result", {
+                    extension: msg.extension,
+                    panel_id: msg.panel_id,
+                    request_id: msg.request_id,
+                    result: msg.result,
+                    error: msg.error ?? null,
+                });
+                break;
+            case "plugin_panel_event":
+                this.emit("plugin-panel-event", {
+                    extension: msg.extension,
+                    panel_id: msg.panel_id,
+                    session_id: msg.session_id ?? null,
+                    payload: msg.payload,
+                });
+                break;
+            case "plugin_panel_open":
+                this.emit("plugin-panel-open", {
+                    extension: msg.extension,
+                    panel_id: msg.panel_id,
+                    session_id: msg.session_id ?? null,
+                    title: msg.title ?? null,
+                });
+                break;
+            case "plugin_panel_status":
+                this.emit("plugin-panel-status", {
+                    extension: msg.extension,
+                    panel_id: msg.panel_id,
+                    session_id: msg.session_id ?? null,
+                    status: msg.status,
+                    badge: msg.badge ?? null,
+                });
+                break;
+            case "child_session_stream":
+                this.emit("child-session-stream", {
+                    session_id: msg.session_id,
+                    child_session_id: msg.child_session_id,
+                    event: msg.event,
+                });
                 break;
             case "model_switched":
                 this.emit("model-switched", {

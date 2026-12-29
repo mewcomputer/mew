@@ -38,7 +38,7 @@ const THEME_VAR_NAMES = [
   "--cyan-bg",
 ];
 
-function collectThemePayload() {
+export function collectThemePayload() {
   const root = document.documentElement;
   const computed = getComputedStyle(root);
   const vars: Record<string, string> = {};

@@ -9,6 +9,8 @@ import type {
   PermissionDecision,
   ModelInfo,
   MentionCandidate,
+  PluginSlashCommand,
+  PluginPanelInfo,
   SessionInfo,
   SessionHistoryPage,
   Message,
@@ -381,6 +383,8 @@ interface SessionState {
   availableModels: ModelInfo[];
   mentionSkills: MentionCandidate[];
   mentionSubagents: MentionCandidate[];
+  pluginSlashCommands: PluginSlashCommand[];
+  pluginPanels: PluginPanelInfo[];
   currentModel: string | null;
   currentProvider: string | null;
   currentThinkingVariant: string | null;
@@ -473,6 +477,9 @@ interface SessionState {
 
   setAvailableModels: (models: ModelInfo[]) => void;
   setMentionCandidates: (skills: MentionCandidate[], subagents: MentionCandidate[]) => void;
+  setPluginSlashCommands: (commands: PluginSlashCommand[]) => void;
+  setPluginPanels: (panels: PluginPanelInfo[]) => void;
+  executePluginCommand: (name: string, args: string) => Promise<void>;
   setCurrentModel: (provider: string, model: string) => void;
   setCurrentThinkingVariant: (variant: string | null) => void;
   setCurrentPersona: (name: string | null) => void;
@@ -642,6 +649,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   availableModels: [],
   mentionSkills: [],
   mentionSubagents: [],
+  pluginSlashCommands: [],
+  pluginPanels: [],
   currentModel: null,
   currentProvider: null,
   currentThinkingVariant: null,
@@ -1204,6 +1213,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     }),
   setMentionCandidates: (skills, subagents) => set({ mentionSkills: skills, mentionSubagents: subagents }),
+  setPluginSlashCommands: (commands) => set({ pluginSlashCommands: commands }),
+  setPluginPanels: (panels) => set({ pluginPanels: panels }),
+  executePluginCommand: async (name, args) => {
+    const client = getClient();
+    const sessionId = useSessionStore.getState().sessionId;
+    if (!client || !sessionId) return;
+    try {
+      const output = await client.executePluginCommand(sessionId, name, args);
+      if (output) useSessionStore.getState().onSlashResult(output);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      useSessionStore.getState().onSlashResult(`plugin command error: ${msg}`);
+    }
+  },
 
   setCurrentModel: (provider, model) =>
     set((state) => {
@@ -1837,6 +1860,8 @@ export function bridgeClientToStore(client: MewClient): () => void {
     void client.listModels().catch(() => {});
     void client.listPersonas().catch(() => {});
     void client.listMentionCandidates?.().catch(() => {});
+    void client.listPluginCommands?.().catch(() => {});
+    void client.listPluginPanels?.().catch(() => {});
   });
 
   on("provider", (ev) => store.getState().onProviderEvent(ev));
@@ -1897,6 +1922,29 @@ export function bridgeClientToStore(client: MewClient): () => void {
 
   on("model-list", (data) => store.getState().setAvailableModels(data.models));
   on("mention-candidates", (data) => store.getState().setMentionCandidates(data.skills, data.subagents));
+  on("plugin-commands", (data) => store.getState().setPluginSlashCommands(data.commands));
+  on("plugin-panels", (data) => store.getState().setPluginPanels(data.panels));
+  on("plugin-panel-open", (data) => {
+    window.dispatchEvent(new CustomEvent("mew:open-panel", {
+      detail: {
+        extension: data.extension,
+        panelId: data.panel_id,
+        title: data.title ?? undefined,
+        sessionId: data.session_id ?? undefined,
+      },
+    }));
+  });
+  on("plugin-panel-status", (data) => {
+    window.dispatchEvent(new CustomEvent("mew:panel-status", {
+      detail: {
+        extension: data.extension,
+        panelId: data.panel_id,
+        sessionId: data.session_id ?? undefined,
+        status: data.status,
+        badge: data.badge ?? undefined,
+      },
+    }));
+  });
   on("model-switched", (data) =>
     store.getState().setCurrentModel(data.provider, data.model),
   );

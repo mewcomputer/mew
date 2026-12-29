@@ -3,6 +3,8 @@ export type WorkbenchTabKind =
   | "jobs"
   | "browser"
   | "artifact"
+  | "plugin-panel"
+  | "subagent"
   | "terminal"
   | "file"
   | "changes"
@@ -39,6 +41,11 @@ export interface WorkbenchTab {
     jobId?: string;
     sourcePath?: string;
     version?: number;
+    extension?: string;
+    panelId?: string;
+    badge?: string;
+    childSessionId?: string;
+    parentSessionId?: string;
     files?: FileWorkbenchState;
   };
 }
@@ -130,6 +137,8 @@ export function isWorkbenchTabKind(value: unknown): value is WorkbenchTabKind {
     || value === "jobs"
     || value === "browser"
     || value === "artifact"
+    || value === "plugin-panel"
+    || value === "subagent"
     || value === "terminal"
     || value === "file"
     || value === "changes"
@@ -185,6 +194,22 @@ function defaultTabForKind(kind: WorkbenchTabKind): WorkbenchTab {
         title: "Artifact",
         closable: true,
         payload: { url: "" },
+      };
+    case "plugin-panel":
+      return {
+        id: "plugin-panel-1",
+        kind,
+        title: "Panel",
+        closable: true,
+        payload: { extension: "", panelId: "" },
+      };
+    case "subagent":
+      return {
+        id: "subagent-1",
+        kind,
+        title: "Subagent",
+        closable: true,
+        payload: { childSessionId: "" },
       };
     case "terminal":
       return { id: "terminal-1", kind, title: "Terminal", closable: true };

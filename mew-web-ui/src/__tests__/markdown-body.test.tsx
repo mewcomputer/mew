@@ -99,4 +99,29 @@ describe("file references", () => {
       expect(mermaidHost?.querySelector("svg")).toBeTruthy();
     });
   });
+
+  it("renders mew://panel links and :panel islands as chips dispatching mew:open-panel", async () => {
+    useSessionStore.setState({ sessionId: "chat", connectionState: "connected" });
+    const opened: Array<{ extension: string; panelId: string; title?: string }> = [];
+    const listener = (event: Event) => {
+      opened.push((event as CustomEvent<{ extension: string; panelId: string; title?: string }>).detail);
+    };
+    window.addEventListener("mew:open-panel", listener);
+    try {
+      render(
+        <MarkdownBody highlight>
+          {"Open [Swarm Link](mew://panel/swarm/overview) or :panel[Swarm Island]{extension=\"swarm\" panel=\"board\"} and ignore `[code](mew://panel/swarm/ignored)`"}
+        </MarkdownBody>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Open panel Swarm Link" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open panel Swarm Island" }));
+      expect(opened).toEqual([
+        expect.objectContaining({ extension: "swarm", panelId: "overview", title: "Swarm Link" }),
+        expect.objectContaining({ extension: "swarm", panelId: "board", title: "Swarm Island" }),
+      ]);
+      expect(screen.getByText("[code](mew://panel/swarm/ignored)").tagName).toBe("CODE");
+    } finally {
+      window.removeEventListener("mew:open-panel", listener);
+    }
+  });
 });

@@ -1,16 +1,13 @@
-import { useEffect, useState } from "react";
 import { ChevronLeft, RotateCw } from "lucide-react";
-import type { MewClientEvents } from "@mew/web-client";
 import { getClient } from "../lib/client-ref";
 import {
   useSessionStore,
   EMPTY_SUBAGENT_DRAFT,
   sendSubagentGuidance,
   subagentDraftKey,
-  wireMessageToChatMessage,
-  type ChatMessage,
   type SubagentInfo,
 } from "../stores/session";
+import { useChildSessionHistory } from "../hooks/use-child-session-history";
 import { Button } from "./ui/button";
 import { MessageItem } from "./message-item";
 import { SubagentIdenticon } from "./subagent-identicon";
@@ -27,48 +24,14 @@ export default function SubagentConversation({ parentId, agent, active, onBack }
   const draft = useSessionStore((s) => s.subagentDrafts.get(draftKey) ?? EMPTY_SUBAGENT_DRAFT);
   const setDraft = useSessionStore((s) => s.setSubagentDraft);
   const attached = useSessionStore((s) => s.connectionState === "connected" && s.confirmedSessionId === parentId);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [refresh, setRefresh] = useState(0);
-
-  useEffect(() => {
-    const client = getClient();
-    if (!active || !attached || !client?.isSessionAttached(parentId)) {
-      setLoading(false);
-      return;
-    }
-    const requestId = crypto.randomUUID();
-    const cleanup = () => {
-      clearTimeout(timer);
-      client.off("subagent-history", onHistory);
-    };
-    const fail = (message: string) => {
-      cleanup();
-      setLoading(false);
-      setHistoryError(message);
-    };
-    const onHistory: MewClientEvents["subagent-history"] = (history) => {
-      if (history.session_id !== parentId || history.child_session_id !== childId || history.request_id !== requestId) return;
-      if (history.error) {
-        fail(history.error);
-        return;
-      }
-      cleanup();
-      setLoading(false);
-      setMessages(history.messages.map(wireMessageToChatMessage).filter((message) => message.parts.length > 0 || message.assistantMeta));
-    };
-    const timer = setTimeout(() => fail("The agent history did not load. Refresh to try again."), 10000);
-    setLoading(true);
-    setHistoryError(null);
-    client.on("subagent-history", onHistory);
-    try {
-      client.readSubagentHistory(parentId, childId, requestId);
-    } catch (error) {
-      fail(error instanceof Error ? error.message : "Could not load the agent history.");
-    }
-    return cleanup;
-  }, [active, attached, parentId, childId, refresh, agent.status, draft.savedRequestId]);
+  const triggerKey = `${agent.status}:${draft.savedRequestId ?? ""}`;
+  const { messages, loading, error: historyError, refresh } = useChildSessionHistory({
+    parentId,
+    childSessionId: childId,
+    active,
+    attached,
+    triggerKey,
+  });
 
   const canSend = active && attached && agent.status === "running";
   const sending = draft.submission?.status === "sending";
@@ -88,7 +51,7 @@ export default function SubagentConversation({ parentId, agent, active, onBack }
         </Button>
         <SubagentIdenticon seed={agent.childSessionId || agent.displayName || agent.parentCallId} size={16} />
         <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{name}</h2>
-        <Button type="button" size="icon-sm" variant="ghost" aria-label="Refresh agent history" disabled={!attached || loading} onClick={() => setRefresh((count) => count + 1)}>
+        <Button type="button" size="icon-sm" variant="ghost" aria-label="Refresh agent history" disabled={!attached || loading} onClick={() => refresh()}>
           <RotateCw />
         </Button>
       </header>

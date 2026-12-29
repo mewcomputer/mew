@@ -201,6 +201,39 @@ export type ClientMessage = {
 } | {
     type: "list_mention_candidates";
 } | {
+    type: "list_plugin_commands";
+} | {
+    type: "execute_plugin_command";
+    session_id: string;
+    name: string;
+    args: string;
+    request_id: string;
+} | {
+    type: "list_plugin_panels";
+} | {
+    type: "read_plugin_panel";
+    extension: string;
+    panel_id: string;
+    request_id: string;
+} | {
+    type: "plugin_panel_action";
+    extension: string;
+    panel_id: string;
+    session_id: string;
+    request_id: string;
+    payload: unknown;
+} | {
+    type: "subscribe_child_session";
+    session_id: string;
+    child_session_id: string;
+    subscribe: boolean;
+} | {
+    type: "prompt_child_session";
+    session_id: string;
+    child_session_id: string;
+    request_id: string;
+    text: string;
+} | {
     type: "switch_model";
     provider: string;
     model: string;
@@ -600,6 +633,17 @@ export declare function normalizeSubagentOutcome(raw: unknown): SubagentOutcome;
 export interface MentionCandidate {
     name: string;
     description: string;
+}
+/** A dynamically registered plugin slash command. */
+export interface PluginSlashCommand {
+    name: string;
+    description: string;
+}
+/** A sandboxed HTML UI panel provided by an extension. */
+export interface PluginPanelInfo {
+    extension: string;
+    panel_id: string;
+    title: string;
 }
 /** Info about a single available model, returned by `list_models`. */
 export interface ModelInfo {
@@ -1045,6 +1089,56 @@ export type ServerMessage = {
     skills: MentionCandidate[];
     subagents: MentionCandidate[];
 } | {
+    type: "plugin_commands";
+    commands: PluginSlashCommand[];
+} | {
+    type: "plugin_command_result";
+    session_id: string;
+    request_id: string;
+    output?: string;
+    error?: string;
+} | {
+    type: "plugin_panels";
+    panels: PluginPanelInfo[];
+} | {
+    type: "plugin_panel_content";
+    extension: string;
+    panel_id: string;
+    request_id: string;
+    html?: string;
+    error?: string;
+} | {
+    type: "plugin_panel_action_result";
+    extension: string;
+    panel_id: string;
+    request_id: string;
+    result?: unknown;
+    error?: string;
+} | {
+    type: "plugin_panel_event";
+    extension: string;
+    panel_id: string;
+    session_id?: string;
+    payload: unknown;
+} | {
+    type: "plugin_panel_open";
+    extension: string;
+    panel_id: string;
+    session_id?: string;
+    title?: string;
+} | {
+    type: "plugin_panel_status";
+    extension: string;
+    panel_id: string;
+    session_id?: string;
+    status: string;
+    badge?: string;
+} | {
+    type: "child_session_stream";
+    session_id: string;
+    child_session_id: string;
+    event: ProviderEventWire;
+} | {
     type: "model_switched";
     provider: string;
     model: string;
@@ -1433,6 +1527,56 @@ export interface MewClientEvents {
         skills: MentionCandidate[];
         subagents: MentionCandidate[];
     }) => void;
+    "plugin-commands": (data: {
+        commands: PluginSlashCommand[];
+    }) => void;
+    "plugin-command-result": (data: {
+        session_id: string;
+        request_id: string;
+        output: string | null;
+        error: string | null;
+    }) => void;
+    "plugin-panels": (data: {
+        panels: PluginPanelInfo[];
+    }) => void;
+    "plugin-panel-content": (data: {
+        extension: string;
+        panel_id: string;
+        request_id: string;
+        html: string | null;
+        error: string | null;
+    }) => void;
+    "plugin-panel-action-result": (data: {
+        extension: string;
+        panel_id: string;
+        request_id: string;
+        result: unknown;
+        error: string | null;
+    }) => void;
+    "plugin-panel-event": (data: {
+        extension: string;
+        panel_id: string;
+        session_id: string | null;
+        payload: unknown;
+    }) => void;
+    "plugin-panel-open": (data: {
+        extension: string;
+        panel_id: string;
+        session_id: string | null;
+        title: string | null;
+    }) => void;
+    "plugin-panel-status": (data: {
+        extension: string;
+        panel_id: string;
+        session_id: string | null;
+        status: string;
+        badge: string | null;
+    }) => void;
+    "child-session-stream": (data: {
+        session_id: string;
+        child_session_id: string;
+        event: ProviderEventWire;
+    }) => void;
     "model-switched": (data: {
         provider: string;
         model: string;
@@ -1680,6 +1824,7 @@ export declare class MewClient {
     private protocolVersion;
     private sessionId;
     private confirmedSessions;
+    private childStreamSubscriptions;
     private browserFocusPreflight;
     /** Messages currently projected from the most recent history pages. */
     private sessionHistoryMessages;
@@ -1790,6 +1935,23 @@ export declare class MewClient {
         skills: MentionCandidate[];
         subagents: MentionCandidate[];
     }>;
+    /** List dynamically registered plugin slash commands. */
+    listPluginCommands(): Promise<PluginSlashCommand[]>;
+    private awaitMatchingEvent;
+    /** Execute a plugin-registered slash command in the given session context. */
+    executePluginCommand(sessionId: string, name: string, args: string, requestId?: string): Promise<string>;
+    /** List sandboxed HTML UI panels declared by enabled extensions. */
+    listPluginPanels(): Promise<PluginPanelInfo[]>;
+    /** Read the HTML entry file for an extension UI panel. */
+    readPluginPanel(extension: string, panelId: string, requestId?: string): Promise<string>;
+    /** Forward an action payload from a panel iframe to its owning extension. */
+    sendPluginPanelAction(extension: string, panelId: string, sessionId: string, payload: unknown, requestId?: string): Promise<unknown>;
+    /** Subscribe or unsubscribe to live per-token events from a persistent child session.
+     * Ref-counted per `(sessionId, childSessionId)` so overlapping views (e.g. a panel
+     * and a child tab) do not cancel each other's stream prematurely. */
+    subscribeChildSession(sessionId: string, childSessionId: string, subscribe: boolean): void;
+    /** Send a direct follow-up prompt to a persistent child session owned by `sessionId`. */
+    promptChildSession(sessionId: string, childSessionId: string, text: string, requestId?: string): Promise<void>;
     /** Switch the active session to a different model. Resolves when the
      *  daemon confirms via `model-switched`. */
     switchModel(provider: string, model: string): Promise<{
