@@ -486,6 +486,10 @@ export interface PluginPanelInfo {
   extension: string;
   panel_id: string;
   title: string;
+  /** Optional sanitized inline SVG string rendered as a CSS mask icon. */
+  icon_svg?: string;
+  /** Optional semantic color token or `#RRGGBB` hex string. */
+  color?: string;
 }
 
 /** Info about a single available model, returned by `list_models`. */

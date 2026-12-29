@@ -1010,3 +1010,240 @@ async fn swarm_extension_orchestrates_persistent_and_ephemeral_workers_end_to_en
 
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn tasks_extension_persists_project_scoped_tasks_across_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+    let src_root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/extensions/tasks");
+    let ext_root = tmp.path().join("tasks");
+    std::fs::create_dir_all(ext_root.join("ui")).unwrap();
+    for rel in ["mew-ext.toml", "server.py", "ui/index.html", "ui/icon.svg"] {
+        std::fs::copy(src_root.join(rel), ext_root.join(rel)).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            ext_root.join("server.py"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+
+    let manifest = mew_ext_broker::parse_manifest(&ext_root.join("mew-ext.toml"))
+        .expect("tasks manifest parses and validates");
+    let ext = mew_ext_broker::DiscoveredExtension {
+        name: manifest.extension.name.clone(),
+        root: ext_root,
+        manifest,
+        scope: mew_ext_broker::ExtensionScope::Project,
+    };
+
+    let mut h = ExtensionHarness::start(
+        Vec::new(),
+        vec![ext],
+        mew_hooks::PermissionMode::Standard,
+        4,
+    )
+    .await;
+    let session_a = h
+        .server
+        .control()
+        .create_session(mew_daemon::CreateSessionOpts {
+            cwd: Some(project_dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let session_b = h
+        .server
+        .control()
+        .create_session(mew_daemon::CreateSessionOpts {
+            cwd: Some(project_dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Panel metadata includes sanitized SVG icon and emerald color.
+    h.client
+        .send_raw(
+            &mew_protocol::encode_json(&mew_protocol::ClientMessage::ListPluginPanels).unwrap(),
+        )
+        .await
+        .unwrap();
+    let panels = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), h.notify_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            mew_protocol::ServerMessage::PluginPanels { panels } => break panels,
+            _ => continue,
+        }
+    };
+    let board = panels
+        .iter()
+        .find(|p| p.extension == "tasks" && p.panel_id == "board")
+        .expect("tasks/board panel listed");
+    assert_eq!(board.color.as_deref(), Some("emerald"));
+    assert!(
+        board
+            .icon_svg
+            .as_deref()
+            .is_some_and(|s| s.starts_with("<svg") && s.ends_with("</svg>")),
+        "expected normalized svg icon, got {:?}",
+        board.icon_svg
+    );
+
+    // Session A adds a project task via panel action.
+    h.client
+        .send_raw(
+            &mew_protocol::encode_json(&mew_protocol::ClientMessage::PluginPanelAction {
+                extension: "tasks".into(),
+                panel_id: "board".into(),
+                session_id: session_a,
+                request_id: "req_add".into(),
+                payload: serde_json::json!({
+                    "op": "add",
+                    "title": "Wire panel icons",
+                    "priority": "high"
+                }),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let task_id = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), h.notify_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            mew_protocol::ServerMessage::PluginPanelActionResult {
+                request_id,
+                result,
+                error,
+                ..
+            } if request_id == "req_add" => {
+                assert!(error.is_none(), "add failed: {error:?}");
+                let r = result.unwrap();
+                assert_eq!(r["ok"], true, "add failed: {r}");
+                break r["task"]["id"].as_str().unwrap().to_string();
+            }
+            _ => continue,
+        }
+    };
+
+    // Session B (same workspace cwd) sees the same task, marks it done, and clears done.
+    h.client
+        .send_raw(
+            &mew_protocol::encode_json(&mew_protocol::ClientMessage::PluginPanelAction {
+                extension: "tasks".into(),
+                panel_id: "board".into(),
+                session_id: session_b.clone(),
+                request_id: "req_get_b".into(),
+                payload: serde_json::json!({ "op": "get_state" }),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let seen = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), h.notify_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            mew_protocol::ServerMessage::PluginPanelActionResult {
+                request_id,
+                result,
+                error,
+                ..
+            } if request_id == "req_get_b" => {
+                assert!(error.is_none(), "get_state failed: {error:?}");
+                let r = result.unwrap();
+                assert_eq!(r["ok"], true);
+                break r["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["id"] == task_id && t["title"] == "Wire panel icons");
+            }
+            _ => continue,
+        }
+    };
+    assert!(seen, "session B should see project task added in session A");
+
+    h.client
+        .send_raw(
+            &mew_protocol::encode_json(&mew_protocol::ClientMessage::PluginPanelAction {
+                extension: "tasks".into(),
+                panel_id: "board".into(),
+                session_id: session_b.clone(),
+                request_id: "req_move".into(),
+                payload: serde_json::json!({ "op": "move", "id": task_id, "status": "done" }),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), h.notify_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            mew_protocol::ServerMessage::PluginPanelActionResult {
+                request_id,
+                result,
+                error,
+                ..
+            } if request_id == "req_move" => {
+                assert!(error.is_none(), "move failed: {error:?}");
+                assert_eq!(result.unwrap()["task"]["status"], "done");
+                break;
+            }
+            _ => continue,
+        }
+    }
+
+    h.client
+        .send_raw(
+            &mew_protocol::encode_json(&mew_protocol::ClientMessage::PluginPanelAction {
+                extension: "tasks".into(),
+                panel_id: "board".into(),
+                session_id: session_b,
+                request_id: "req_clear".into(),
+                payload: serde_json::json!({ "op": "clear_done" }),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), h.notify_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            mew_protocol::ServerMessage::PluginPanelActionResult {
+                request_id,
+                result,
+                error,
+                ..
+            } if request_id == "req_clear" => {
+                assert!(error.is_none(), "clear_done failed: {error:?}");
+                let r = result.unwrap();
+                assert_eq!(r["removed"], 1);
+                assert_eq!(r["tasks"].as_array().unwrap().len(), 0);
+                break;
+            }
+            _ => continue,
+        }
+    }
+
+    h.shutdown().await;
+}

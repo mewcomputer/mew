@@ -583,6 +583,10 @@ pub struct PluginPanelDef {
     pub extension: String,
     pub panel_id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Host handle plugins receive during init. Provides session-context access.

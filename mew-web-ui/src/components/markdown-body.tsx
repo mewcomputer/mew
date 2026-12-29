@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileCode2, FileJson2, FileText, LayoutPanelLeft, type LucideIcon } from "lucide-react";
+import { FileCode2, FileJson2, FileText, type LucideIcon } from "lucide-react";
 import { Markdown, type IslandData } from "@pierre/words/react";
 import { createHighlightsPlugin } from "@pierre/words/highlights";
 import { createMermaidPlugin } from "@pierre/words/mermaid";
@@ -8,6 +8,7 @@ import dark from "@pierre/highlights/themes/pierre-dark";
 import light from "@pierre/highlights/themes/pierre-light";
 import { useSessionStore } from "../stores/session";
 import { fileExists } from "../lib/file-existence";
+import { PanelIcon } from "./panel-icon";
 import "@pierre/words/styles.css";
 
 const plugins = {
@@ -69,6 +70,9 @@ function FileRef({ path, label }: { path: string; label: string }) {
 
 function PanelChip({ extension, panelId, label }: { extension: string; panelId: string; label: string }) {
   const sessionId = useSessionStore((state) => state.sessionId);
+  const panelMeta = useSessionStore((state) =>
+    state.pluginPanels.find((p) => p.extension === extension && p.panel_id === panelId),
+  );
   return (
     <button
       type="button"
@@ -77,13 +81,13 @@ function PanelChip({ extension, panelId, label }: { extension: string; panelId: 
       onClick={() =>
         window.dispatchEvent(
           new CustomEvent("mew:open-panel", {
-            detail: { sessionId, extension, panelId, title: label },
+            detail: { sessionId, extension, panelId, title: panelMeta?.title ?? label },
           }),
         )
       }
       className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 align-[-2px] text-foreground hover:bg-muted focus-visible:bg-muted"
     >
-      <LayoutPanelLeft className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <PanelIcon iconSvg={panelMeta?.icon_svg} color={panelMeta?.color} className="h-3.5 w-3.5" />
       <span className="truncate">{label}</span>
     </button>
   );

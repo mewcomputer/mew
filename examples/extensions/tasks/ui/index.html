@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Tasks</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: var(--background, #0d0e11);
+      --surface: var(--card, #14161a);
+      --fg: var(--foreground, #e8eaed);
+      --muted-fg: var(--muted-foreground, #8e94a0);
+      --line: var(--border, rgba(255, 255, 255, 0.08));
+      --accent-soft: color-mix(in srgb, var(--fg) 7%, transparent);
+      --ok: #10b981;
+      --run: #3b82f6;
+      --warn: #f59e0b;
+      --high: #f43f5e;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body { display: flex; flex-direction: column; overflow: hidden; }
+    header {
+      flex-shrink: 0;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .title-group { min-width: 0; }
+    h1 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .counts {
+      font-size: 11px;
+      color: var(--muted-fg);
+      margin-top: 1px;
+    }
+    button {
+      font: inherit;
+      color: var(--fg);
+      background: transparent;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--accent-soft); }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button.ghost { border-color: transparent; color: var(--muted-fg); }
+    button.ghost:hover:not(:disabled) { color: var(--fg); background: var(--accent-soft); }
+    button.danger:hover:not(:disabled) { color: var(--high); }
+    .filter-bar {
+      flex-shrink: 0;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      gap: 4px;
+    }
+    .chip {
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 11px;
+      border: 1px solid transparent;
+      color: var(--muted-fg);
+    }
+    .chip.active {
+      color: var(--fg);
+      border-color: var(--line);
+      background: var(--accent-soft);
+    }
+    #error-banner {
+      display: none;
+      padding: 6px 14px;
+      font-size: 11px;
+      color: var(--high);
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--high) 8%, transparent);
+    }
+    #error-banner.open { display: block; }
+    #list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .task-row {
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+    .task-row.done .task-title {
+      text-decoration: line-through;
+      color: var(--muted-fg);
+    }
+    .status-btn {
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border-radius: 5px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      line-height: 1;
+    }
+    .status-btn.doing { border-color: var(--run); color: var(--run); }
+    .status-btn.done { border-color: var(--ok); color: var(--ok); }
+    .task-body { flex: 1; min-width: 0; }
+    .task-head {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      min-width: 0;
+    }
+    .task-num {
+      font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--muted-fg);
+      flex-shrink: 0;
+    }
+    .task-title {
+      font-size: 12.5px;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+    .prio {
+      font-size: 9.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 0 5px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+      color: var(--muted-fg);
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+    .prio.high { color: var(--high); border-color: color-mix(in srgb, var(--high) 35%, transparent); }
+    .prio.med { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+    .task-notes {
+      margin-top: 4px;
+      font-size: 11.5px;
+      color: var(--muted-fg);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .task-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      border: 0;
+      padding: 2px 5px;
+      color: var(--muted-fg);
+      font-size: 13px;
+      line-height: 1;
+    }
+    .empty {
+      padding: 36px 16px;
+      text-align: center;
+      color: var(--muted-fg);
+      font-size: 12px;
+    }
+    .composer {
+      flex-shrink: 0;
+      padding: 10px 14px;
+      border-top: 1px solid var(--line);
+      background: var(--bg);
+    }
+    .composer-box {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .composer-box input, .composer-box textarea, .composer-box select {
+      font: inherit;
+      color: var(--fg);
+      background: transparent;
+      border: 0;
+      outline: none;
+      width: 100%;
+    }
+    .composer-box select {
+      width: auto;
+      font-size: 11px;
+      color: var(--muted-fg);
+      cursor: pointer;
+    }
+    .composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .composer-foot button[type="submit"] {
+      background: var(--fg);
+      color: var(--bg);
+      border-color: var(--fg);
+      font-weight: 600;
+      padding: 3px 10px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-group">
+      <h1 id="project-title">Tasks</h1>
+      <div class="counts" id="task-counts">Loading…</div>
+    </div>
+    <button type="button" id="clear-done-btn" class="ghost" disabled>Clear done</button>
+  </header>
+  <div class="filter-bar" id="filters"></div>
+  <div id="error-banner"></div>
+  <main id="list"></main>
+  <form class="composer" id="add-form">
+    <div class="composer-box">
+      <input id="task-input" type="text" placeholder="Add a project task…" autocomplete="off" />
+      <div class="composer-foot">
+        <select id="task-priority" aria-label="Priority">
+          <option value="low">Low</option>
+          <option value="med" selected>Med</option>
+          <option value="high">High</option>
+        </select>
+        <button type="submit">Add</button>
+      </div>
+    </div>
+  </form>
+
+  <script>
+    const NEXT_STATUS = { todo: "doing", doing: "done", done: "todo" };
+    const STATUS_GLYPH = { todo: "", doing: "•", done: "✓" };
+    const ui = {
+      projectKey: "",
+      projectName: "Tasks",
+      tasks: [],
+      filter: "all",
+      expanded: new Set(),
+    };
+
+    function showError(msg) {
+      const el = document.getElementById("error-banner");
+      el.textContent = msg || "";
+      el.classList.toggle("open", Boolean(msg));
+    }
+
+    function applySnapshot(snap) {
+      if (!snap) return;
+      ui.projectKey = snap.project_key || "";
+      ui.projectName = snap.project_name || "Tasks";
+      ui.tasks = Array.isArray(snap.tasks) ? snap.tasks : [];
+      render();
+    }
+
+    function render() {
+      const doing = ui.tasks.filter((t) => t.status === "doing").length;
+      const todo = ui.tasks.filter((t) => t.status === "todo").length;
+      const done = ui.tasks.filter((t) => t.status === "done").length;
+
+      document.getElementById("project-title").textContent = ui.projectName;
+      document.getElementById("task-counts").textContent =
+        `${doing} doing · ${todo} todo · ${done} done`;
+      document.getElementById("clear-done-btn").disabled = done === 0;
+
+      const filtersEl = document.getElementById("filters");
+      filtersEl.innerHTML = "";
+      for (const opt of [
+        { id: "all", label: "All" },
+        { id: "doing", label: "Doing" },
+        { id: "todo", label: "Todo" },
+        { id: "done", label: "Done" },
+      ]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `chip${ui.filter === opt.id ? " active" : ""}`;
+        b.textContent = opt.label;
+        b.onclick = () => {
+          ui.filter = opt.id;
+          render();
+        };
+        filtersEl.appendChild(b);
+      }
+
+      const listEl = document.getElementById("list");
+      listEl.innerHTML = "";
+      const visible = ui.tasks.filter((t) => ui.filter === "all" || t.status === ui.filter);
+      if (!visible.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = ui.tasks.length
+          ? "No tasks match this filter."
+          : "No tasks yet for this project.";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const t of visible) {
+        const row = document.createElement("div");
+        row.className = `task-row ${t.status}`;
+
+        const stBtn = document.createElement("button");
+        stBtn.type = "button";
+        stBtn.className = `status-btn ${t.status}`;
+        stBtn.textContent = STATUS_GLYPH[t.status] || "";
+        stBtn.title = `Mark as ${NEXT_STATUS[t.status] || "todo"}`;
+        stBtn.setAttribute("aria-label", `Cycle status for ${t.title}`);
+        stBtn.onclick = async () => {
+          showError("");
+          const res = await window.mew.action({
+            op: "move",
+            id: t.id,
+            status: NEXT_STATUS[t.status] || "todo",
+          });
+          if (!res?.ok) showError(res?.error || "Failed to update task");
+        };
+
+        const body = document.createElement("div");
+        body.className = "task-body";
+
+        const head = document.createElement("div");
+        head.className = "task-head";
+
+        const num = document.createElement("span");
+        num.className = "task-num";
+        num.textContent = `#${t.num}`;
+
+        const title = document.createElement("span");
+        title.className = "task-title";
+        title.textContent = t.title;
+        if (t.notes) {
+          title.onclick = () => {
+            if (ui.expanded.has(t.id)) ui.expanded.delete(t.id);
+            else ui.expanded.add(t.id);
+            render();
+          };
+        }
+
+        const prio = document.createElement("span");
+        prio.className = `prio ${t.priority || "med"}`;
+        prio.textContent = t.priority || "med";
+
+        head.append(num, title, prio);
+        body.appendChild(head);
+
+        if (t.notes && ui.expanded.has(t.id)) {
+          const notes = document.createElement("div");
+          notes.className = "task-notes";
+          notes.textContent = t.notes;
+          body.appendChild(notes);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "task-actions";
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "icon-btn danger";
+        del.textContent = "×";
+        del.title = `Delete ${t.title}`;
+        del.setAttribute("aria-label", `Delete ${t.title}`);
+        del.onclick = async () => {
+          showError("");
+          const res = await window.mew.action({ op: "delete", id: t.id });
+          if (!res?.ok) showError(res?.error || "Failed to delete task");
+        };
+        actions.appendChild(del);
+
+        row.append(stBtn, body, actions);
+        listEl.appendChild(row);
+      }
+    }
+
+    async function refresh() {
+      const res = await window.mew.action({ op: "get_state" });
+      if (res?.ok) applySnapshot(res);
+      else if (res?.error) showError(res.error);
+    }
+
+    document.getElementById("clear-done-btn").onclick = async () => {
+      showError("");
+      const res = await window.mew.action({ op: "clear_done" });
+      if (!res?.ok) showError(res?.error || "Failed to clear done tasks");
+    };
+
+    document.getElementById("add-form").onsubmit = async (e) => {
+      e.preventDefault();
+      showError("");
+      const input = document.getElementById("task-input");
+      const prio = document.getElementById("task-priority").value;
+      const title = input.value.trim();
+      if (!title) return;
+      input.value = "";
+      const res = await window.mew.action({ op: "add", title, priority: prio });
+      if (!res?.ok) {
+        showError(res?.error || "Failed to add task");
+        input.value = title;
+      } else {
+        applySnapshot(res);
+      }
+    };
+
+    window.mew.onInit(() => {
+      void refresh();
+    });
+
+    window.mew.onEvent((payload) => {
+      if (payload?.kind === "snapshot" && payload.state) {
+        if (!ui.projectKey || payload.state.project_key === ui.projectKey) {
+          applySnapshot(payload.state);
+        }
+      }
+    });
+  </script>
+</body>
+</html>

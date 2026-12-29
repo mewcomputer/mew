@@ -413,6 +413,47 @@ describe("RightRail", () => {
     expect(clientMock.readPluginPanel).toHaveBeenCalledWith("swarm", "overview");
   });
 
+  it("renders custom lined SVG mask icons and colors for plugin panels and falls back when omitted", async () => {
+    clientMock.readPluginPanel.mockResolvedValue("<h1>Tasks</h1>");
+    useSessionStore.setState({
+      sessionId: "sess-1",
+      sessionCwd: "/work",
+      pluginPanels: [
+        {
+          extension: "tasks",
+          panel_id: "board",
+          title: "Tasks",
+          icon_svg: '<svg viewBox="0 0 24 24"><path d="M4 12h16"/></svg>',
+          color: "emerald",
+        },
+        {
+          extension: "plain",
+          panel_id: "view",
+          title: "Plain",
+        },
+      ],
+    });
+
+    render(<RightRail open onOpenChange={vi.fn()} />);
+    const tasksLauncher = screen.getByRole("button", { name: "Tasks" });
+    const iconSpan = tasksLauncher.querySelector('[data-panel-icon="svg"]') as HTMLSpanElement;
+    expect(iconSpan).toBeTruthy();
+    expect(iconSpan.style.backgroundColor).toBe("rgb(16, 185, 129)");
+    expect(iconSpan.style.maskImage).toContain("data:image/svg+xml");
+
+    const plainLauncher = screen.getByRole("button", { name: "Plain" });
+    expect(plainLauncher.querySelector('[data-panel-icon="svg"]')).toBeNull();
+    expect(plainLauncher.querySelector("svg")).toBeTruthy();
+
+    fireEvent.click(tasksLauncher);
+    await waitFor(() => {
+      const tab = screen.getByRole("tab", { name: "Tasks" });
+      const tabIcon = tab.querySelector('[data-panel-icon="svg"]') as HTMLSpanElement;
+      expect(tabIcon).toBeTruthy();
+      expect(tabIcon.style.backgroundColor).toBe("rgb(16, 185, 129)");
+    });
+  });
+
   it("handles mew:host:open-session for workbench subagents, main chat, and unsafe ids", async () => {
     clientMock.readPluginPanel.mockResolvedValue("<h1>Swarm Panel</h1>");
     clientMock.isSessionAttached.mockReturnValue(true);

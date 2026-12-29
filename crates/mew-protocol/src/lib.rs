@@ -1778,6 +1778,10 @@ pub struct PluginPanelInfo {
     pub extension: String,
     pub panel_id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Wire-format info about a flagged file.
@@ -3157,12 +3161,18 @@ mod review_wire_tests {
                 extension: "swarm".into(),
                 panel_id: "overview".into(),
                 title: "Swarm".into(),
+                icon_svg: Some("<svg viewBox=\"0 0 24 24\"></svg>".into()),
+                color: Some("blue".into()),
             }],
         })
         .unwrap();
         assert!(matches!(
             decode_json::<ServerMessage>(&list_resp).unwrap(),
-            ServerMessage::PluginPanels { panels } if panels.len() == 1 && panels[0].title == "Swarm"
+            ServerMessage::PluginPanels { panels }
+                if panels.len() == 1
+                    && panels[0].title == "Swarm"
+                    && panels[0].color.as_deref() == Some("blue")
+                    && panels[0].icon_svg.as_deref().is_some_and(|s| s.starts_with("<svg"))
         ));
 
         let content_resp = encode_json(&ServerMessage::PluginPanelContent {

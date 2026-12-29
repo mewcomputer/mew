@@ -1141,12 +1141,15 @@ impl Dispatcher for ExtensionBroker {
 
     async fn list_panels(&self) -> Vec<PluginPanelDef> {
         let mut out = Vec::new();
-        for (ext_name, _root, panels) in &self.panels {
+        for (ext_name, root, panels) in &self.panels {
             for panel in panels {
+                let icon_svg = load_panel_icon_svg(ext_name, root, panel).await;
                 out.push(PluginPanelDef {
                     extension: ext_name.clone(),
                     panel_id: panel.id.clone(),
                     title: panel.title.clone(),
+                    icon_svg,
+                    color: panel.color.clone(),
                 });
             }
         }
@@ -1275,6 +1278,129 @@ fn wrap_rpc_with_capabilities(
             backend(plugin_name, method, params).await
         })
     })
+}
+
+const MAX_PANEL_ICON_BYTES: u64 = 16 * 1024;
+
+fn has_event_handler_attr(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'o' && bytes[i + 1] == b'n' {
+            let preceded_by_sep = i == 0
+                || bytes[i - 1].is_ascii_whitespace()
+                || matches!(bytes[i - 1], b'/' | b'"' | b'\'');
+            if preceded_by_sep {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                if j > i + 2 {
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'=' {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Strip BOM / XML prolog / leading comments and reject active or embedded SVG
+/// payloads so panel icons are safe to embed as CSS `mask-image` data URLs.
+pub(crate) fn normalize_panel_svg(raw: &str) -> Option<String> {
+    let mut s = raw.trim_start_matches('\u{feff}').trim();
+    loop {
+        if s.starts_with("<?xml") {
+            let end = s.find("?>")?;
+            s = s[end + 2..].trim();
+        } else if s.starts_with("<!--") {
+            let end = s.find("-->")?;
+            s = s[end + 3..].trim();
+        } else {
+            break;
+        }
+    }
+    let lower = s.to_ascii_lowercase();
+    let valid_open = lower.starts_with("<svg")
+        && lower
+            .as_bytes()
+            .get(4)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+    if !valid_open || !lower.ends_with("</svg>") {
+        return None;
+    }
+    for forbidden in [
+        "<script",
+        "<foreignobject",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<style",
+        "javascript:",
+        "vbscript:",
+    ] {
+        if lower.contains(forbidden) {
+            return None;
+        }
+    }
+    if has_event_handler_attr(&lower) {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+async fn load_panel_icon_svg(
+    ext_name: &str,
+    root: &std::path::Path,
+    panel: &PanelManifest,
+) -> Option<String> {
+    let rel = panel.icon.as_ref()?;
+    let canonical_root = match tokio::fs::canonicalize(root).await {
+        Ok(p) => p,
+        Err(error) => {
+            tracing::warn!(extension = %ext_name, panel_id = %panel.id, %error, "failed to resolve extension root for icon");
+            return None;
+        }
+    };
+    let canonical_icon = match tokio::fs::canonicalize(root.join(rel)).await {
+        Ok(p) => p,
+        Err(error) => {
+            tracing::warn!(extension = %ext_name, panel_id = %panel.id, path = %rel.display(), %error, "failed to resolve panel icon");
+            return None;
+        }
+    };
+    if !canonical_icon.starts_with(&canonical_root) {
+        tracing::warn!(extension = %ext_name, panel_id = %panel.id, path = %rel.display(), "panel icon escapes extension root");
+        return None;
+    }
+    let meta = match tokio::fs::metadata(&canonical_icon).await {
+        Ok(m) => m,
+        Err(error) => {
+            tracing::warn!(extension = %ext_name, panel_id = %panel.id, %error, "failed to stat panel icon");
+            return None;
+        }
+    };
+    if !meta.is_file() || meta.len() > MAX_PANEL_ICON_BYTES {
+        tracing::warn!(extension = %ext_name, panel_id = %panel.id, size = meta.len(), "panel icon rejected (not a file or exceeds 16 KiB)");
+        return None;
+    }
+    let raw = match tokio::fs::read_to_string(&canonical_icon).await {
+        Ok(s) => s,
+        Err(error) => {
+            tracing::warn!(extension = %ext_name, panel_id = %panel.id, %error, "failed to read panel icon");
+            return None;
+        }
+    };
+    let normalized = normalize_panel_svg(&raw);
+    if normalized.is_none() {
+        tracing::warn!(extension = %ext_name, panel_id = %panel.id, path = %rel.display(), "panel icon rejected by SVG sanitizer");
+    }
+    normalized
 }
 
 #[cfg(test)]
@@ -1645,17 +1771,33 @@ for line in sys.stdin:
                     id: "overview".into(),
                     title: "Swarm".into(),
                     entry: PathBuf::from("ui/index.html"),
+                    icon: Some(PathBuf::from("ui/icon.svg")),
+                    color: Some("blue".into()),
                 },
                 PanelManifest {
                     id: "escape".into(),
                     title: "Escape".into(),
                     entry: PathBuf::from("ui/escape.html"),
+                    icon: None,
+                    color: None,
                 },
             ],
         ));
 
+        std::fs::write(
+            dir.path().join("ui/icon.svg"),
+            "<!-- comment --><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\"><circle cx=\"12\" cy=\"12\" r=\"9\"/></svg>",
+        )
+        .unwrap();
+
         let panels = broker.list_panels().await;
         assert_eq!(panels.len(), 2);
+        let overview = panels.iter().find(|p| p.panel_id == "overview").unwrap();
+        assert_eq!(overview.color.as_deref(), Some("blue"));
+        assert!(overview
+            .icon_svg
+            .as_deref()
+            .is_some_and(|s| s.starts_with("<svg")));
         assert_eq!(
             broker
                 .read_panel_html("panel_ext", "overview")
@@ -1691,5 +1833,20 @@ for line in sys.stdin:
         );
 
         broker.shutdown().await;
+    }
+
+    #[test]
+    fn normalize_panel_svg_accepts_lined_icon_and_rejects_active_content() {
+        let clean = normalize_panel_svg(
+            "\u{feff}<?xml version=\"1.0\"?><!-- lined --><svg viewBox=\"0 0 24 24\" version=\"1.1\"><path d=\"M4 12h16\"/></svg>",
+        );
+        assert_eq!(
+            clean.as_deref(),
+            Some("<svg viewBox=\"0 0 24 24\" version=\"1.1\"><path d=\"M4 12h16\"/></svg>")
+        );
+        assert!(normalize_panel_svg("<svg><script>alert(1)</script></svg>").is_none());
+        assert!(normalize_panel_svg("<svg onload=\"alert(1)\"></svg>").is_none());
+        assert!(normalize_panel_svg("<svg><foreignObject/></svg>").is_none());
+        assert!(normalize_panel_svg("<div>not svg</div>").is_none());
     }
 }

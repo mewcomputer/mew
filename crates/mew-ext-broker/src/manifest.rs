@@ -105,6 +105,24 @@ pub struct PanelManifest {
     pub id: String,
     pub title: String,
     pub entry: PathBuf,
+    /// Optional relative path to a lined `.svg` icon inside the extension root.
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
+    /// Optional semantic color token (`blue`, `emerald`, `amber`, `rose`,
+    /// `violet`, `cyan`, `orange`, `slate`) or `#RRGGBB` hex string.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+const VALID_PANEL_COLORS: &[&str] = &[
+    "blue", "emerald", "amber", "rose", "violet", "cyan", "orange", "slate",
+];
+
+fn is_valid_panel_color(color: &str) -> bool {
+    VALID_PANEL_COLORS.contains(&color)
+        || (color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// `[provides]` — paths relative to package root for the five discovery
@@ -357,6 +375,35 @@ fn validate_manifest(manifest: &ExtensionManifest) -> anyhow::Result<()> {
                 panel.id,
                 panel.entry.display()
             );
+        }
+        if let Some(icon) = &panel.icon {
+            let is_svg = icon
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+            if icon.as_os_str().is_empty()
+                || icon.is_absolute()
+                || icon
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || !is_svg
+            {
+                anyhow::bail!(
+                    "invalid panel '{}' icon '{}': must be a relative .svg path inside the extension root",
+                    panel.id,
+                    icon.display()
+                );
+            }
+        }
+        if let Some(color) = &panel.color {
+            if !is_valid_panel_color(color) {
+                anyhow::bail!(
+                    "invalid panel '{}' color '{}': expected one of {:?} or #RRGGBB",
+                    panel.id,
+                    color,
+                    VALID_PANEL_COLORS
+                );
+            }
         }
     }
     Ok(())
@@ -645,5 +692,94 @@ entry = "ui/b.html"
         )
         .unwrap();
         assert!(parse_manifest(&duplicate).is_err());
+    }
+
+    #[test]
+    fn test_manifest_panel_icon_and_color_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("valid.toml");
+        std::fs::write(
+            &valid,
+            r##"
+[extension]
+name = "tasks"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "ui/icon.svg"
+color = "emerald"
+
+[[provides.panels]]
+id = "hex"
+title = "Hex"
+entry = "ui/hex.html"
+color = "#3b82f6"
+"##,
+        )
+        .unwrap();
+        let parsed = parse_manifest(&valid).unwrap();
+        assert_eq!(
+            parsed.provides.panels[0].icon,
+            Some(PathBuf::from("ui/icon.svg"))
+        );
+        assert_eq!(parsed.provides.panels[0].color.as_deref(), Some("emerald"));
+        assert_eq!(parsed.provides.panels[1].color.as_deref(), Some("#3b82f6"));
+
+        let bad_icon = dir.path().join("bad-icon.toml");
+        std::fs::write(
+            &bad_icon,
+            r#"
+[extension]
+name = "bad"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "ui/icon.png"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&bad_icon).is_err());
+
+        let traversal_icon = dir.path().join("traversal-icon.toml");
+        std::fs::write(
+            &traversal_icon,
+            r#"
+[extension]
+name = "bad"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "../icon.svg"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&traversal_icon).is_err());
+
+        let bad_color = dir.path().join("bad-color.toml");
+        std::fs::write(
+            &bad_color,
+            r#"
+[extension]
+name = "bad"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+color = "url(javascript:alert(1))"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&bad_color).is_err());
     }
 }

@@ -37,6 +37,7 @@ import { BrowserPanel } from "./browser-panel";
 import { TerminalPanel } from "./terminal-panel";
 import { ArtifactFrame, collectArtifactVersions } from "./artifact-frame";
 import { PluginPanelFrame } from "./plugin-panel-frame";
+import { PanelIcon } from "./panel-icon";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FrameWorkbenchTitlebar, useOptionalWorkspaceFrame } from "./workspace-frame";
@@ -278,6 +279,14 @@ export function RightRail({
         {selectedWorkbenchTabs.tabs.map((tab) => {
           const meta = workbenchTabMeta(tab.kind);
           const Icon = meta.icon;
+          const panelMeta =
+            tab.kind === "plugin-panel"
+              ? pluginPanels.find(
+                  (p) =>
+                    p.extension === tab.payload?.extension &&
+                    p.panel_id === tab.payload?.panelId,
+                )
+              : undefined;
           const count = tab.kind === "agents"
             ? activeCounts.subagents
             : tab.kind === "jobs"
@@ -296,7 +305,15 @@ export function RightRail({
                 onClick={() => applyWorkbenchAction({ type: "select", id: tab.id })}
                 className="h-7 gap-1.5 rounded-md border-0 px-2 text-[11px] font-normal text-muted-foreground shadow-none hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
               >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                {tab.kind === "plugin-panel" ? (
+                  <PanelIcon
+                    iconSvg={panelMeta?.icon_svg}
+                    color={panelMeta?.color}
+                    className="h-3.5 w-3.5"
+                  />
+                ) : (
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
                 {tab.status && tab.status !== "idle" && (
                   <span
                     aria-hidden="true"
@@ -452,7 +469,11 @@ export function RightRail({
                         else applyWorkbenchAction({ type: "add", tab: next });
                       }}
                     >
-                      <LayoutPanelLeft className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <PanelIcon
+                        iconSvg={panel.icon_svg}
+                        color={panel.color}
+                        className="h-3.5 w-3.5"
+                      />
                       <span className="truncate">{panel.title}</span>
                     </button>
                   ))}

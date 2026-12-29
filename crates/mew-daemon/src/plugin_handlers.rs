@@ -224,6 +224,8 @@ pub(crate) async fn handle_list_plugin_panels(
                 extension: p.extension,
                 panel_id: p.panel_id,
                 title: p.title,
+                icon_svg: p.icon_svg,
+                color: p.color,
             })
             .collect(),
         None => Vec::new(),
