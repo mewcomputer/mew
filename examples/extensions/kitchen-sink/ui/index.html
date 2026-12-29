@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Kitchen Sink</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--background, #111);
+      --fg: var(--foreground, #eee);
+      --surface: var(--card, #1a1a1a);
+      --line: var(--border, #333);
+      --muted-fg: var(--muted-foreground, #999);
+      --btn: var(--secondary, #262626);
+      --btn-fg: var(--secondary-foreground, #eee);
+      --accent-bg: var(--primary, #3b82f6);
+      --accent-fg: var(--primary-foreground, #fff);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      font: 12px/1.4 ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    header {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 8px;
+    }
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    header h1 { margin: 0; font-size: 13px; font-weight: 600; }
+    .meta { color: var(--muted-fg); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    section h2 {
+      margin: 0;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted-fg);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .row { display: flex; gap: 6px; align-items: center; }
+    input[type="text"] {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--fg);
+      font: inherit;
+    }
+    button {
+      padding: 4px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+      background: var(--btn);
+      color: var(--btn-fg);
+      font: inherit;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+      border-color: transparent;
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    li {
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      background: var(--bg);
+    }
+    .session-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+    .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    button { white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .empty { color: var(--muted-fg); font-style: italic; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-top">
+      <h1>Kitchen Sink</h1>
+      <div class="row" style="flex-wrap: nowrap;">
+        <button id="notify-btn">Notify</button>
+        <button id="refresh-btn">Refresh</button>
+      </div>
+    </div>
+    <div class="meta mono" id="ctx">Waiting for host…</div>
+  </header>
+
+  <section>
+    <h2>
+      <span>Sessions</span>
+      <button id="spawn-btn" class="primary">Spawn Worker</button>
+    </h2>
+    <ul id="sessions"></ul>
+  </section>
+
+  <section>
+    <h2><span>Notes</span></h2>
+    <form class="row" id="note-form">
+      <input type="text" id="note-input" placeholder="Post a note to extension state…" />
+      <button type="submit" class="primary">Add</button>
+    </form>
+    <ul id="notes"></ul>
+  </section>
+
+  <section>
+    <h2><span>Live Events</span></h2>
+    <ul id="events"></ul>
+  </section>
+
+  <script>
+    const state = { sessionId: null, sessions: [], notes: [], events: [] };
+
+    function action(payload) {
+      return window.mew.action(payload);
+    }
+
+    function renderList(el, items, renderItem, emptyText) {
+      el.innerHTML = "";
+      if (!items.length) {
+        const li = document.createElement("li");
+        li.className = "empty";
+        li.textContent = emptyText;
+        el.appendChild(li);
+        return;
+      }
+      for (const item of items) {
+        el.appendChild(renderItem(item));
+      }
+    }
+
+    function render() {
+      const ctxEl = document.getElementById("ctx");
+      ctxEl.textContent = state.sessionId ? `session: ${state.sessionId}` : "no active session";
+
+      renderList(document.getElementById("sessions"), state.sessions, (s) => {
+        const li = document.createElement("li");
+        const head = document.createElement("div");
+        head.className = "session-head";
+        const title = document.createElement("strong");
+        title.className = "truncate";
+        title.textContent = s.title || "untitled";
+        const status = document.createElement("span");
+        status.className = "meta";
+        status.textContent = s.state || "idle";
+        head.append(title, status);
+
+        const id = document.createElement("div");
+        id.className = "meta mono";
+        id.textContent = s.session_id || "";
+
+        const actions = document.createElement("div");
+        actions.className = "row";
+
+        const openBtn = document.createElement("button");
+        openBtn.textContent = "Open";
+        openBtn.onclick = () => window.mew.openSession(s.session_id);
+
+        const promptBtn = document.createElement("button");
+        promptBtn.textContent = "Prompt";
+        promptBtn.onclick = () => action({ op: "prompt_session", session_id: s.session_id, text: "Ping from Kitchen Sink panel" });
+
+        const delBtn = document.createElement("button");
+        delBtn.textContent = "Delete";
+        delBtn.onclick = async () => {
+          await action({ op: "delete_session", session_id: s.session_id });
+          await refresh();
+        };
+
+        actions.append(openBtn, promptBtn, delBtn);
+        li.append(head, id, actions);
+        return li;
+      }, "No sessions yet.");
+
+      renderList(document.getElementById("notes"), [...state.notes].reverse(), (n) => {
+        const li = document.createElement("li");
+        li.textContent = `#${n.id} ${n.text}`;
+        return li;
+      }, "No notes posted.");
+
+      renderList(document.getElementById("events"), [...state.events].reverse().slice(0, 20), (ev) => {
+        const li = document.createElement("li");
+        const head = document.createElement("div");
+        head.className = "session-head";
+        const kind = document.createElement("strong");
+        kind.className = "mono truncate";
+        kind.textContent = ev.type || ev.kind || "event";
+        const detail = document.createElement("span");
+        detail.className = "meta mono";
+        detail.textContent = ev.payload?.outcome || (ev.session_id ? ev.session_id.slice(0, 12) + "…" : "");
+        head.append(kind, detail);
+        li.appendChild(head);
+        return li;
+      }, "No events received yet.");
+    }
+
+    async function refresh() {
+      const res = await action({ op: "get_state" });
+      if (res && res.ok) {
+        state.sessions = res.sessions || [];
+        state.notes = res.notes || [];
+        state.events = res.events || [];
+        render();
+      }
+    }
+
+    document.getElementById("refresh-btn").onclick = refresh;
+    document.getElementById("notify-btn").onclick = () => {
+      window.mew.notify("Hello from Kitchen Sink panel!");
+    };
+    document.getElementById("spawn-btn").onclick = async () => {
+      await action({ op: "spawn_worker", title: "ks-worker", prompt: "Say hello from worker." });
+      await refresh();
+    };
+    document.getElementById("note-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("note-input");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      const res = await action({ op: "add_note", text });
+      if (res && res.ok && Array.isArray(res.notes)) {
+        state.notes = res.notes;
+        render();
+      }
+    };
+
+    window.mew.onInit((data) => {
+      state.sessionId = data.sessionId || null;
+      render();
+      void refresh();
+    });
+
+    window.mew.onEvent((p) => {
+      if (p.kind === "note_added" && Array.isArray(p.notes)) {
+        state.notes = p.notes;
+      } else if (p.kind === "lifecycle" && p.event) {
+        state.events.push(p.event);
+        if (p.event.type === "session.created" || p.event.type === "session.deleted") {
+          void refresh();
+        }
+      } else {
+        state.events.push(p);
+      }
+      render();
+    });
+  </script>
+</body>
+</html>
