@@ -1,0 +1,1151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Swarm</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--background, #111214);
+      --fg: var(--foreground, #eceef2);
+      --surface: var(--card, #181a1f);
+      --line: var(--border, #2c2f36);
+      --hairline: color-mix(in srgb, var(--line) 55%, transparent);
+      --muted-fg: var(--muted-foreground, #8b92a0);
+      --btn: color-mix(in srgb, var(--secondary, #23262d) 85%, transparent);
+      --btn-hover: color-mix(in srgb, var(--secondary, #2c303a) 100%, transparent);
+      --hover-bg: color-mix(in srgb, var(--fg) 5%, transparent);
+      --active-bg: color-mix(in srgb, var(--fg) 8%, transparent);
+      --ok: var(--green-fg, #34d399);
+      --run: var(--blue-fg, #60a5fa);
+      --mention: var(--cyan-fg, #5eead4);
+      --mention-bg: color-mix(in srgb, var(--mention) 12%, transparent);
+      --danger: var(--destructive, #ef4444);
+      --danger-bg: color-mix(in srgb, var(--danger) 10%, transparent);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; }
+    body {
+      font: 12px/1.5 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      display: flex;
+      flex-direction: column;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; }
+
+    /* Header */
+    header {
+      flex-shrink: 0;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--hairline);
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+    .title-wrap { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+    h1 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .counts {
+      font-size: 11px;
+      color: var(--muted-fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+
+    /* Controls */
+    button {
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--btn);
+      color: var(--fg);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    button:hover:not(:disabled) { background: var(--btn-hover); }
+    button:disabled { opacity: 0.4; cursor: default; }
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted-fg);
+      padding: 4px 8px;
+    }
+    button.ghost:hover:not(:disabled) {
+      color: var(--fg);
+      background: var(--hover-bg);
+    }
+    button.icon-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted-fg);
+      padding: 2px 5px;
+      min-width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      font-size: 11px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    button.icon-btn:hover:not(:disabled) {
+      color: var(--fg);
+      background: var(--hover-bg);
+      border-color: var(--hairline);
+    }
+    button.icon-btn.danger:hover:not(:disabled) {
+      color: var(--danger);
+      background: var(--danger-bg);
+      border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    }
+    button.chip {
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted-fg);
+    }
+    button.chip:hover { color: var(--fg); background: var(--hover-bg); }
+    button.chip.active {
+      color: var(--fg);
+      background: var(--active-bg);
+      border-color: var(--hairline);
+    }
+
+    input[type="text"], textarea {
+      width: 100%;
+      min-width: 0;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--fg);
+      font: inherit;
+    }
+    input[type="text"]:focus, textarea:focus {
+      outline: none;
+      border-color: color-mix(in srgb, var(--fg) 32%, var(--line));
+    }
+    textarea { resize: none; min-height: 54px; max-height: 120px; }
+
+    /* Error banner */
+    .err-banner {
+      display: none;
+      padding: 6px 14px;
+      font-size: 11px;
+      color: var(--danger);
+      background: var(--danger-bg);
+      border-bottom: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
+      flex-shrink: 0;
+    }
+    .err-banner.open { display: block; }
+
+    /* Add-worker inline drawer */
+    #add-form {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--hairline);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    #add-form.open { display: flex; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted-fg);
+    }
+    .check-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+    /* Workspace: stacked narrow, split wide */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Section labels */
+    .section-label {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted-fg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Single-tier Roster */
+    .roster-pane {
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--hairline);
+      background: var(--bg);
+      padding: 10px 14px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .roster-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 168px;
+      overflow-y: auto;
+      margin: 0 -6px;
+    }
+    .worker-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      min-width: 0;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .worker-row:hover { background: var(--hover-bg); }
+    .worker-row.selected {
+      background: var(--active-bg);
+      border-color: var(--hairline);
+    }
+    .worker-row.killed { opacity: 0.55; }
+    .worker-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .worker-text {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .worker-name {
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .worker-meta {
+      font-size: 11px;
+      color: var(--muted-fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .worker-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--muted-fg);
+    }
+    .dot.working { background: var(--run); animation: pulse 1.2s ease-in-out infinite; }
+    .dot.idle { background: var(--ok); }
+    .dot.done { background: var(--muted-fg); }
+    .dot.killed { background: transparent; border: 1px solid var(--muted-fg); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    /* Board column */
+    .board-pane {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      background: var(--bg);
+    }
+    .board-bar {
+      flex-shrink: 0;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--hairline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 36px;
+    }
+    .filter-row { display: flex; gap: 3px; flex-wrap: nowrap; overflow-x: auto; }
+    #board {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Linear feed posts */
+    .post {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--hairline);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .post.system {
+      padding: 7px 14px;
+      color: var(--muted-fg);
+      font-size: 11px;
+      border-bottom: 1px solid color-mix(in srgb, var(--line) 35%, transparent);
+    }
+    .post-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .post-author-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .author-badge {
+      font-weight: 600;
+      font-size: 11.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      color: var(--fg);
+      cursor: default;
+    }
+    .author-badge.clickable {
+      cursor: pointer;
+    }
+    .author-badge.clickable:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      background: transparent;
+    }
+    .brief-tag {
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted-fg);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 0 4px;
+      line-height: 1.5;
+    }
+    .post-time { color: var(--muted-fg); font-size: 10.5px; flex-shrink: 0; }
+    .post-body {
+      font-size: 12.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .mention {
+      display: inline;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--mention-bg);
+      color: var(--mention);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+      font-size: 11px;
+      border: 0;
+      font-weight: 500;
+      line-height: 1.35;
+    }
+    button.mention {
+      cursor: pointer;
+    }
+    button.mention:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      background: color-mix(in srgb, var(--mention) 20%, transparent);
+    }
+    .empty {
+      margin: auto;
+      text-align: center;
+      color: var(--muted-fg);
+      font-size: 12px;
+      padding: 28px 16px;
+    }
+    #new-posts-pill {
+      display: none;
+      position: absolute;
+      bottom: 112px;
+      left: 50%;
+      transform: translateX(-50%);
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      color: var(--fg);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+      z-index: 2;
+      padding: 4px 12px;
+    }
+    #new-posts-pill.open { display: inline-flex; }
+
+    /* Unified Composer */
+    .composer-wrap {
+      flex-shrink: 0;
+      padding: 10px 14px 12px;
+      background: var(--bg);
+      border-top: 1px solid var(--hairline);
+    }
+    .composer-box {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      transition: border-color 120ms ease;
+    }
+    .composer-box:focus-within {
+      border-color: color-mix(in srgb, var(--fg) 32%, var(--line));
+    }
+    .composer-box textarea {
+      border: 0;
+      background: transparent;
+      padding: 9px 11px 4px;
+      min-height: 44px;
+      max-height: 120px;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .composer-box textarea:focus { border: 0; outline: none; }
+    .composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px 7px;
+    }
+    .mention-bar {
+      display: flex;
+      gap: 2px;
+      flex-wrap: wrap;
+      min-width: 0;
+      flex: 1;
+    }
+    .mention-bar button.chip {
+      padding: 2px 6px;
+      font-size: 10.5px;
+    }
+
+    .worker-stream {
+      font-size: 10.5px;
+      color: var(--muted-fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0.85;
+      max-width: 100%;
+    }
+    select.model-select {
+      padding: 2px 5px;
+      border-radius: 5px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--fg);
+      font: inherit;
+      font-size: 10.5px;
+      max-width: 180px;
+    }
+    .worker-model-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 3px;
+    }
+    /* Wide split layout (>= 680px) */
+    @media (min-width: 680px) {
+      .workspace { flex-direction: row; }
+      .roster-pane {
+        width: 240px;
+        flex-shrink: 0;
+        border-bottom: none;
+        border-right: 1px solid var(--hairline);
+        overflow-y: auto;
+        padding: 12px 14px;
+      }
+      .roster-list {
+        max-height: none;
+        gap: 3px;
+      }
+      .worker-row {
+        align-items: flex-start;
+        padding: 6px 8px;
+      }
+      .worker-text {
+        flex-direction: column;
+        gap: 1px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-wrap">
+      <h1 id="swarm-title">Swarm</h1>
+      <div class="counts" id="swarm-counts">No active swarm</div>
+    </div>
+    <div class="actions">
+      <button id="toggle-add-btn" type="button">+ Worker</button>
+      <button id="stop-all-btn" type="button" class="ghost">Stop all</button>
+    </div>
+  </header>
+
+  <div id="error-banner" class="err-banner"></div>
+
+  <form id="add-form">
+    <div class="form-grid">
+      <input type="text" id="w-name" placeholder="name (e.g. coder)" required />
+      <input type="text" id="w-model" list="model-options" placeholder="provider/model (optional)" />
+      <datalist id="model-options"></datalist>
+    </div>
+    <textarea id="w-brief" placeholder="Brief / assignment for this worker…" required></textarea>
+    <div class="check-row">
+      <label><input type="checkbox" id="w-persistent" checked /> Persistent worker</label>
+      <div class="actions">
+        <button type="button" id="cancel-add-btn" class="ghost">Cancel</button>
+        <button type="submit">Spawn</button>
+      </div>
+    </div>
+  </form>
+
+  <div class="workspace">
+    <aside class="roster-pane">
+      <div class="section-label">
+        <span>Roster</span>
+        <span id="roster-total">0</span>
+      </div>
+      <div id="roster" class="roster-list"></div>
+    </aside>
+
+    <main class="board-pane">
+      <div class="board-bar">
+        <span class="section-label">Board</span>
+        <div class="filter-row" id="filters"></div>
+      </div>
+      <div id="board"></div>
+      <button id="new-posts-pill" type="button">New posts ↓</button>
+      <div class="composer-wrap">
+        <form class="composer-box" id="post-form">
+          <textarea id="post-input" placeholder="Post to board as @user (use @worker or @all)…"></textarea>
+          <div class="composer-foot">
+            <div class="mention-bar" id="mention-bar"></div>
+            <button type="submit">Post</button>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const ui = {
+      swarm: null,
+      workers: [],
+      board: [],
+      models: [],
+      editingModel: null,
+      streamPreviews: new Map(),
+      streamUnsubs: new Map(),
+      streamDirty: new Set(),
+      streamRaf: null,
+      filter: "all",
+      expanded: new Set(),
+      unreadBelow: false,
+    };
+
+    function flushStreamPreviews() {
+      ui.streamRaf = null;
+      for (const sid of ui.streamDirty) {
+        const node = document.querySelector(`[data-stream-sid="${CSS.escape(sid)}"]`);
+        if (node) {
+          node.textContent = (ui.streamPreviews.get(sid) || "").replace(/\s+/g, " ").trim();
+        }
+      }
+      ui.streamDirty.clear();
+    }
+
+    function syncStreamSubscriptions() {
+      const workingIds = new Set(
+        ui.workers
+          .filter((w) => w.state === "working" && w.session_id)
+          .map((w) => w.session_id),
+      );
+      for (const [sid, unsub] of ui.streamUnsubs.entries()) {
+        if (!workingIds.has(sid)) {
+          unsub();
+          ui.streamUnsubs.delete(sid);
+          ui.streamPreviews.delete(sid);
+          ui.streamDirty.delete(sid);
+        }
+      }
+      for (const sid of workingIds) {
+        if (ui.streamUnsubs.has(sid)) continue;
+        const unsub = window.mew.subscribeSession(sid, (ev) => {
+          if (!ev) return;
+          if (ev.type === "part_delta" && (ev.field === "text" || ev.field === "reasoning")) {
+            const next = ((ui.streamPreviews.get(sid) || "") + (ev.delta || "")).slice(-120);
+            ui.streamPreviews.set(sid, next);
+            ui.streamDirty.add(sid);
+            if (ui.streamRaf === null) {
+              ui.streamRaf = requestAnimationFrame(flushStreamPreviews);
+            }
+          } else if (ev.type === "message_end" || ev.type === "error") {
+            ui.streamPreviews.delete(sid);
+            ui.streamDirty.delete(sid);
+          }
+        });
+        ui.streamUnsubs.set(sid, unsub);
+      }
+    }
+
+    function modelOptionValue(m) {
+      if (!m) return "";
+      if (m.id) return m.id;
+      if (m.provider && m.model) return `${m.provider}/${m.model}`;
+      return m.model || "";
+    }
+
+    function populateModelDatalist() {
+      const dl = document.getElementById("model-options");
+      dl.innerHTML = "";
+      for (const m of ui.models) {
+        const val = modelOptionValue(m);
+        if (!val) continue;
+        const opt = document.createElement("option");
+        opt.value = val;
+        if (m.display_name) opt.label = m.display_name;
+        dl.appendChild(opt);
+      }
+    }
+
+    async function loadModels() {
+      const res = await action({ op: "list_models" });
+      if (res && res.ok && Array.isArray(res.models)) {
+        ui.models = res.models;
+        populateModelDatalist();
+      }
+    }
+
+    function openWorker(worker) {
+      if (!worker || !worker.session_id) return;
+      window.mew.openSession(worker.session_id, {
+        title: `@${worker.name}`,
+        target: "workbench",
+      });
+    }
+
+    function action(payload) {
+      return window.mew.action(payload);
+    }
+
+    function showError(msg) {
+      const el = document.getElementById("error-banner");
+      if (!msg) {
+        el.classList.remove("open");
+        el.textContent = "";
+        return;
+      }
+      el.textContent = msg;
+      el.classList.add("open");
+    }
+
+    function findWorker(handle) {
+      if (!handle) return null;
+      return ui.workers.find((w) => w.name === handle) || null;
+    }
+
+    function relTime(ts) {
+      if (!ts) return "";
+      const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+      if (diff < 5) return "now";
+      if (diff < 60) return `${diff}s ago`;
+      if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+      return `${Math.floor(diff / 3600)}h ago`;
+    }
+
+    function appendFormattedText(el, text) {
+      const parts = String(text || "").split(/(@[a-zA-Z0-9_-]+)/g);
+      for (const part of parts) {
+        if (/^@[a-zA-Z0-9_-]+$/.test(part)) {
+          const handle = part.slice(1);
+          const worker = findWorker(handle);
+          if (worker && worker.session_id) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "mention";
+            btn.textContent = part;
+            btn.title = `Inspect @${worker.name}`;
+            btn.onclick = () => openWorker(worker);
+            el.appendChild(btn);
+          } else {
+            const span = document.createElement("span");
+            span.className = "mention";
+            span.textContent = part;
+            el.appendChild(span);
+          }
+        } else {
+          el.appendChild(document.createTextNode(part));
+        }
+      }
+    }
+
+    function insertMention(handle) {
+      const input = document.getElementById("post-input");
+      const token = `@${handle} `;
+      if (!input.value.includes(token)) {
+        input.value = input.value ? `${input.value.trimEnd()} ${token}` : token;
+      }
+      input.focus();
+    }
+
+    function workerMetaLabel(w) {
+      const parts = [];
+      if (w.model) parts.push(w.provider ? `${w.provider}/${w.model}` : w.model);
+      parts.push(w.persistent ? "persistent" : "1-shot");
+      parts.push(w.state + (w.pending_post_ids?.length ? ` (+${w.pending_post_ids.length})` : ""));
+      return parts.join(" · ");
+    }
+
+    function authorColor(name) {
+      if (name === "user") return "var(--ok)";
+      if (name === "coordinator") return "var(--fg)";
+      return "var(--mention)";
+    }
+
+    function applySnapshot(snap) {
+      if (!snap) return;
+      const prevCount = ui.board.length;
+      ui.swarm = snap.swarm || null;
+      ui.workers = Array.isArray(snap.workers) ? snap.workers : [];
+      ui.board = Array.isArray(snap.board) ? snap.board : [];
+      if (ui.filter !== "all" && ui.filter !== "brief" && !findWorker(ui.filter)) {
+        ui.filter = "all";
+      }
+      const boardEl = document.getElementById("board");
+      const nearBottom = boardEl.scrollHeight - boardEl.scrollTop - boardEl.clientHeight < 48;
+      render();
+      if (ui.board.length > prevCount) {
+        if (nearBottom) {
+          boardEl.scrollTop = boardEl.scrollHeight;
+          ui.unreadBelow = false;
+        } else {
+          ui.unreadBelow = true;
+        }
+        document.getElementById("new-posts-pill").classList.toggle("open", ui.unreadBelow);
+      }
+    }
+
+    function makeIconBtn(label, title, onClick, extraClass) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `icon-btn${extraClass ? ` ${extraClass}` : ""}`;
+      b.textContent = label;
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      b.onclick = (e) => {
+        e.stopPropagation();
+        onClick();
+      };
+      return b;
+    }
+
+    function render() {
+      const titleEl = document.getElementById("swarm-title");
+      const countsEl = document.getElementById("swarm-counts");
+      const working = ui.workers.filter((w) => w.state === "working").length;
+      const idle = ui.workers.filter((w) => w.state === "idle").length;
+      const done = ui.workers.filter((w) => w.state === "done").length;
+
+      titleEl.textContent = ui.swarm ? ui.swarm.title : "Swarm";
+      countsEl.textContent = ui.swarm
+        ? `${working} working · ${idle} idle${done ? ` · ${done} done` : ""} · ${ui.board.length} posts`
+        : "Add a worker to start a swarm";
+      document.getElementById("stop-all-btn").disabled = working === 0;
+      document.getElementById("roster-total").textContent = String(ui.workers.length);
+
+      // Single-tier roster
+      const rosterEl = document.getElementById("roster");
+      rosterEl.innerHTML = "";
+      if (!ui.workers.length) {
+        const empty = document.createElement("div");
+        empty.className = "counts";
+        empty.style.padding = "2px 8px";
+        empty.textContent = "No workers yet.";
+        rosterEl.appendChild(empty);
+      } else {
+        for (const w of ui.workers) {
+          const row = document.createElement("div");
+          row.className = `worker-row ${w.state}${ui.filter === w.name ? " selected" : ""}`;
+          row.title = ui.filter === w.name ? `Show all board messages` : `Filter board to @${w.name}`;
+          row.onclick = () => {
+            ui.filter = ui.filter === w.name ? "all" : w.name;
+            render();
+          };
+
+          const main = document.createElement("div");
+          main.className = "worker-main";
+
+          const dot = document.createElement("span");
+          dot.className = `dot ${w.state}`;
+
+          const text = document.createElement("div");
+          text.className = "worker-text";
+
+          const name = document.createElement("span");
+          name.className = "worker-name mono";
+          name.textContent = `@${w.name}`;
+
+          const meta = document.createElement("span");
+          meta.className = "worker-meta";
+          meta.textContent = workerMetaLabel(w);
+
+          text.append(name, meta);
+          if (w.state === "working" && w.session_id) {
+            const preview = document.createElement("span");
+            preview.className = "worker-stream mono";
+            preview.dataset.streamSid = w.session_id;
+            preview.textContent = (ui.streamPreviews.get(w.session_id) || "working…").replace(/\s+/g, " ").trim();
+            text.appendChild(preview);
+          }
+          if (ui.editingModel === w.name && w.state !== "killed") {
+            const modelRow = document.createElement("div");
+            modelRow.className = "worker-model-row";
+            modelRow.onclick = (e) => e.stopPropagation();
+            const sel = document.createElement("select");
+            sel.className = "model-select";
+            const currentVal = w.model ? (w.provider ? `${w.provider}/${w.model}` : w.model) : "";
+            const choices = ui.models
+              .map(modelOptionValue)
+              .filter(Boolean);
+            if (currentVal && !choices.includes(currentVal)) choices.unshift(currentVal);
+            for (const c of choices) {
+              const opt = document.createElement("option");
+              opt.value = c;
+              opt.textContent = c;
+              if (c === currentVal) opt.selected = true;
+              sel.appendChild(opt);
+            }
+            const applyBtn = document.createElement("button");
+            applyBtn.type = "button";
+            applyBtn.textContent = "Set";
+            applyBtn.onclick = async () => {
+              const val = sel.value;
+              const slash = val.indexOf("/");
+              const provider = slash >= 0 ? val.slice(0, slash) : (w.provider || "");
+              const model = slash >= 0 ? val.slice(slash + 1) : val;
+              const res = await action({ op: "switch_model", name: w.name, provider, model });
+              if (!res?.ok) showError(res?.error || "Failed to switch model");
+              ui.editingModel = null;
+              render();
+            };
+            modelRow.append(sel, applyBtn);
+            text.appendChild(modelRow);
+          }
+          main.append(dot, text);
+
+          const actions = document.createElement("div");
+          actions.className = "worker-actions";
+
+          actions.appendChild(
+            makeIconBtn("↗", `Inspect @${w.name}`, () => openWorker(w)),
+          );
+
+          if (w.state !== "killed") {
+            if (ui.models.length > 0) {
+              actions.appendChild(
+                makeIconBtn("⇄", `Switch model for @${w.name}`, () => {
+                  ui.editingModel = ui.editingModel === w.name ? null : w.name;
+                  render();
+                }),
+              );
+            }
+            actions.appendChild(
+              makeIconBtn("@", `Mention @${w.name}`, () => insertMention(w.name)),
+            );
+            if (w.state === "working") {
+              actions.appendChild(
+                makeIconBtn("Stop", `Cancel @${w.name}`, async () => {
+                  const res = await action({ op: "cancel_worker", name: w.name });
+                  if (!res?.ok) showError(res?.error || "Failed to cancel worker");
+                }),
+              );
+            }
+            actions.appendChild(
+              makeIconBtn(
+                "×",
+                `Kill @${w.name}`,
+                async () => {
+                  const res = await action({ op: "kill_worker", name: w.name });
+                  if (!res?.ok) showError(res?.error || "Failed to kill worker");
+                },
+                "danger",
+              ),
+            );
+          }
+
+          row.append(main, actions);
+          rosterEl.appendChild(row);
+        }
+      }
+
+      // Keep live stream subscriptions in sync (panel status is pushed by server.py via ui/panel-status).
+      syncStreamSubscriptions();
+
+      // Filters
+      const filtersEl = document.getElementById("filters");
+      filtersEl.innerHTML = "";
+      const filterOpts = [{ id: "all", label: "All" }, { id: "brief", label: "Briefs" }];
+      if (ui.filter !== "all" && ui.filter !== "brief") {
+        filterOpts.push({ id: ui.filter, label: `@${ui.filter}` });
+      }
+      for (const opt of filterOpts) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `chip${ui.filter === opt.id ? " active" : ""}`;
+        b.textContent = opt.label;
+        b.onclick = () => {
+          ui.filter = opt.id;
+          render();
+        };
+        filtersEl.appendChild(b);
+      }
+
+      // Board
+      const boardEl = document.getElementById("board");
+      boardEl.innerHTML = "";
+      const visible = ui.board.filter((p) => {
+        if (ui.filter === "all") return true;
+        if (ui.filter === "brief") return p.kind === "brief";
+        return p.author === ui.filter || (Array.isArray(p.mentions) && p.mentions.includes(ui.filter));
+      });
+      if (!visible.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = ui.board.length
+          ? "No board messages match this filter."
+          : "No messages yet. Spawn a worker or post below.";
+        boardEl.appendChild(empty);
+      } else {
+        for (const p of visible) {
+          const card = document.createElement("div");
+          card.className = `post ${p.kind || "post"}`;
+          if (p.kind === "system") {
+            card.textContent = `${p.body} · ${relTime(p.ts)}`;
+          } else {
+            const head = document.createElement("div");
+            head.className = "post-head";
+
+            const authorGroup = document.createElement("div");
+            authorGroup.className = "post-author-group";
+
+            const authorName = p.author || "unknown";
+            const authorWorker = findWorker(authorName);
+            const author = authorWorker && authorWorker.session_id
+              ? document.createElement("button")
+              : document.createElement("span");
+            if (author.tagName === "BUTTON") {
+              author.type = "button";
+              author.className = "author-badge clickable";
+              author.title = `Inspect @${authorWorker.name}`;
+              author.onclick = () => openWorker(authorWorker);
+            } else {
+              author.className = "author-badge";
+            }
+            author.style.color = authorColor(authorName);
+            author.textContent = `@${authorName}`;
+            authorGroup.appendChild(author);
+
+            if (p.kind === "brief") {
+              const tag = document.createElement("span");
+              tag.className = "brief-tag";
+              tag.textContent = "brief";
+              authorGroup.appendChild(tag);
+            }
+
+            const time = document.createElement("span");
+            time.className = "post-time";
+            time.textContent = `#${p.id} · ${relTime(p.ts)}`;
+            head.append(authorGroup, time);
+
+            const body = document.createElement("div");
+            body.className = "post-body";
+            const text = String(p.body || "");
+            const isLong = text.length > 320;
+            const isExpanded = ui.expanded.has(p.id);
+            appendFormattedText(body, isLong && !isExpanded ? `${text.slice(0, 320)}…` : text);
+            card.append(head, body);
+
+            if (isLong) {
+              const toggle = document.createElement("button");
+              toggle.type = "button";
+              toggle.className = "ghost";
+              toggle.style.alignSelf = "flex-start";
+              toggle.style.padding = "2px 0";
+              toggle.textContent = isExpanded ? "Collapse" : "Show more";
+              toggle.onclick = () => {
+                if (isExpanded) ui.expanded.delete(p.id);
+                else ui.expanded.add(p.id);
+                render();
+              };
+              card.appendChild(toggle);
+            }
+          }
+          boardEl.appendChild(card);
+        }
+      }
+
+      // Quick mention chips
+      const mentionBar = document.getElementById("mention-bar");
+      mentionBar.innerHTML = "";
+      const activeNames = ui.workers.filter((w) => w.state !== "killed" && w.state !== "done").map((w) => w.name);
+      for (const target of [...activeNames, "all", "coordinator"]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip mono";
+        b.textContent = `@${target}`;
+        b.onclick = () => insertMention(target);
+        mentionBar.appendChild(b);
+      }
+    }
+
+    async function refresh() {
+      const res = await action({ op: "get_state" });
+      if (res && res.ok) applySnapshot(res);
+    }
+
+    document.getElementById("toggle-add-btn").onclick = () => {
+      document.getElementById("add-form").classList.toggle("open");
+      if (document.getElementById("add-form").classList.contains("open")) {
+        document.getElementById("w-name").focus();
+      }
+    };
+    document.getElementById("cancel-add-btn").onclick = () => {
+      document.getElementById("add-form").classList.remove("open");
+    };
+    document.getElementById("stop-all-btn").onclick = async () => {
+      showError("");
+      await action({ op: "stop_all" });
+    };
+    document.getElementById("new-posts-pill").onclick = () => {
+      const boardEl = document.getElementById("board");
+      boardEl.scrollTop = boardEl.scrollHeight;
+      ui.unreadBelow = false;
+      document.getElementById("new-posts-pill").classList.remove("open");
+    };
+    document.getElementById("board").onscroll = (e) => {
+      const el = e.currentTarget;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) {
+        ui.unreadBelow = false;
+        document.getElementById("new-posts-pill").classList.remove("open");
+      }
+    };
+
+    document.getElementById("add-form").onsubmit = async (e) => {
+      e.preventDefault();
+      showError("");
+      const name = document.getElementById("w-name").value.trim();
+      const rawModel = document.getElementById("w-model").value.trim();
+      const brief = document.getElementById("w-brief").value.trim();
+      const persistent = document.getElementById("w-persistent").checked;
+      let provider = "";
+      let model = "";
+      if (rawModel.includes("/")) {
+        const idx = rawModel.indexOf("/");
+        provider = rawModel.slice(0, idx).trim();
+        model = rawModel.slice(idx + 1).trim();
+      } else {
+        model = rawModel;
+      }
+      const res = await action({ op: "add_worker", name, brief, provider, model, persistent });
+      if (!res?.ok) {
+        showError(res?.error || "Failed to add worker");
+        return;
+      }
+      document.getElementById("w-name").value = "";
+      document.getElementById("w-brief").value = "";
+      document.getElementById("add-form").classList.remove("open");
+      await refresh();
+    };
+
+    async function submitPost() {
+      showError("");
+      const input = document.getElementById("post-input");
+      const body = input.value.trim();
+      if (!body) return;
+      input.value = "";
+      const res = await action({ op: "post", body });
+      if (!res?.ok) {
+        showError(res?.error || "Failed to post");
+        input.value = body;
+      }
+    }
+
+    document.getElementById("post-form").onsubmit = (e) => {
+      e.preventDefault();
+      void submitPost();
+    };
+
+    document.getElementById("post-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        void submitPost();
+      }
+    });
+
+    window.mew.onInit(() => {
+      void refresh();
+      void loadModels();
+    });
+
+    window.mew.onEvent((p) => {
+      if (p.kind === "snapshot" && p.state) {
+        applySnapshot(p.state);
+      }
+    });
+  </script>
+</body>
+</html>

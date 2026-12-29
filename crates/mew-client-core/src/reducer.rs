@@ -288,6 +288,13 @@ pub enum ClientEvent {
     },
     ModelListChanged,
     MentionCandidatesChanged,
+    PluginCommandsChanged,
+    PluginCommandResult {
+        session_id: String,
+        request_id: String,
+        output: Option<String>,
+        error: Option<String>,
+    },
     PersonaListChanged,
     SubagentsChanged {
         session_id: String,
@@ -509,6 +516,7 @@ pub struct ClientState {
     /// Candidates for the inline @ picker, populated on request.
     pub mention_skills: Vec<mew_protocol::MentionCandidate>,
     pub mention_subagents: Vec<mew_protocol::MentionCandidate>,
+    pub plugin_commands: Vec<mew_protocol::PluginSlashCommand>,
     pub current_model: Option<String>,
     pub current_provider: Option<String>,
     pub thinking_variant: Option<String>,
@@ -556,6 +564,7 @@ impl ClientState {
             models: self.models.clone(),
             mention_skills: self.mention_skills.clone(),
             mention_subagents: self.mention_subagents.clone(),
+            plugin_commands: self.plugin_commands.clone(),
             current_model: self.current_model.clone(),
             current_provider: self.current_provider.clone(),
             thinking_variant: self.thinking_variant.clone(),
@@ -1288,6 +1297,21 @@ impl ClientState {
                 self.mention_subagents = subagents;
                 vec![ClientEvent::MentionCandidatesChanged]
             }
+            ServerMessage::PluginCommands { commands } => {
+                self.plugin_commands = commands;
+                vec![ClientEvent::PluginCommandsChanged]
+            }
+            ServerMessage::PluginCommandResult {
+                session_id,
+                request_id,
+                output,
+                error,
+            } => vec![ClientEvent::PluginCommandResult {
+                session_id,
+                request_id,
+                output,
+                error,
+            }],
             ServerMessage::ModelSwitched { provider, model } => {
                 self.current_provider = Some(provider);
                 self.current_model = Some(model);

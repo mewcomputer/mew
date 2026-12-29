@@ -629,6 +629,50 @@ pub enum ClientMessage {
         session_id: String,
         id: String,
     },
+
+    // -- Plugin / extension slash commands -----------------------------------
+    /// Request the list of dynamically registered plugin slash commands.
+    ListPluginCommands,
+    /// Execute a plugin-registered slash command in the context of a session.
+    ExecutePluginCommand {
+        session_id: String,
+        name: String,
+        args: String,
+        request_id: String,
+    },
+
+    // -- Sandboxed plugin UI panels ------------------------------------------
+    /// Request the list of UI panels provided by enabled extensions.
+    ListPluginPanels,
+    /// Read the HTML entry file for an extension UI panel.
+    ReadPluginPanel {
+        extension: String,
+        panel_id: String,
+        request_id: String,
+    },
+    /// Forward an action payload from a panel iframe to its owning extension.
+    PluginPanelAction {
+        extension: String,
+        panel_id: String,
+        session_id: String,
+        request_id: String,
+        payload: serde_json::Value,
+    },
+    /// Subscribe or unsubscribe to per-token provider events from a persistent
+    /// child session owned by the attached parent session.
+    SubscribeChildSession {
+        session_id: String,
+        child_session_id: String,
+        subscribe: bool,
+    },
+    /// Submit a follow-up prompt directly to a persistent child session owned
+    /// by the attached parent session.
+    PromptChildSession {
+        session_id: String,
+        child_session_id: String,
+        request_id: String,
+        text: String,
+    },
 }
 
 /// What kind of client is connected to a session.
@@ -1654,6 +1698,90 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
     },
+
+    // -- Plugin / extension slash commands -----------------------------------
+    PluginCommands {
+        commands: Vec<PluginSlashCommand>,
+    },
+    PluginCommandResult {
+        session_id: String,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+
+    // -- Sandboxed plugin UI panels ------------------------------------------
+    PluginPanels {
+        panels: Vec<PluginPanelInfo>,
+    },
+    PluginPanelContent {
+        extension: String,
+        panel_id: String,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    PluginPanelActionResult {
+        extension: String,
+        panel_id: String,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    PluginPanelEvent {
+        extension: String,
+        panel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        payload: serde_json::Value,
+    },
+    PluginPanelOpen {
+        extension: String,
+        panel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    PluginPanelStatus {
+        extension: String,
+        panel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        badge: Option<String>,
+    },
+    ChildSessionStream {
+        session_id: String,
+        child_session_id: String,
+        event: mew_message::ProviderEventWire,
+    },
+}
+
+/// Wire representation of a plugin-registered slash command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSlashCommand {
+    pub name: String,
+    pub description: String,
+}
+
+/// Wire representation of a sandboxed HTML UI panel provided by an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPanelInfo {
+    pub extension: String,
+    pub panel_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Wire-format info about a flagged file.
@@ -2935,6 +3063,166 @@ mod review_wire_tests {
                 cancelled: false,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn plugin_slash_command_messages_roundtrip() {
+        let list_req = ClientMessage::ListPluginCommands;
+        let list_json = encode_json(&list_req).unwrap();
+        assert!(matches!(
+            decode_json::<ClientMessage>(&list_json).unwrap(),
+            ClientMessage::ListPluginCommands
+        ));
+
+        let exec_req = ClientMessage::ExecutePluginCommand {
+            session_id: "sess_1".into(),
+            name: "/swarm".into(),
+            args: "status".into(),
+            request_id: "req_1".into(),
+        };
+        let exec_json = encode_json(&exec_req).unwrap();
+        assert!(matches!(
+            decode_json::<ClientMessage>(&exec_json).unwrap(),
+            ClientMessage::ExecutePluginCommand {
+                session_id,
+                name,
+                args,
+                request_id,
+            } if session_id == "sess_1" && name == "/swarm" && args == "status" && request_id == "req_1"
+        ));
+
+        let list_resp = ServerMessage::PluginCommands {
+            commands: vec![PluginSlashCommand {
+                name: "/swarm".into(),
+                description: "manage swarm".into(),
+            }],
+        };
+        let list_resp_json = encode_json(&list_resp).unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&list_resp_json).unwrap(),
+            ServerMessage::PluginCommands { commands }
+                if commands.len() == 1 && commands[0].name == "/swarm" && commands[0].description == "manage swarm"
+        ));
+
+        let exec_resp = ServerMessage::PluginCommandResult {
+            session_id: "sess_1".into(),
+            request_id: "req_1".into(),
+            output: Some("ok".into()),
+            error: None,
+        };
+        let exec_resp_json = encode_json(&exec_resp).unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&exec_resp_json).unwrap(),
+            ServerMessage::PluginCommandResult {
+                session_id,
+                request_id,
+                output: Some(out),
+                error: None,
+            } if session_id == "sess_1" && request_id == "req_1" && out == "ok"
+        ));
+    }
+
+    #[test]
+    fn plugin_panel_messages_roundtrip() {
+        let list_req = encode_json(&ClientMessage::ListPluginPanels).unwrap();
+        assert!(matches!(
+            decode_json::<ClientMessage>(&list_req).unwrap(),
+            ClientMessage::ListPluginPanels
+        ));
+
+        let read_req = encode_json(&ClientMessage::ReadPluginPanel {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            request_id: "r1".into(),
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ClientMessage>(&read_req).unwrap(),
+            ClientMessage::ReadPluginPanel { extension, panel_id, request_id }
+                if extension == "swarm" && panel_id == "overview" && request_id == "r1"
+        ));
+
+        let action_req = encode_json(&ClientMessage::PluginPanelAction {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            session_id: "sess_1".into(),
+            request_id: "r2".into(),
+            payload: serde_json::json!({"op": "post"}),
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ClientMessage>(&action_req).unwrap(),
+            ClientMessage::PluginPanelAction { payload, .. } if payload["op"] == "post"
+        ));
+
+        let list_resp = encode_json(&ServerMessage::PluginPanels {
+            panels: vec![PluginPanelInfo {
+                extension: "swarm".into(),
+                panel_id: "overview".into(),
+                title: "Swarm".into(),
+                icon_svg: Some("<svg viewBox=\"0 0 24 24\"></svg>".into()),
+                color: Some("blue".into()),
+            }],
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&list_resp).unwrap(),
+            ServerMessage::PluginPanels { panels }
+                if panels.len() == 1
+                    && panels[0].title == "Swarm"
+                    && panels[0].color.as_deref() == Some("blue")
+                    && panels[0].icon_svg.as_deref().is_some_and(|s| s.starts_with("<svg"))
+        ));
+
+        let content_resp = encode_json(&ServerMessage::PluginPanelContent {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            request_id: "r1".into(),
+            html: Some("<div>hi</div>".into()),
+            error: None,
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&content_resp).unwrap(),
+            ServerMessage::PluginPanelContent { html: Some(h), .. } if h == "<div>hi</div>"
+        ));
+
+        let action_resp = encode_json(&ServerMessage::PluginPanelActionResult {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            request_id: "r2".into(),
+            result: Some(serde_json::json!({"ok": true})),
+            error: None,
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&action_resp).unwrap(),
+            ServerMessage::PluginPanelActionResult { result: Some(r), .. } if r["ok"] == true
+        ));
+
+        let event_msg = encode_json(&ServerMessage::PluginPanelEvent {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            session_id: None,
+            payload: serde_json::json!({"count": 3}),
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&event_msg).unwrap(),
+            ServerMessage::PluginPanelEvent { payload, .. } if payload["count"] == 3
+        ));
+
+        let open_msg = encode_json(&ServerMessage::PluginPanelOpen {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            session_id: Some("sess_1".into()),
+            title: Some("Swarm".into()),
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_json::<ServerMessage>(&open_msg).unwrap(),
+            ServerMessage::PluginPanelOpen { title: Some(t), .. } if t == "Swarm"
         ));
     }
 }

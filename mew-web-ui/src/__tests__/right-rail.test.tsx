@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RightRail } from "../components/right-rail";
 import { useSessionStore } from "../stores/session";
 import { initializeHost, resetHost } from "../lib/host";
+import { routerRef } from "../lib/router-ref";
 
 const {
   browserListeners,
@@ -12,13 +13,19 @@ const {
   clientMock,
 } = vi.hoisted(() => {
   type BrowserEventData = { message: string; tabId?: string };
-  const listeners = new Map<string, (data: BrowserEventData) => void>();
+  const listeners = new Map<string, Set<(data: BrowserEventData) => void>>();
   const mock = {
     on: vi.fn((event: string, handler: (data: BrowserEventData) => void) => {
-      listeners.set(event, handler);
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(handler);
     }),
-    off: vi.fn((event: string) => {
-      listeners.delete(event);
+    off: vi.fn((event: string, handler?: (data: BrowserEventData) => void) => {
+      if (!handler) listeners.delete(event);
+      else listeners.get(event)?.delete(handler);
     }),
     hasConfirmedSession: () => true,
     watchWorkspace: vi.fn(),
@@ -29,6 +36,12 @@ const {
     browserScreenshot: vi.fn(),
     browserFill: vi.fn(),
     browserClick: vi.fn(),
+    isSessionAttached: vi.fn().mockReturnValue(true),
+    readSubagentHistory: vi.fn(),
+    subscribeChildSession: vi.fn(),
+    promptChildSession: vi.fn().mockResolvedValue(undefined),
+    readPluginPanel: vi.fn().mockResolvedValue("<h1>Swarm Panel</h1>"),
+    sendPluginPanelAction: vi.fn().mockResolvedValue({ ok: true }),
   };
   return {
     browserListeners: listeners,
@@ -333,7 +346,7 @@ describe("RightRail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open URL" }));
 
     expect((screen.getByRole("button", { name: "Open URL" }) as HTMLButtonElement).disabled).toBe(true);
-    browserListeners.get("errorMessage")?.({ message: "unknown variant `browser_open`" });
+    browserListeners.get("errorMessage")?.forEach((fn) => fn({ message: "unknown variant `browser_open`" }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("unknown variant `browser_open`");
@@ -350,11 +363,11 @@ describe("RightRail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open URL" }));
     const activeTabId = browserOpenMock.mock.calls.at(-1)?.[1] as string;
 
-    browserListeners.get("browser-error")?.({ message: "stale error", tabId: "browser-other" });
+    browserListeners.get("browser-error")?.forEach((fn) => fn({ message: "stale error", tabId: "browser-other" }));
     expect(screen.queryByRole("alert")).toBeNull();
     expect((screen.getByRole("button", { name: "Open URL" }) as HTMLButtonElement).disabled).toBe(true);
 
-    browserListeners.get("browser-error")?.({ message: "current tab failed", tabId: activeTabId });
+    browserListeners.get("browser-error")?.forEach((fn) => fn({ message: "current tab failed", tabId: activeTabId }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("current tab failed");
       expect((screen.getByRole("button", { name: "Open URL" }) as HTMLButtonElement).disabled).toBe(false);
@@ -370,5 +383,267 @@ describe("RightRail", () => {
     expect(screen.getByText("Choose a workspace to browse files.")).toBeTruthy();
     expect(watchWorkspaceMock).not.toHaveBeenCalled();
     expect(gitStatusMock).not.toHaveBeenCalled();
+  });
+
+  it("opens a plugin-panel tab on mew:open-panel with an opaque-origin sandboxed iframe", async () => {
+    clientMock.readPluginPanel.mockResolvedValue("<h1>Swarm Panel</h1>");
+    const onOpenChange = vi.fn();
+    useSessionStore.setState({
+      sessionId: "sess-1",
+      sessionCwd: "/work",
+      pluginPanels: [{ extension: "swarm", panel_id: "overview", title: "Swarm" }],
+    });
+
+    render(<RightRail open onOpenChange={onOpenChange} />);
+    fireEvent(
+      window,
+      new CustomEvent("mew:open-panel", {
+        detail: { extension: "swarm", panelId: "overview", sessionId: "sess-1" },
+      }),
+    );
+
+    await waitFor(() => {
+      const iframe = screen.getByTitle("Swarm") as HTMLIFrameElement;
+      expect(iframe.tagName).toBe("IFRAME");
+      expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+      expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+      expect(iframe.getAttribute("srcdoc")).toContain("<h1>Swarm Panel</h1>");
+      expect(iframe.getAttribute("srcdoc")).toContain("window.mew");
+    });
+    expect(clientMock.readPluginPanel).toHaveBeenCalledWith("swarm", "overview");
+  });
+
+  it("renders custom lined SVG mask icons and colors for plugin panels and falls back when omitted", async () => {
+    clientMock.readPluginPanel.mockResolvedValue("<h1>Tasks</h1>");
+    useSessionStore.setState({
+      sessionId: "sess-1",
+      sessionCwd: "/work",
+      pluginPanels: [
+        {
+          extension: "tasks",
+          panel_id: "board",
+          title: "Tasks",
+          icon_svg: '<svg viewBox="0 0 24 24"><path d="M4 12h16"/></svg>',
+          color: "emerald",
+        },
+        {
+          extension: "plain",
+          panel_id: "view",
+          title: "Plain",
+        },
+      ],
+    });
+
+    render(<RightRail open onOpenChange={vi.fn()} />);
+    const tasksLauncher = screen.getByRole("button", { name: "Tasks" });
+    const iconSpan = tasksLauncher.querySelector('[data-panel-icon="svg"]') as HTMLSpanElement;
+    expect(iconSpan).toBeTruthy();
+    expect(iconSpan.style.backgroundColor).toBe("rgb(16, 185, 129)");
+    expect(iconSpan.style.maskImage).toContain("data:image/svg+xml");
+
+    const plainLauncher = screen.getByRole("button", { name: "Plain" });
+    expect(plainLauncher.querySelector('[data-panel-icon="svg"]')).toBeNull();
+    expect(plainLauncher.querySelector("svg")).toBeTruthy();
+
+    fireEvent.click(tasksLauncher);
+    await waitFor(() => {
+      const tab = screen.getByRole("tab", { name: "Tasks" });
+      const tabIcon = tab.querySelector('[data-panel-icon="svg"]') as HTMLSpanElement;
+      expect(tabIcon).toBeTruthy();
+      expect(tabIcon.style.backgroundColor).toBe("rgb(16, 185, 129)");
+    });
+  });
+
+  it("handles mew:host:open-session for workbench subagents, main chat, and unsafe ids", async () => {
+    clientMock.readPluginPanel.mockResolvedValue("<h1>Swarm Panel</h1>");
+    clientMock.isSessionAttached.mockReturnValue(true);
+    clientMock.readSubagentHistory.mockClear();
+    const prevNavigate = routerRef.navigate;
+    const navigateMock = vi.fn();
+    routerRef.navigate = navigateMock;
+
+    try {
+      useSessionStore.setState({
+        connectionState: "connected",
+        confirmedSessionId: "sess-1",
+        sessionId: "sess-1",
+        sessionCwd: "/work",
+        pluginPanels: [{ extension: "swarm", panel_id: "overview", title: "Swarm" }],
+      });
+
+      render(<RightRail open onOpenChange={vi.fn()} />);
+      fireEvent(
+        window,
+        new CustomEvent("mew:open-panel", {
+          detail: { extension: "swarm", panelId: "overview", sessionId: "sess-1" },
+        }),
+      );
+
+      let iframe!: HTMLIFrameElement;
+      await waitFor(() => {
+        iframe = screen.getByTitle("Swarm") as HTMLIFrameElement;
+      });
+      const source = iframe.contentWindow;
+      expect(source).toBeTruthy();
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source,
+          data: {
+            type: "mew:host:open-session",
+            sessionId: "sess_worker_1",
+            title: "@coder",
+            target: "workbench",
+          },
+        }),
+      );
+      await waitFor(() => {
+        expect(screen.getByRole("tab", { name: "@coder" })).toBeTruthy();
+        expect(clientMock.readSubagentHistory).toHaveBeenCalledWith(
+          "sess-1",
+          "sess_worker_1",
+          expect.any(String),
+        );
+      });
+      expect(navigateMock).not.toHaveBeenCalled();
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source,
+          data: { type: "mew:host:open-session", sessionId: "sess_worker_2" },
+        }),
+      );
+      expect(navigateMock).toHaveBeenCalledWith("sess_worker_2");
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source,
+          data: {
+            type: "mew:host:open-session",
+            sessionId: "../evil",
+            target: "workbench",
+          },
+        }),
+      );
+      expect(clientMock.readSubagentHistory).toHaveBeenCalledTimes(1);
+      expect(navigateMock).toHaveBeenCalledTimes(1);
+    } finally {
+      routerRef.navigate = prevNavigate;
+    }
+  });
+
+  it("updates panel status badge, bridges subscribe-session, and streams/prompts in ChildSessionTab", async () => {
+    clientMock.readPluginPanel.mockResolvedValue("<h1>Swarm Panel</h1>");
+    clientMock.isSessionAttached.mockReturnValue(true);
+    clientMock.readSubagentHistory.mockClear();
+    clientMock.subscribeChildSession.mockClear();
+    clientMock.promptChildSession.mockResolvedValue(undefined);
+
+    useSessionStore.setState({
+      connectionState: "connected",
+      confirmedSessionId: "sess-1",
+      sessionId: "sess-1",
+      sessionCwd: "/work",
+      pluginPanels: [{ extension: "swarm", panel_id: "overview", title: "Swarm" }],
+    });
+
+    const { unmount } = render(<RightRail open onOpenChange={vi.fn()} />);
+    fireEvent(
+      window,
+      new CustomEvent("mew:open-panel", {
+        detail: { extension: "swarm", panelId: "overview", sessionId: "sess-1" },
+      }),
+    );
+
+    let iframe!: HTMLIFrameElement;
+    await waitFor(() => {
+      iframe = screen.getByTitle("Swarm") as HTMLIFrameElement;
+    });
+    const source = iframe.contentWindow;
+
+    // Status update via postMessage updates tab badge (clamped to 12 chars).
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source,
+        data: { type: "mew:panel:status", status: "running", badge: "2" },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Swarm/ }).textContent).toContain("2");
+    });
+
+    window.dispatchEvent(
+      new CustomEvent("mew:panel-status", {
+        detail: { extension: "swarm", panelId: "overview", sessionId: "sess-1", status: "running", badge: "1234567890123456" },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Swarm/ }).textContent).toContain("123456789012");
+      expect(screen.getByRole("tab", { name: /Swarm/ }).textContent).not.toContain("1234567890123");
+    });
+
+    // Subscribing from panel forwards to client, and replays on reconnect.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source,
+        data: { type: "mew:panel:subscribe-session", childSessionId: "sess_child_1" },
+      }),
+    );
+    expect(clientMock.subscribeChildSession).toHaveBeenCalledWith("sess-1", "sess_child_1", true);
+
+    act(() => {
+      useSessionStore.setState({ connectionState: "disconnected", confirmedSessionId: null });
+    });
+    clientMock.subscribeChildSession.mockClear();
+    act(() => {
+      useSessionStore.setState({ connectionState: "connected", confirmedSessionId: "sess-1" });
+    });
+    await waitFor(() => {
+      expect(clientMock.subscribeChildSession).toHaveBeenCalledWith("sess-1", "sess_child_1", true);
+    });
+
+    // Open ChildSessionTab, receive streamed tokens, and submit direct prompt (shows optimistically).
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source,
+        data: {
+          type: "mew:host:open-session",
+          sessionId: "sess_child_1",
+          title: "@coder",
+          target: "workbench",
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: "Message @coder" })).toBeTruthy();
+    });
+
+    browserListeners.get("child-session-stream")?.forEach((fn) =>
+      fn({
+        session_id: "sess-1",
+        child_session_id: "sess_child_1",
+        event: { type: "part_delta", part_id: "p1", field: "text", delta: "streaming chunk" },
+      } as never),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("streaming chunk")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Message @coder" }), {
+      target: { value: "keep going" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message to @coder" }));
+    await waitFor(() => {
+      expect(screen.getByText("keep going")).toBeTruthy();
+      expect(clientMock.promptChildSession).toHaveBeenCalledWith(
+        "sess-1",
+        "sess_child_1",
+        "keep going",
+      );
+    });
+
+    unmount();
+    expect(clientMock.subscribeChildSession).toHaveBeenCalledWith("sess-1", "sess_child_1", false);
   });
 });

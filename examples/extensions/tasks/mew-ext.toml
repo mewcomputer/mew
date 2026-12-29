@@ -1,0 +1,20 @@
+[extension]
+name = "tasks"
+version = "0.1.0"
+description = "Project-scoped task list shared across sessions in the same workspace, with agent tools, /tasks command, and a live right-rail board."
+
+[extension.entry]
+run = ["python3", "server.py"]
+
+[extension.capabilities]
+sessions = ["read"]
+
+[provides]
+skills = "skills/"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "ui/icon.svg"
+color = "emerald"

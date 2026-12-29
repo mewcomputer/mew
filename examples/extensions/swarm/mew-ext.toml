@@ -1,0 +1,25 @@
+[extension]
+name = "swarm"
+version = "0.1.0"
+description = "Multi-agent swarm orchestration with a shared message board, optional persistent workers, per-worker models, and a live workbench panel."
+
+[extension.entry]
+run = ["python3", "server.py"]
+
+[extension.capabilities]
+sessions = ["manage"]
+
+[extension.capabilities.events]
+scope = "global"
+content = "meta"
+types = ["session.created", "session.deleted", "turn.started", "turn.ended"]
+
+[provides]
+skills = "skills/"
+
+[[provides.panels]]
+id = "overview"
+title = "Swarm"
+entry = "ui/index.html"
+icon = "ui/icon.svg"
+color = "blue"

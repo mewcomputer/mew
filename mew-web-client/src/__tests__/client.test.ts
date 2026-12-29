@@ -1157,6 +1157,115 @@ test("subagent history preserves viewer identity and never replaces session hist
   assert.equal(sessionHistory, false);
 });
 
+test("in-flight plugin panel action rejects immediately on disconnect", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  latest().open();
+  await connected;
+
+  const pending = client.sendPluginPanelAction("swarm", "overview", "sess_1", { op: "get_state" }, "req_dc");
+  client.disconnect();
+  await assert.rejects(pending, /disconnect|closed/i);
+});
+
+test("child session streaming, panel status, and promptChildSession", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  latest().open();
+  await connected;
+
+  const statuses: unknown[] = [];
+  const streams: unknown[] = [];
+  client.on("plugin-panel-status", (s) => statuses.push(s));
+  client.on("child-session-stream", (e) => streams.push(e));
+
+  client.subscribeChildSession("parent", "child", true);
+  assert.deepEqual(latest().sent.at(-1), {
+    type: "subscribe_child_session",
+    session_id: "parent",
+    child_session_id: "child",
+    subscribe: true,
+  });
+  const sentAfterFirstSub = latest().sent.length;
+  // Second subscriber increments refcount without resending subscribe.
+  client.subscribeChildSession("parent", "child", true);
+  assert.equal(latest().sent.length, sentAfterFirstSub);
+  // First unsubscribe decrements refcount without sending unsubscribe.
+  client.subscribeChildSession("parent", "child", false);
+  assert.equal(latest().sent.length, sentAfterFirstSub);
+  // Final unsubscribe transitions 1 -> 0 and sends unsubscribe.
+  client.subscribeChildSession("parent", "child", false);
+  assert.equal(latest().sent.length, sentAfterFirstSub + 1);
+  assert.deepEqual(latest().sent.at(-1), {
+    type: "subscribe_child_session",
+    session_id: "parent",
+    child_session_id: "child",
+    subscribe: false,
+  });
+  // Disconnect clears refcounts so a fresh reconnect re-sends subscribe.
+  client.subscribeChildSession("parent", "child", true);
+  client.disconnect();
+  const reconnected = client.connect();
+  latest().open();
+  await reconnected;
+  const sentAfterReconnect = latest().sent.length;
+  client.subscribeChildSession("parent", "child", true);
+  assert.equal(latest().sent.length, sentAfterReconnect + 1);
+  assert.deepEqual(latest().sent.at(-1), {
+    type: "subscribe_child_session",
+    session_id: "parent",
+    child_session_id: "child",
+    subscribe: true,
+  });
+
+  latest().peerSend({
+    type: "plugin_panel_status",
+    extension: "swarm",
+    panel_id: "overview",
+    session_id: "parent",
+    status: "running",
+    badge: "2",
+  });
+  assert.deepEqual(statuses, [{
+    extension: "swarm",
+    panel_id: "overview",
+    session_id: "parent",
+    status: "running",
+    badge: "2",
+  }]);
+
+  latest().peerSend({
+    type: "child_session_stream",
+    session_id: "parent",
+    child_session_id: "child",
+    event: { type: "part_delta", part_id: "p1", field: "text", delta: "hi" },
+  });
+  assert.equal(streams.length, 1);
+
+  const okPrompt = client.promptChildSession("parent", "child", "continue", "req_ok");
+  latest().peerSend({
+    type: "subagent_message_receipt",
+    session_id: "parent",
+    child_session_id: "child",
+    request_id: "req_ok",
+    status: "accepted",
+  });
+  await okPrompt;
+
+  const badPrompt = client.promptChildSession("parent", "child", "", "req_bad");
+  latest().peerSend({
+    type: "subagent_message_receipt",
+    session_id: "parent",
+    child_session_id: "child",
+    request_id: "req_bad",
+    status: "rejected",
+    message: "empty",
+  });
+  await assert.rejects(badPrompt, /empty/);
+});
+
 test("child questions retain source identity and can close only their request", async () => {
   const { factory, latest } = makeFactory();
   const client = new MewClient("ws://test/", { socketFactory: factory });
@@ -1625,5 +1734,116 @@ test("explicit disconnect rejects pending one-shot requests and clears pending p
   await reconnected;
   second.peerSend({ type: "pong", version: "test", protocol_version: 3 });
   assert.deepEqual(second.sent, []);
+  client.disconnect();
+});
+
+test("listPluginCommands and executePluginCommand roundtrip", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  const socket = latest();
+  socket.open();
+  await connected;
+  socket.peerSend({ type: "pong", version: "test", protocol_version: 5 });
+
+  const listP = client.listPluginCommands();
+  assert.deepEqual(socket.sent.at(-1), { type: "list_plugin_commands" });
+  socket.peerSend({
+    type: "plugin_commands",
+    commands: [{ name: "/swarm", description: "manage swarm" }],
+  });
+  assert.deepEqual(await listP, [{ name: "/swarm", description: "manage swarm" }]);
+
+  const execP = client.executePluginCommand("sess_1", "/swarm", "status", "req_1");
+  assert.deepEqual(socket.sent.at(-1), {
+    type: "execute_plugin_command",
+    session_id: "sess_1",
+    name: "/swarm",
+    args: "status",
+    request_id: "req_1",
+  });
+  socket.peerSend({
+    type: "plugin_command_result",
+    session_id: "sess_1",
+    request_id: "req_1",
+    output: "2 workers idle",
+  });
+  assert.equal(await execP, "2 workers idle");
+  client.disconnect();
+});
+
+test("plugin panel list, read, action, event, and open roundtrip", async () => {
+  const { factory, latest } = makeFactory();
+  const client = new MewClient("ws://test/", { socketFactory: factory });
+  const connected = client.connect();
+  const socket = latest();
+  socket.open();
+  await connected;
+  socket.peerSend({ type: "pong", version: "test", protocol_version: 5 });
+
+  const panelsP = client.listPluginPanels();
+  assert.deepEqual(socket.sent.at(-1), { type: "list_plugin_panels" });
+  socket.peerSend({
+    type: "plugin_panels",
+    panels: [{ extension: "swarm", panel_id: "overview", title: "Swarm" }],
+  });
+  assert.deepEqual(await panelsP, [{ extension: "swarm", panel_id: "overview", title: "Swarm" }]);
+
+  const htmlP = client.readPluginPanel("swarm", "overview", "req_h");
+  assert.deepEqual(socket.sent.at(-1), {
+    type: "read_plugin_panel",
+    extension: "swarm",
+    panel_id: "overview",
+    request_id: "req_h",
+  });
+  socket.peerSend({
+    type: "plugin_panel_content",
+    extension: "swarm",
+    panel_id: "overview",
+    request_id: "req_h",
+    html: "<h1>Swarm</h1>",
+  });
+  assert.equal(await htmlP, "<h1>Swarm</h1>");
+
+  const actionP = client.sendPluginPanelAction("swarm", "overview", "sess_1", { op: "refresh" }, "req_a");
+  assert.deepEqual(socket.sent.at(-1), {
+    type: "plugin_panel_action",
+    extension: "swarm",
+    panel_id: "overview",
+    session_id: "sess_1",
+    request_id: "req_a",
+    payload: { op: "refresh" },
+  });
+  socket.peerSend({
+    type: "plugin_panel_action_result",
+    extension: "swarm",
+    panel_id: "overview",
+    request_id: "req_a",
+    result: { ok: true },
+  });
+  assert.deepEqual(await actionP, { ok: true });
+
+  const events: unknown[] = [];
+  const opens: unknown[] = [];
+  client.on("plugin-panel-event", (ev) => events.push(ev));
+  client.on("plugin-panel-open", (ev) => opens.push(ev));
+  socket.peerSend({
+    type: "plugin_panel_event",
+    extension: "swarm",
+    panel_id: "overview",
+    payload: { workers: 2 },
+  });
+  socket.peerSend({
+    type: "plugin_panel_open",
+    extension: "swarm",
+    panel_id: "overview",
+    title: "Swarm",
+  });
+  assert.deepEqual(events, [
+    { extension: "swarm", panel_id: "overview", session_id: null, payload: { workers: 2 } },
+  ]);
+  assert.deepEqual(opens, [
+    { extension: "swarm", panel_id: "overview", session_id: null, title: "Swarm" },
+  ]);
   client.disconnect();
 });

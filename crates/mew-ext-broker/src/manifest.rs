@@ -99,8 +99,34 @@ pub struct ExtensionSandbox {
     pub fs_write: Vec<String>,
 }
 
+/// A sandboxed HTML UI panel provided by an extension package.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PanelManifest {
+    pub id: String,
+    pub title: String,
+    pub entry: PathBuf,
+    /// Optional relative path to a lined `.svg` icon inside the extension root.
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
+    /// Optional semantic color token (`blue`, `emerald`, `amber`, `rose`,
+    /// `violet`, `cyan`, `orange`, `slate`) or `#RRGGBB` hex string.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+const VALID_PANEL_COLORS: &[&str] = &[
+    "blue", "emerald", "amber", "rose", "violet", "cyan", "orange", "slate",
+];
+
+fn is_valid_panel_color(color: &str) -> bool {
+    VALID_PANEL_COLORS.contains(&color)
+        || (color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// `[provides]` — paths relative to package root for the five discovery
-/// loaders (skills, commands, personas, subagents, MCP). All optional.
+/// loaders (skills, commands, personas, subagents, MCP) plus optional UI panels.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ExtensionProvides {
     #[serde(default)]
@@ -113,6 +139,8 @@ pub struct ExtensionProvides {
     pub subagents: Option<PathBuf>,
     #[serde(default)]
     pub mcp: Option<PathBuf>,
+    #[serde(default)]
+    pub panels: Vec<PanelManifest>,
 }
 
 // ── Manifest → CapabilitySet conversion ───────────────────────────
@@ -203,6 +231,8 @@ impl ExtensionManifest {
         if has_non_granted {
             caps.grant(Capability::Ui);
             caps.grant(Capability::Register);
+        } else if !self.provides.panels.is_empty() {
+            caps.grant(Capability::Ui);
         }
 
         caps
@@ -313,6 +343,68 @@ fn validate_manifest(manifest: &ExtensionManifest) -> anyhow::Result<()> {
     let denied = validate_fs_paths(&manifest.sandbox);
     if !denied.is_empty() {
         anyhow::bail!("denied sensitive paths in sandbox config: {:?}", denied);
+    }
+    // Validate declared UI panels.
+    let mut seen_panel_ids = std::collections::HashSet::new();
+    for panel in &manifest.provides.panels {
+        if panel.id.is_empty()
+            || panel.id.contains('/')
+            || panel.id.contains('\\')
+            || panel.id.contains("..")
+        {
+            anyhow::bail!(
+                "invalid panel id '{}': must be a non-empty single path component",
+                panel.id
+            );
+        }
+        if !seen_panel_ids.insert(&panel.id) {
+            anyhow::bail!("duplicate panel id '{}'", panel.id);
+        }
+        if panel.title.trim().is_empty() {
+            anyhow::bail!("panel '{}' title is empty", panel.id);
+        }
+        if panel.entry.as_os_str().is_empty()
+            || panel.entry.is_absolute()
+            || panel
+                .entry
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            anyhow::bail!(
+                "invalid panel '{}' entry '{}': must be a relative path inside the extension root",
+                panel.id,
+                panel.entry.display()
+            );
+        }
+        if let Some(icon) = &panel.icon {
+            let is_svg = icon
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+            if icon.as_os_str().is_empty()
+                || icon.is_absolute()
+                || icon
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || !is_svg
+            {
+                anyhow::bail!(
+                    "invalid panel '{}' icon '{}': must be a relative .svg path inside the extension root",
+                    panel.id,
+                    icon.display()
+                );
+            }
+        }
+        if let Some(color) = &panel.color {
+            if !is_valid_panel_color(color) {
+                anyhow::bail!(
+                    "invalid panel '{}' color '{}': expected one of {:?} or #RRGGBB",
+                    panel.id,
+                    color,
+                    VALID_PANEL_COLORS
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -532,5 +624,162 @@ fs_read = ["~/.ssh/id_rsa"]
             err.contains("denied sensitive paths"),
             "error should mention denied paths: {err}"
         );
+    }
+
+    #[test]
+    fn test_manifest_panels_valid_and_grants_ui() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_path = dir.path().join("mew-ext.toml");
+        std::fs::write(
+            &manifest_path,
+            r#"
+[extension]
+name = "swarm"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "overview"
+title = "Swarm"
+entry = "ui/index.html"
+"#,
+        )
+        .unwrap();
+
+        let manifest = parse_manifest(&manifest_path).unwrap();
+        assert_eq!(manifest.provides.panels.len(), 1);
+        assert_eq!(manifest.provides.panels[0].id, "overview");
+        assert!(manifest.requested_capabilities().satisfies(&Capability::Ui));
+    }
+
+    #[test]
+    fn test_manifest_panels_rejects_traversal_and_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let traversal = dir.path().join("traversal.toml");
+        std::fs::write(
+            &traversal,
+            r#"
+[extension]
+name = "evil"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "overview"
+title = "Evil"
+entry = "../secret.html"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&traversal).is_err());
+
+        let duplicate = dir.path().join("dup.toml");
+        std::fs::write(
+            &duplicate,
+            r#"
+[extension]
+name = "dup"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "overview"
+title = "One"
+entry = "ui/a.html"
+
+[[provides.panels]]
+id = "overview"
+title = "Two"
+entry = "ui/b.html"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&duplicate).is_err());
+    }
+
+    #[test]
+    fn test_manifest_panel_icon_and_color_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("valid.toml");
+        std::fs::write(
+            &valid,
+            r##"
+[extension]
+name = "tasks"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "ui/icon.svg"
+color = "emerald"
+
+[[provides.panels]]
+id = "hex"
+title = "Hex"
+entry = "ui/hex.html"
+color = "#3b82f6"
+"##,
+        )
+        .unwrap();
+        let parsed = parse_manifest(&valid).unwrap();
+        assert_eq!(
+            parsed.provides.panels[0].icon,
+            Some(PathBuf::from("ui/icon.svg"))
+        );
+        assert_eq!(parsed.provides.panels[0].color.as_deref(), Some("emerald"));
+        assert_eq!(parsed.provides.panels[1].color.as_deref(), Some("#3b82f6"));
+
+        let bad_icon = dir.path().join("bad-icon.toml");
+        std::fs::write(
+            &bad_icon,
+            r#"
+[extension]
+name = "bad"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "ui/icon.png"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&bad_icon).is_err());
+
+        let traversal_icon = dir.path().join("traversal-icon.toml");
+        std::fs::write(
+            &traversal_icon,
+            r#"
+[extension]
+name = "bad"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+icon = "../icon.svg"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&traversal_icon).is_err());
+
+        let bad_color = dir.path().join("bad-color.toml");
+        std::fs::write(
+            &bad_color,
+            r#"
+[extension]
+name = "bad"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "board"
+title = "Tasks"
+entry = "ui/index.html"
+color = "url(javascript:alert(1))"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&bad_color).is_err());
     }
 }

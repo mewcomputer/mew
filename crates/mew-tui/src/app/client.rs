@@ -407,6 +407,17 @@ impl App {
                         models: state.models.clone(),
                     })
                 }
+                ClientEvent::PluginCommandsChanged => {
+                    self.dynamic_slash_commands = state
+                        .plugin_commands
+                        .iter()
+                        .map(|cmd| crate::app::SlashCommand {
+                            name: cmd.name.clone(),
+                            description: cmd.description.clone(),
+                        })
+                        .collect();
+                }
+                ClientEvent::PluginCommandResult { .. } => {}
                 ClientEvent::PermissionModeChanged { mode } => {
                     if let Some(mode) = mew_hooks::PermissionMode::from_id(mode) {
                         self.permission_mode = mode;

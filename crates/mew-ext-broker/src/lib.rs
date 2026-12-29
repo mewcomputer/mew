@@ -36,7 +36,7 @@ pub use discovery::{
 };
 pub use manifest::{
     parse_manifest, EventsConfig, ExtensionCapabilities, ExtensionEntry, ExtensionManifest,
-    ExtensionMeta, ExtensionProvides, ExtensionSandbox, HooksConfig,
+    ExtensionMeta, ExtensionProvides, ExtensionSandbox, HooksConfig, PanelManifest,
 };
 pub use principal::{Principal, PrincipalId, PrincipalKind};
 pub use sandbox::{build_sandbox_profile, sandbox_available, SandboxConfig};

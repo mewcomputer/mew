@@ -65,20 +65,25 @@ pub mod browser;
 #[cfg(test)]
 mod browser_tests;
 pub mod client;
+pub mod control;
 pub mod files;
 pub mod groups;
 mod history;
 mod outbox;
+mod plugin_handlers;
 pub mod projects;
 pub mod remote;
 pub mod session;
 pub mod terminal;
 mod workspace;
 
+use plugin_handlers::clear_subscribed_children;
+
 #[cfg(feature = "iroh")]
 pub mod iroh_transport;
 
 pub use client::DaemonClient;
+pub use control::{CreateSessionOpts, DaemonControl, DaemonEventCallback};
 pub use outbox::{ClientFrames, ClientSender};
 pub use session::{AttachError, Session, SessionManager};
 
@@ -242,15 +247,22 @@ impl DaemonServer {
         self.model_switcher = Some(switcher.clone());
         self.model_lister = Some(lister.clone());
         // Rebuild the session manager with the same session dir, now carrying
-        // the switcher/lister.
+        // the switcher/lister, while preserving any attached extension hooks.
         let session_dir = self.session_manager.session_dir.clone();
-        self.session_manager = Arc::new(SessionManager::new(
+        let prev_events = self.session_manager.extension_events.clone();
+        let prev_dispatcher = self.session_manager.extension_dispatcher.clone();
+        let prev_cleanup = self.session_manager.extension_cleanup.clone();
+        let mut sm = SessionManager::new(
             self.builder.clone(),
             session_dir,
             Some(switcher),
             Some(lister),
             self.project_pins.clone(),
-        ));
+        );
+        sm.extension_events = prev_events;
+        sm.extension_dispatcher = prev_dispatcher;
+        sm.extension_cleanup = prev_cleanup;
+        self.session_manager = Arc::new(sm);
         self.auto_summary_enabled = self.session_manager.auto_summary_enabled.clone();
         self
     }
@@ -259,6 +271,28 @@ impl DaemonServer {
     pub fn with_thinking_setter(mut self, setter: ThinkingSetter) -> Self {
         self.thinking_setter = Some(setter);
         self
+    }
+
+    /// Attach a daemon-wide extension dispatcher (for dynamic slash commands)
+    /// and lifecycle event callback (for `on-event` push notifications).
+    pub fn with_extension_hooks(
+        self,
+        dispatcher: Arc<dyn mew_hooks::Dispatcher>,
+        on_event: DaemonEventCallback,
+    ) -> Self {
+        let _ = self.session_manager.extension_dispatcher.set(dispatcher);
+        let _ = self.session_manager.extension_events.set(on_event);
+        self
+    }
+
+    /// Return a cloneable control handle for programmatic session and group RPCs.
+    pub fn control(&self) -> DaemonControl {
+        DaemonControl::new(
+            self.session_manager.clone(),
+            self.groups_store.clone(),
+            self.thinking_setter.clone(),
+            self.session_manager.auto_title_enabled.subscribe(),
+        )
     }
 
     /// Clone the listener-facing handles while keeping the same session
@@ -640,6 +674,8 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
                 | ClientMessage::ReadSessionDiff { .. }
                 | ClientMessage::ReadSessionFileDiff { .. }
                 | ClientMessage::ReadSubagentHistory { .. }
+                | ClientMessage::SubscribeChildSession { .. }
+                | ClientMessage::PromptChildSession { .. }
                 | ClientMessage::GuideSubagent { .. }
                 | ClientMessage::ReadSubagentMessageReceipt { .. }
                 | ClientMessage::ReadJobOutput { .. }
@@ -674,6 +710,11 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
                 | ClientMessage::EnqueueMessage { .. }
                 | ClientMessage::UpdateQueuedMessage { .. }
                 | ClientMessage::RemoveQueuedMessage { .. }
+                | ClientMessage::ListPluginCommands
+                | ClientMessage::ExecutePluginCommand { .. }
+                | ClientMessage::ListPluginPanels
+                | ClientMessage::ReadPluginPanel { .. }
+                | ClientMessage::PluginPanelAction { .. }
         );
     }
 
@@ -687,6 +728,9 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
             | ClientMessage::ListProjects
             | ClientMessage::ListModels
             | ClientMessage::ListMentionCandidates
+            | ClientMessage::ListPluginCommands
+            | ClientMessage::ListPluginPanels
+            | ClientMessage::ReadPluginPanel { .. }
             | ClientMessage::ReadAutomationSettings
             | ClientMessage::Ping
             | ClientMessage::ListDir { .. }
@@ -697,6 +741,7 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
             | ClientMessage::ReadSessionDiff { .. }
             | ClientMessage::ReadSessionFileDiff { .. }
             | ClientMessage::ReadSubagentHistory { .. }
+            | ClientMessage::SubscribeChildSession { .. }
             | ClientMessage::ReadSubagentMessageReceipt { .. }
             | ClientMessage::ReadJobOutput { .. }
             | ClientMessage::ReadPromptReceipt { .. }
@@ -725,6 +770,38 @@ fn remote_message_allowed(scope: RemoteScope, message: &ClientMessage) -> bool {
                     | ClientMessage::RemoveQueuedMessage { .. }
             ),
         }
+}
+
+pub(crate) fn spawn_detached_prompt_turn(
+    session: Arc<Session>,
+    session_mgr: Arc<SessionManager>,
+    text: String,
+    auto_title: bool,
+) {
+    tokio::spawn(async move {
+        let guard = Arc::clone(&session.turn_lock).lock_owned().await;
+        let token = register_turn(&session).await;
+        session
+            .broadcast(ServerMessage::UserMessage {
+                text: text.clone(),
+                request_id: None,
+                steered: false,
+            })
+            .await;
+        finish_prompt_turn(
+            &session,
+            &session_mgr,
+            text.clone(),
+            PromptTurn::New {
+                text,
+                attachments: Vec::new(),
+            },
+            auto_title,
+            guard,
+            token,
+        )
+        .await;
+    });
 }
 
 async fn detach_connection_client(
@@ -1218,6 +1295,12 @@ where
     ));
     let mut client_id: Option<u64> = None;
     let mut attached_terminals: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let child_observer_id = {
+        static NEXT_CHILD_OBSERVER_ID: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        NEXT_CHILD_OBSERVER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut subscribed_children: HashMap<String, std::sync::Weak<Session>> = HashMap::new();
     let mut workspace_watch: Option<session::WorkspaceWatchGuard> = None;
     let mut model_list_update: Option<CancellationToken> = None;
     let guidance_slots = Arc::new(tokio::sync::Semaphore::new(16));
@@ -1680,6 +1763,8 @@ where
                         if let (Some(previous), Some(previous_id)) =
                             (attached_session.take(), client_id.take())
                         {
+                            clear_subscribed_children(&mut subscribed_children, child_observer_id)
+                                .await;
                             detach_connection_client(&session_manager, previous, previous_id).await;
                         }
                         let actions = session.pending_action_lock.lock().await;
@@ -1793,6 +1878,8 @@ where
                         if let (Some(previous), Some(previous_id)) =
                             (attached_session.take(), client_id.take())
                         {
+                            clear_subscribed_children(&mut subscribed_children, child_observer_id)
+                                .await;
                             detach_connection_client(&session_manager, previous, previous_id).await;
                         }
                         let actions = session.pending_action_lock.lock().await;
@@ -2215,6 +2302,41 @@ where
                     error,
                 });
             }
+            ClientMessage::SubscribeChildSession {
+                session_id,
+                child_session_id,
+                subscribe,
+            } => {
+                plugin_handlers::handle_subscribe_child_session(
+                    attached_session.as_ref(),
+                    &session_manager,
+                    &mut subscribed_children,
+                    child_observer_id,
+                    &client_tx,
+                    session_id,
+                    child_session_id,
+                    subscribe,
+                )
+                .await;
+            }
+            ClientMessage::PromptChildSession {
+                session_id,
+                child_session_id,
+                request_id,
+                text,
+            } => {
+                reply(
+                    plugin_handlers::handle_prompt_child_session(
+                        attached_session.as_ref(),
+                        &session_manager,
+                        session_id,
+                        child_session_id,
+                        request_id,
+                        text,
+                    )
+                    .await,
+                );
+            }
             ClientMessage::GuideSubagent {
                 session_id,
                 child_session_id,
@@ -2324,6 +2446,8 @@ where
                     }
                     if let (Some(session), Some(cid)) = (attached_session.take(), client_id.take())
                     {
+                        clear_subscribed_children(&mut subscribed_children, child_observer_id)
+                            .await;
                         detach_connection_client(&session_manager, session, cid).await;
                     }
                 }
@@ -3118,6 +3242,66 @@ where
                     .await
                     .retain(|item| item.id != id);
                 broadcast_queue(&session).await;
+            }
+            ClientMessage::ListPluginCommands => {
+                reply(plugin_handlers::handle_list_plugin_commands(&session_manager).await);
+            }
+            ClientMessage::ExecutePluginCommand {
+                session_id,
+                name,
+                args,
+                request_id,
+            } => {
+                if let Some(msg) = plugin_handlers::handle_execute_plugin_command(
+                    &session_manager,
+                    &client_tx,
+                    &connection_lifetime,
+                    session_id,
+                    name,
+                    args,
+                    request_id,
+                ) {
+                    reply(msg);
+                }
+            }
+            ClientMessage::ListPluginPanels => {
+                reply(plugin_handlers::handle_list_plugin_panels(&session_manager).await);
+            }
+            ClientMessage::ReadPluginPanel {
+                extension,
+                panel_id,
+                request_id,
+            } => {
+                if let Some(msg) = plugin_handlers::handle_read_plugin_panel(
+                    &session_manager,
+                    &client_tx,
+                    &connection_lifetime,
+                    extension,
+                    panel_id,
+                    request_id,
+                ) {
+                    reply(msg);
+                }
+            }
+            ClientMessage::PluginPanelAction {
+                extension,
+                panel_id,
+                session_id,
+                request_id,
+                payload,
+            } => {
+                if let Some(msg) = plugin_handlers::handle_plugin_panel_action(
+                    &session_manager,
+                    &client_tx,
+                    &connection_lifetime,
+                    extension,
+                    panel_id,
+                    session_id,
+                    request_id,
+                    payload,
+                ) {
+                    reply(msg);
+                }
             }
             ClientMessage::TerminalOpen {
                 rows,
@@ -4569,6 +4753,7 @@ where
     for (_, task) in attached_terminals.drain() {
         task.abort();
     }
+    clear_subscribed_children(&mut subscribed_children, child_observer_id).await;
     drop(client_tx);
     writer.await?;
     // Retain the transport until the peer acknowledges our close frame. In
@@ -4665,25 +4850,26 @@ async fn subagent_message_status(
         (agent.subagent_runner.clone(), agent.session_id)
     };
     if let Some(runner) = runner {
-        let child_id = ulid::Ulid::from_string(child_session_id).expect("validated child ID");
-        let receipt = if let Some(text) = text {
-            match runner
-                .guide_child(parent_id, child_id, request_id, text)
-                .await
-            {
-                Err(ChildGuidanceError::NotRunning) => {
-                    runner.child_guidance_receipt(parent_id, child_id, request_id)
+        if let Ok(child_id) = ulid::Ulid::from_string(child_session_id) {
+            let receipt = if let Some(text) = text {
+                match runner
+                    .guide_child(parent_id, child_id, request_id, text)
+                    .await
+                {
+                    Err(ChildGuidanceError::NotRunning) => {
+                        runner.child_guidance_receipt(parent_id, child_id, request_id)
+                    }
+                    receipt => Some(receipt),
                 }
-                receipt => Some(receipt),
+            } else {
+                runner.child_guidance_receipt(parent_id, child_id, request_id)
+            };
+            match receipt {
+                Some(Ok(())) => return (Accepted, None),
+                Some(Err(ChildGuidanceError::Rejected(error))) => return (Rejected, Some(error)),
+                Some(Err(ChildGuidanceError::Unknown(error))) => return (Unknown, Some(error)),
+                Some(Err(ChildGuidanceError::NotRunning)) | None => {}
             }
-        } else {
-            runner.child_guidance_receipt(parent_id, child_id, request_id)
-        };
-        match receipt {
-            Some(Ok(())) => return (Accepted, None),
-            Some(Err(ChildGuidanceError::Rejected(error))) => return (Rejected, Some(error)),
-            Some(Err(ChildGuidanceError::Unknown(error))) => return (Unknown, Some(error)),
-            Some(Err(ChildGuidanceError::NotRunning)) | None => {}
         }
     }
     match mew_session::Reader::has_prompt_receipt(&child_root, child_session_id, request_id).await {
@@ -4953,6 +5139,11 @@ async fn run_turn(
     session_mgr
         .broadcast_activity(&session.id, SessionState::Running)
         .await;
+    session_mgr.emit_extension_event(
+        "turn.started",
+        Some(&session.id),
+        serde_json::json!({ "session_id": session.id }),
+    );
 
     let rx = match prompt {
         PromptTurn::New { text, attachments } => agent.run_with_parts(
@@ -4996,9 +5187,25 @@ async fn run_turn(
     };
 
     // Broadcast idle state.
+    let cancelled = token.is_cancelled();
     session_mgr
-        .broadcast_activity_outcome(&session.id, SessionState::Idle, token.is_cancelled())
+        .broadcast_activity_outcome(&session.id, SessionState::Idle, cancelled)
         .await;
+    let outcome = if cancelled {
+        "cancelled"
+    } else if had_error {
+        "error"
+    } else {
+        "completed"
+    };
+    session_mgr.emit_extension_event(
+        "turn.ended",
+        Some(&session.id),
+        serde_json::json!({
+            "session_id": session.id,
+            "outcome": outcome,
+        }),
+    );
 
     // Broadcast usage (only if we have data).
     if let Some(usage) = usage_wire {
@@ -5048,6 +5255,9 @@ async fn forward_events(
             ) {
                 session_mgr.broadcast_all(msg).await;
             } else {
+                if let ServerMessage::Provider { ref event } = msg {
+                    session.broadcast_to_child_observers(event.clone()).await;
+                }
                 session.broadcast(msg).await;
             }
         }
@@ -6271,6 +6481,51 @@ mod tests {
                 accepted: true,
             }
         ));
+        let exec_cmd = ClientMessage::ExecutePluginCommand {
+            session_id: "sess_1".into(),
+            name: "/swarm".into(),
+            args: "new test".into(),
+            request_id: "req_1".into(),
+        };
+        assert!(!remote_message_allowed(RemoteScope::Observe, &exec_cmd));
+        assert!(!remote_message_allowed(RemoteScope::Collaborate, &exec_cmd));
+        assert!(remote_message_allowed(RemoteScope::Control, &exec_cmd));
+
+        let panel_action = ClientMessage::PluginPanelAction {
+            extension: "swarm".into(),
+            panel_id: "overview".into(),
+            session_id: "sess_1".into(),
+            request_id: "req_2".into(),
+            payload: serde_json::json!({ "op": "kill_worker", "name": "coder" }),
+        };
+        assert!(!remote_message_allowed(RemoteScope::Observe, &panel_action));
+        assert!(!remote_message_allowed(
+            RemoteScope::Collaborate,
+            &panel_action
+        ));
+        assert!(remote_message_allowed(RemoteScope::Control, &panel_action));
+
+        let sub_child = ClientMessage::SubscribeChildSession {
+            session_id: "sess_1".into(),
+            child_session_id: "sess_child".into(),
+            subscribe: true,
+        };
+        assert!(remote_message_allowed(RemoteScope::Observe, &sub_child));
+        assert!(remote_message_allowed(RemoteScope::Collaborate, &sub_child));
+        assert!(remote_message_allowed(RemoteScope::Control, &sub_child));
+
+        let prompt_child = ClientMessage::PromptChildSession {
+            session_id: "sess_1".into(),
+            child_session_id: "sess_child".into(),
+            request_id: "req_pc".into(),
+            text: "hi".into(),
+        };
+        assert!(!remote_message_allowed(RemoteScope::Observe, &prompt_child));
+        assert!(!remote_message_allowed(
+            RemoteScope::Collaborate,
+            &prompt_child
+        ));
+        assert!(remote_message_allowed(RemoteScope::Control, &prompt_child));
     }
 
     #[cfg(unix)]

@@ -3470,6 +3470,15 @@ fn translate_message(
                     .collect(),
             });
         }
+        ServerMessage::PluginCommands { .. }
+        | ServerMessage::PluginCommandResult { .. }
+        | ServerMessage::PluginPanels { .. }
+        | ServerMessage::PluginPanelContent { .. }
+        | ServerMessage::PluginPanelActionResult { .. }
+        | ServerMessage::PluginPanelEvent { .. }
+        | ServerMessage::PluginPanelOpen { .. }
+        | ServerMessage::PluginPanelStatus { .. }
+        | ServerMessage::ChildSessionStream { .. } => {}
     }
 
     if !matches!(msg, ServerMessage::Provider { .. }) {

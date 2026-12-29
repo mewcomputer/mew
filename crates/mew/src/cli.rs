@@ -351,6 +351,13 @@ pub enum ExtCommands {
     Disable { name: String },
     /// Remove an extension package
     Remove { name: String },
+    /// Approve an extension's requested capabilities for daemon use
+    Approve {
+        name: String,
+        /// Skip interactive confirmation prompt
+        #[arg(long)]
+        yes: bool,
+    },
     /// Diagnose extension discovery, conflicts, and health
     Doctor,
     /// Install an extension from a git URL or local path

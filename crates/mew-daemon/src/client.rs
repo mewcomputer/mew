@@ -37,6 +37,7 @@ use tungstenite::{protocol::WebSocketConfig, Message};
 /// Shared state for pending request/response pairs.
 struct ClientState {
     pending_todo_edits: Mutex<HashMap<String, PendingTodoEdit>>,
+    pending_plugin_commands: Mutex<HashMap<String, oneshot::Sender<Result<String>>>>,
     /// Buffered required actions, with consumed entries retained until the
     /// daemon resolves them so replay never creates a second response sender.
     required_actions: std::sync::Mutex<HashMap<String, Option<AgentEvent>>>,
@@ -244,6 +245,7 @@ impl DaemonClient {
 
         let state = Arc::new(ClientState {
             pending_todo_edits: Mutex::new(HashMap::new()),
+            pending_plugin_commands: Mutex::new(HashMap::new()),
             required_actions: std::sync::Mutex::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
             pending_ask_user: Mutex::new(HashMap::new()),
@@ -318,6 +320,24 @@ impl DaemonClient {
                     continue;
                 }
 
+                if let ServerMessage::PluginCommandResult {
+                    ref request_id,
+                    ref output,
+                    ref error,
+                    ..
+                } = server_msg
+                {
+                    let mut pending = state_clone.pending_plugin_commands.lock().await;
+                    if let Some(reply) = pending.remove(request_id) {
+                        let res = match error {
+                            Some(err) => Err(anyhow::anyhow!("{err}")),
+                            None => Ok(output.clone().unwrap_or_default()),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    continue;
+                }
+
                 // SessionReady is not an AgentEvent — the caller handles it
                 // via new_session(). Skip forwarding for those. But we do
                 // capture the session ID for later use, and still push the
@@ -387,6 +407,7 @@ impl DaemonClient {
             }
             outgoing_task.abort();
             state_clone.pending_todo_edits.lock().await.clear();
+            state_clone.pending_plugin_commands.lock().await.clear();
             let _ = outgoing_task.await;
             if let Some(tx) = state_clone.event_tx.lock().await.take() {
                 let _ = tx
@@ -497,6 +518,58 @@ impl DaemonClient {
             .send(json)
             .await
             .map_err(|e| anyhow::anyhow!("daemon send error: {}", e))
+    }
+
+    /// Request the list of dynamically registered plugin slash commands.
+    /// Response arrives as `ServerMessage::PluginCommands` on `notify_rx`.
+    pub async fn list_plugin_commands(&self) -> Result<()> {
+        let json = mew_protocol::encode_json(&ClientMessage::ListPluginCommands)?;
+        self.state
+            .ws_out
+            .send(json)
+            .await
+            .map_err(|e| anyhow::anyhow!("daemon send error: {}", e))
+    }
+
+    /// Execute a plugin-registered slash command in the given session context.
+    pub async fn execute_plugin_command(
+        &self,
+        session_id: &str,
+        name: &str,
+        args: &str,
+    ) -> Result<String> {
+        let request_id = ulid::Ulid::new().to_string();
+        let (reply, receiver) = oneshot::channel();
+        self.state
+            .pending_plugin_commands
+            .lock()
+            .await
+            .insert(request_id.clone(), reply);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let json = mew_protocol::encode_json(&ClientMessage::ExecutePluginCommand {
+                session_id: session_id.into(),
+                name: name.into(),
+                args: args.into(),
+                request_id: request_id.clone(),
+            })?;
+            self.state
+                .ws_out
+                .send(json)
+                .await
+                .context("daemon connection closed during plugin command")?;
+            receiver
+                .await
+                .context("daemon disconnected before plugin command replied")?
+        })
+        .await;
+        if result.is_err() {
+            self.state
+                .pending_plugin_commands
+                .lock()
+                .await
+                .remove(&request_id);
+        }
+        result.context("plugin command timed out")?
     }
 
     /// Request the daemon's session list. The response arrives as
@@ -1051,6 +1124,13 @@ async fn translate_server_message(
         ServerMessage::BrowserPageRegistration { .. }
         | ServerMessage::PromptReceipt { .. }
         | ServerMessage::ModelList { .. }
+        | ServerMessage::PluginCommands { .. }
+        | ServerMessage::PluginCommandResult { .. }
+        | ServerMessage::PluginPanels { .. }
+        | ServerMessage::PluginPanelContent { .. }
+        | ServerMessage::PluginPanelActionResult { .. }
+        | ServerMessage::PluginPanelEvent { .. }
+        | ServerMessage::PluginPanelOpen { .. }
         | ServerMessage::MentionCandidates { .. }
         | ServerMessage::AutomationSettings { .. }
         | ServerMessage::DaemonSettings { .. }
@@ -1126,7 +1206,9 @@ async fn translate_server_message(
         | ServerMessage::PersonaSwitched { .. }
         | ServerMessage::Pong { .. }
         | ServerMessage::ProjectList { .. }
-        | ServerMessage::FilesystemDirListing { .. } => {
+        | ServerMessage::FilesystemDirListing { .. }
+        | ServerMessage::PluginPanelStatus { .. }
+        | ServerMessage::ChildSessionStream { .. } => {
             let _ = state.notify_tx.send(msg.clone()).await;
             Vec::new()
         }

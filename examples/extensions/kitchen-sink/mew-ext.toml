@@ -1,0 +1,25 @@
+[extension]
+name = "kitchen-sink"
+version = "0.1.0"
+description = "Comprehensive test extension exercising tools, slash commands, session/group RPCs, lifecycle events, and a sandboxed HTML panel."
+
+[extension.entry]
+run = ["python3", "server.py"]
+
+[extension.capabilities]
+sessions = ["manage"]
+
+[extension.capabilities.events]
+scope = "global"
+content = "meta"
+types = ["session.created", "session.deleted", "turn.started", "turn.ended"]
+
+[provides]
+skills = "skills/"
+
+[[provides.panels]]
+id = "inspector"
+title = "Kitchen Sink"
+entry = "ui/index.html"
+icon = "ui/icon.svg"
+color = "amber"

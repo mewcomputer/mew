@@ -148,6 +148,8 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
     const availableModels = useSessionStore((s) => s.availableModels);
     const mentionSkills = useSessionStore((s) => s.mentionSkills);
     const mentionSubagents = useSessionStore((s) => s.mentionSubagents);
+    const pluginSlashCommands = useSessionStore((s) => s.pluginSlashCommands);
+    const executePluginCommand = useSessionStore((s) => s.executePluginCommand);
     const dirResults = useSessionStore((s) => s.dirResults);
     const gitStatus = useSessionStore((s) => s.gitStatus);
     const flaggedFiles = useSessionStore((s) => s.flaggedFiles);
@@ -162,7 +164,15 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
       if (attachmentErrorTimerRef.current) clearTimeout(attachmentErrorTimerRef.current);
     }, []);
 
-    const filteredSlash = SLASH_COMMANDS.filter(
+    const allSlashCommands = useMemo<SlashCommand[]>(() => {
+      const builtins = new Set(SLASH_COMMANDS.map((c) => c.command.toLowerCase()));
+      const extra = pluginSlashCommands
+        .filter((c) => !builtins.has(c.name.toLowerCase()))
+        .map((c) => ({ command: c.name, description: c.description }));
+      return [...SLASH_COMMANDS, ...extra];
+    }, [pluginSlashCommands]);
+
+    const filteredSlash = allSlashCommands.filter(
       (c) =>
         text === "/" || c.command.toLowerCase().startsWith(text.toLowerCase()),
     );
@@ -324,6 +334,19 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
         selectSlash(filteredSlash[menuIndex] ?? filteredSlash[0]!);
         return;
       }
+      if (trimmed.startsWith("/")) {
+        const space = trimmed.indexOf(" ");
+        const cmdName = (space >= 0 ? trimmed.slice(0, space) : trimmed).toLowerCase();
+        const cmdArgs = space >= 0 ? trimmed.slice(space + 1).trim() : "";
+        const match = pluginSlashCommands.find((c) => c.name.toLowerCase() === cmdName);
+        if (match) {
+          void executePluginCommand(match.name, cmdArgs);
+          setText("");
+          closeMenu();
+          if (textareaRef.current) textareaRef.current.style.height = "auto";
+          return;
+        }
+      }
       if (menuOpen === "persona" && mentionItems.length > 0) {
         selectMention(mentionItems[menuIndex] ?? mentionItems[0]);
         return;
@@ -368,7 +391,12 @@ export const InputArea = forwardRef<HTMLTextAreaElement, InputAreaProps>(
 
     const selectSlash = (cmd: SlashCommand) => {
       if (!connected) return;
-      if (onSlash) {
+      const isPlugin = pluginSlashCommands.some(
+        (c) => c.name.toLowerCase() === cmd.command.toLowerCase(),
+      );
+      if (isPlugin) {
+        void executePluginCommand(cmd.command, "");
+      } else if (onSlash) {
         onSlash(cmd.command);
       }
       setText("");

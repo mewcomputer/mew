@@ -138,6 +138,9 @@ async fn chat_with_daemon_until_signal(
         client
             .send(mew_protocol::ClientMessage::ListModels {})
             .await?;
+        client
+            .send(mew_protocol::ClientMessage::ListPluginCommands)
+            .await?;
 
         Ok::<_, anyhow::Error>((client, updates, app))
     };

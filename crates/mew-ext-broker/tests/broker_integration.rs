@@ -23,6 +23,7 @@ fn test_host() -> PluginHost {
         storage_write: Arc::new(|_key, _val| {}),
         storage_delete: Arc::new(|_key| {}),
         set_ui: Arc::new(|_key, _val| {}),
+        rpc: None,
     }
 }
 

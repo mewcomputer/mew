@@ -70,6 +70,26 @@ impl ClientSender {
         result
     }
 
+    /// Best-effort send for high-frequency child preview streams.
+    /// Drops the frame on queue/byte-budget pressure without cancelling the
+    /// connection lifetime. Returns `false` only when the receiver is gone.
+    pub(crate) fn try_send_encoded_droppable(&self, json: Arc<str>) -> bool {
+        if self.lifetime.is_cancelled() || self.sender.is_closed() {
+            return false;
+        }
+        let Ok(bytes) = u32::try_from(json.len()) else {
+            return true;
+        };
+        let Ok(budget) = self.bytes.clone().try_acquire_many_owned(bytes) else {
+            return true;
+        };
+        match self.sender.try_send(ClientFrame { json, budget }) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
     pub(crate) async fn send_history_page(&self, message: ServerMessage) -> Result<()> {
         // Bulk history can be larger than the entire queue. Feed one page at a
         // time so a healthy client can drain it without an arbitrary page limit.

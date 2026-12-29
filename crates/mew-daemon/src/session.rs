@@ -124,6 +124,7 @@ struct IdleSessionStamp {
 
 struct CachedIdleSession {
     stamp: IdleSessionStamp,
+    is_child: bool,
     info: Option<SessionInfo>,
 }
 
@@ -150,6 +151,9 @@ pub struct Session {
     pub(crate) prompt_receipts: Mutex<PromptReceipts>,
     /// Broadcast targets: (client_id, sender, kind) per attached client.
     pub clients: Mutex<Vec<(u64, ClientSender, mew_protocol::ClientKind)>>,
+    /// Observers subscribed to live per-token events for this child session:
+    /// `observer_id -> (parent_session_id, sender)`.
+    pub(crate) child_observers: Mutex<HashMap<u64, (String, ClientSender)>>,
     pub(crate) last_usage: Mutex<Option<mew_protocol::SessionUsageWire>>,
     pub(crate) last_context_tokens: Mutex<Option<u64>>,
     /// Pending permission / workspace-permission / subagent-permission requests.
@@ -187,11 +191,13 @@ pub struct Session {
 
 impl Session {
     pub(crate) async fn subagent_transcript_root(&self, child_session_id: &str) -> Result<PathBuf> {
-        anyhow::ensure!(
-            ulid::Ulid::from_string(child_session_id)
-                .is_ok_and(|id| id.to_string() == child_session_id),
-            "invalid child session ID"
-        );
+        let is_valid_id = ulid::Ulid::from_string(child_session_id)
+            .is_ok_and(|id| id.to_string() == child_session_id)
+            || child_session_id
+                .strip_prefix("sess_")
+                .and_then(|s| ulid::Ulid::from_string(s).ok())
+                .is_some_and(|id| format!("sess_{id}") == child_session_id);
+        anyhow::ensure!(is_valid_id, "invalid child session ID");
         let recorded_parent = self.agent.lock().await.session_id.to_string();
         let mut parent = None;
         // Both parent folder conventions require recorded child membership.
@@ -211,8 +217,19 @@ impl Session {
             }
         }
         let parent = parent.context("not a registered child of the attached parent")?;
-        let children = self.session_dir.join(&parent).join("subagents");
-        let meta = mew_session::Meta::read(&children, child_session_id)
+        let subagents_dir = self.session_dir.join(&parent).join("subagents");
+        if let Some(meta) = mew_session::Meta::read(&subagents_dir, child_session_id)
+            .await
+            .context("read child session metadata")?
+        {
+            anyhow::ensure!(
+                meta.id == child_session_id && meta.parent_session_id.as_deref() == Some(&parent),
+                "child metadata does not match the attached parent"
+            );
+            return Ok(subagents_dir);
+        }
+        // Persistent child sessions live at the top level of session_dir.
+        let meta = mew_session::Meta::read(&self.session_dir, child_session_id)
             .await
             .context("read child session metadata")?
             .context("missing child session metadata")?;
@@ -220,7 +237,7 @@ impl Session {
             meta.id == child_session_id && meta.parent_session_id.as_deref() == Some(&parent),
             "child metadata does not match the attached parent"
         );
-        Ok(children)
+        Ok(self.session_dir.clone())
     }
 
     pub(crate) async fn subagent_history(
@@ -384,6 +401,7 @@ impl Session {
             job_observers: Mutex::new(HashMap::new()),
             prompt_receipts: Mutex::new(PromptReceipts::new()),
             clients: Mutex::new(Vec::new()),
+            child_observers: Mutex::new(HashMap::new()),
             last_usage: Mutex::new(None),
             last_context_tokens: Mutex::new(None),
             pending_permissions: Mutex::new(HashMap::new()),
@@ -507,6 +525,52 @@ impl Session {
                     })
                     .is_ok()
         });
+    }
+
+    /// Forward a live provider event to any clients observing this child
+    /// session via its parent session. Fast-path no-op when unsubscribed.
+    /// Encodes once per distinct parent ID and drops on backpressure without
+    /// cancelling the subscriber's primary WebSocket connection.
+    pub(crate) async fn broadcast_to_child_observers(&self, event: mew_message::ProviderEventWire) {
+        let targets: Vec<(u64, String, ClientSender)> = {
+            let guard = self.child_observers.lock().await;
+            if guard.is_empty() {
+                return;
+            }
+            guard
+                .iter()
+                .map(|(id, (parent_id, sender))| (*id, parent_id.clone(), sender.clone()))
+                .collect()
+        };
+        let mut encoded_by_parent: HashMap<String, Arc<str>> = HashMap::new();
+        let mut dead = Vec::new();
+        for (observer_id, parent_id, sender) in targets {
+            let json = match encoded_by_parent.get(&parent_id) {
+                Some(existing) => Arc::clone(existing),
+                None => {
+                    let msg = ServerMessage::ChildSessionStream {
+                        session_id: parent_id.clone(),
+                        child_session_id: self.id.clone(),
+                        event: event.clone(),
+                    };
+                    let Ok(encoded) = mew_protocol::encode_json(&msg) else {
+                        continue;
+                    };
+                    let arc: Arc<str> = Arc::from(encoded);
+                    encoded_by_parent.insert(parent_id, Arc::clone(&arc));
+                    arc
+                }
+            };
+            if !sender.try_send_encoded_droppable(json) {
+                dead.push(observer_id);
+            }
+        }
+        if !dead.is_empty() {
+            let mut guard = self.child_observers.lock().await;
+            for id in dead {
+                guard.remove(&id);
+            }
+        }
     }
 
     /// Broadcast a message to all attached clients. Removes any sender that fails.
@@ -758,11 +822,15 @@ impl Default for AutomationSettings {
     }
 }
 
+/// Cleanup callbacks invoked when shutting down daemon-hosted extensions.
+pub type ExtensionCleanupFn = Box<dyn FnOnce() + Send>;
+
 /// Owns all active sessions.
 pub struct SessionManager {
     pub(crate) builder: AgentBuilder,
     pub(crate) switcher: Option<ModelSwitcher>,
     pub(crate) lister: Option<ModelLister>,
+    pub(crate) model_list_cache: Mutex<Option<(std::time::Instant, Vec<mew_protocol::ModelInfo>)>>,
     pub(crate) session_dir: PathBuf,
     pub(crate) project_pins: Arc<ProjectPinsStore>,
     pub(crate) active: Mutex<HashMap<String, Arc<Session>>>,
@@ -786,6 +854,9 @@ pub struct SessionManager {
     web_search_lock: Mutex<()>,
     pub(crate) router: tokio::sync::watch::Sender<mew_protocol::RouterInfo>,
     router_lock: Mutex<()>,
+    pub extension_events: Arc<std::sync::OnceLock<crate::control::DaemonEventCallback>>,
+    pub extension_dispatcher: Arc<std::sync::OnceLock<Arc<dyn mew_hooks::Dispatcher>>>,
+    pub extension_cleanup: Arc<std::sync::Mutex<Vec<ExtensionCleanupFn>>>,
     #[cfg(test)]
     pub(crate) settings_operation_started: tokio::sync::Notify,
     #[cfg(test)]
@@ -1164,6 +1235,7 @@ impl SessionManager {
             builder,
             switcher,
             lister,
+            model_list_cache: Mutex::new(None),
             session_dir,
             project_pins,
             active: Mutex::new(HashMap::new()),
@@ -1188,6 +1260,9 @@ impl SessionManager {
             web_search_lock: Mutex::new(()),
             router: tokio::sync::watch::channel(mew_protocol::RouterInfo::default()).0,
             router_lock: Mutex::new(()),
+            extension_events: Arc::new(std::sync::OnceLock::new()),
+            extension_dispatcher: Arc::new(std::sync::OnceLock::new()),
+            extension_cleanup: Arc::new(std::sync::Mutex::new(Vec::new())),
             #[cfg(test)]
             settings_operation_started: tokio::sync::Notify::new(),
             #[cfg(test)]
@@ -1200,12 +1275,39 @@ impl SessionManager {
         self.create_with_mode(cwd, false).await
     }
 
+    pub fn emit_extension_event(
+        &self,
+        event_type: &str,
+        session_id: Option<&str>,
+        payload: serde_json::Value,
+    ) {
+        if let Some(cb) = self.extension_events.get() {
+            cb(
+                event_type.to_string(),
+                session_id.map(str::to_owned),
+                payload,
+            );
+        }
+    }
+
     pub async fn create_with_mode(
         &self,
         cwd: Option<PathBuf>,
         scratch: bool,
     ) -> Result<Arc<Session>> {
-        let policy = self.read_session_defaults().await?;
+        self.create_with_policy(cwd, scratch, None).await
+    }
+
+    pub async fn create_with_policy(
+        &self,
+        cwd: Option<PathBuf>,
+        scratch: bool,
+        policy_override: Option<mew_session::SessionPolicy>,
+    ) -> Result<Arc<Session>> {
+        let policy = match policy_override {
+            Some(p) => Some(p),
+            None => self.read_session_defaults().await?,
+        };
         let session_id = format!("sess_{}", ulid::Ulid::new());
         let lease = mew_session::try_writer_lease(&self.session_dir, &session_id)
             .await
@@ -1251,7 +1353,19 @@ impl SessionManager {
         session
             .save_policy(&session.policy(&*session.agent.lock().await).await)
             .await?;
-        self.active.lock().await.insert(session_id, session.clone());
+        self.active
+            .lock()
+            .await
+            .insert(session_id.clone(), session.clone());
+        self.emit_extension_event(
+            "session.created",
+            Some(&session_id),
+            serde_json::json!({
+                "session_id": session_id,
+                "model": model,
+                "provider": provider,
+            }),
+        );
         Ok(session)
     }
 
@@ -1485,6 +1599,23 @@ impl SessionManager {
         requesting_client: Option<&Arc<Session>>,
         requesting_browser: Option<&std::sync::Weak<Session>>,
     ) -> Result<()> {
+        self.delete_with_options(session_id, requesting_client, requesting_browser, false)
+            .await
+            .map(|_| ())
+    }
+
+    /// Delete a session. When `allow_child` is `true`, persistent child
+    /// sessions (`depth > 0`, stored under `session_dir/<id>`) may be deleted,
+    /// any active turn is cancelled and given a bounded window to drain, and
+    /// the child ID is pruned from its parent's `children_session_ids`.
+    /// Returns `Ok(true)` if the deleted session was top-level (or already absent).
+    pub(crate) async fn delete_with_options(
+        &self,
+        session_id: &str,
+        requesting_client: Option<&Arc<Session>>,
+        requesting_browser: Option<&std::sync::Weak<Session>>,
+        allow_child: bool,
+    ) -> Result<bool> {
         let id = session_id.strip_prefix("sess_").unwrap_or(session_id);
         anyhow::ensure!(
             ulid::Ulid::from_string(id).is_ok_and(|value| value.to_string() == id),
@@ -1502,8 +1633,28 @@ impl SessionManager {
         let dir = self.session_dir.join(session_id);
         match tokio::fs::symlink_metadata(&dir).await {
             Ok(metadata) => anyhow::ensure!(metadata.is_dir(), "session path is not a directory"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
             Err(error) => return Err(error).context("inspect session directory"),
+        }
+        if allow_child {
+            let maybe_active = self.active.lock().await.get(session_id).cloned();
+            if let Some(session) = maybe_active {
+                session.cancel_turn().await;
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    let in_turn = *session.is_running.lock().await
+                        || session.current_turn_cancel.lock().await.is_some();
+                    let has_running = session.has_running_jobs().await;
+                    let clients = session.client_count().await;
+                    if (!in_turn && !has_running && Arc::strong_count(&session) <= 2)
+                        || clients > 0
+                        || tokio::time::Instant::now() >= deadline
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+            }
         }
         let mut active = self.active.lock().await;
         let _lease = if let Some(session) = active.get(session_id) {
@@ -1537,14 +1688,20 @@ impl SessionManager {
         };
         let Some(meta) = mew_session::Meta::read(&self.session_dir, session_id).await? else {
             if !tokio::fs::try_exists(&dir).await? {
-                return Ok(());
+                return Ok(true);
             }
             return Err(anyhow::anyhow!("session metadata is missing"));
         };
-        anyhow::ensure!(
-            meta.depth == 0 && meta.id == session_id,
-            "not a top-level session"
-        );
+        if allow_child {
+            anyhow::ensure!(meta.id == session_id, "session metadata id mismatch");
+        } else {
+            anyhow::ensure!(
+                meta.depth == 0 && meta.id == session_id,
+                "not a top-level session"
+            );
+        }
+        let is_top_level = meta.depth == 0 && meta.parent_session_id.is_none();
+        let parent_id = meta.parent_session_id.clone();
         let tombstone = self
             .session_dir
             .join(format!(".deleted-{}", ulid::Ulid::new()));
@@ -1553,15 +1710,29 @@ impl SessionManager {
             .context("move session directory out of the registry")?;
         if let Some(session) = active.remove(session_id) {
             session.browser_access.clear();
+            session.child_observers.lock().await.clear();
         }
         drop(active);
         self.idle_list_cache.lock().await.remove(session_id);
         self.python_sessions.lock().await.remove(session_id);
         drop(_load);
+        if let Some(parent_id) = parent_id {
+            let cid = session_id.to_string();
+            let _ = self
+                .update_metadata(&parent_id, move |m| {
+                    m.children_session_ids.retain(|c| c != &cid);
+                })
+                .await;
+        }
         if let Err(error) = tokio::fs::remove_dir_all(tombstone).await {
             tracing::warn!(%session_id, %error, "could not clean up deleted session files");
         }
-        Ok(())
+        self.emit_extension_event(
+            "session.deleted",
+            Some(session_id),
+            serde_json::json!({ "session_id": session_id }),
+        );
+        Ok(is_top_level)
     }
 
     /// Unload an unused runtime, or stop reaping if it was replaced or reattached.
@@ -1604,8 +1775,169 @@ impl SessionManager {
         true
     }
 
+    async fn active_session_info(
+        &self,
+        session: &Arc<Session>,
+        meta: Option<&mew_session::Meta>,
+        agent: &mew_agent::Agent,
+        is_running: bool,
+        workspace_roots: &[PathBuf],
+        read_disk_previews: bool,
+    ) -> SessionInfo {
+        let id = &session.id;
+        let model = session.model.lock().await.clone();
+        let provider = session.provider.lock().await.clone();
+        let created_at = meta.map(|m| m.created_at).unwrap_or(0);
+        let last_message_at = meta
+            .and_then(|m| m.last_message_at)
+            .or_else(|| meta.map(|m| m.created_at));
+        let (first_message, last_message) = if read_disk_previews {
+            let path = self.session_dir.join(id);
+            (
+                first_user_message_from_disk(&path)
+                    .await
+                    .or_else(|| first_user_message_text(&agent.messages)),
+                last_message_from_disk(&path)
+                    .await
+                    .or_else(|| last_message_text(&agent.messages)),
+            )
+        } else {
+            (
+                first_user_message_text(&agent.messages),
+                last_message_text(&agent.messages),
+            )
+        };
+        SessionInfo {
+            session_id: id.clone(),
+            state: if is_running {
+                SessionState::Running
+            } else {
+                SessionState::Active
+            },
+            model,
+            provider,
+            created_at,
+            last_message_at,
+            title: meta.and_then(|m| m.custom_title.clone()),
+            summary: meta.and_then(|m| m.summary.clone()),
+            client_count: session.client_count().await,
+            cwd: meta.and_then(|m| m.cwd.clone()),
+            scratch: meta.map(|m| m.scratch).unwrap_or(false),
+            workspace_path: crate::workspace::resolve_workspace_path(
+                meta.and_then(|m| m.cwd.as_deref()),
+                workspace_roots,
+            ),
+            last_turn_failed: meta.map(|m| m.last_turn_failed).unwrap_or(false),
+            archived: meta.map(|m| m.archived).unwrap_or(false),
+            pinned: meta.map(|m| m.pinned).unwrap_or(false),
+            group_id: meta.and_then(|m| m.group_id.clone()),
+            change_stats: meta.and_then(|m| m.change_stats.clone()),
+            usage: meta.and_then(|m| m.usage.as_ref().map(Into::into)),
+            context_tokens: meta.and_then(|m| m.context_tokens),
+            pending_permissions: session.pending_permissions.lock().await.len() as u32,
+            pending_questions: session.pending_questions_count().await,
+            first_message,
+            last_message,
+        }
+    }
+
+    async fn idle_session_info(
+        &self,
+        id: &str,
+        path: &std::path::Path,
+        meta: mew_session::Meta,
+        workspace_roots: &[PathBuf],
+    ) -> SessionInfo {
+        let policy = match mew_session::read_policy(&self.session_dir, id).await {
+            Ok(policy) => policy,
+            Err(error) => {
+                tracing::warn!(session_id = %id, error = %error, "failed to read listed session policy");
+                None
+            }
+        };
+        SessionInfo {
+            session_id: id.to_string(),
+            state: SessionState::Idle,
+            model: policy
+                .as_ref()
+                .and_then(|p| p.model.clone())
+                .or_else(|| meta.model.clone()),
+            provider: policy.and_then(|p| p.provider),
+            created_at: meta.created_at,
+            last_message_at: meta.last_message_at.or(Some(meta.created_at)),
+            title: meta.custom_title,
+            summary: meta.summary,
+            client_count: 0,
+            cwd: meta.cwd.clone(),
+            scratch: meta.scratch,
+            workspace_path: crate::workspace::resolve_workspace_path(
+                meta.cwd.as_deref(),
+                workspace_roots,
+            ),
+            last_turn_failed: meta.last_turn_failed,
+            archived: meta.archived,
+            pinned: meta.pinned,
+            group_id: meta.group_id,
+            change_stats: meta.change_stats,
+            usage: meta.usage.as_ref().map(Into::into),
+            context_tokens: meta.context_tokens,
+            pending_permissions: 0,
+            pending_questions: 0,
+            first_message: first_user_message_from_disk(path).await,
+            last_message: last_message_from_disk(path).await,
+        }
+    }
+
+    /// O(1) lookup for a single active or idle session (including persistent children).
+    pub(crate) async fn get_session_info(&self, session_id: &str) -> Option<SessionInfo> {
+        if !std::path::Path::new(session_id)
+            .file_name()
+            .is_some_and(|name| name == session_id)
+        {
+            return None;
+        }
+        let workspace_roots = crate::workspace_roots();
+        let active = self.active.lock().await.get(session_id).cloned();
+        if let Some(session) = active {
+            let is_running = *session.is_running.lock().await;
+            let agent = session.agent.lock().await;
+            let meta = match mew_session::Meta::read(&self.session_dir, session_id).await {
+                Ok(Some(meta)) => Some(meta),
+                _ => agent.session_meta().await,
+            };
+            return Some(
+                self.active_session_info(
+                    &session,
+                    meta.as_ref(),
+                    &agent,
+                    is_running,
+                    &workspace_roots,
+                    true,
+                )
+                .await,
+            );
+        }
+        let path = self.session_dir.join(session_id);
+        let meta = mew_session::Meta::read(&self.session_dir, session_id)
+            .await
+            .ok()??;
+        Some(
+            self.idle_session_info(session_id, &path, meta, &workspace_roots)
+                .await,
+        )
+    }
+
     /// List active and idle top-level sessions.
     pub async fn list(&self) -> Vec<SessionInfo> {
+        self.list_inner(false).await
+    }
+
+    /// List active and idle sessions, including persistent child sessions.
+    pub(crate) async fn list_including_children(&self) -> Vec<SessionInfo> {
+        self.list_inner(true).await
+    }
+
+    async fn list_inner(&self, include_children: bool) -> Vec<SessionInfo> {
         let mut infos = Vec::new();
         let workspace_roots = crate::workspace_roots();
         let active: Vec<_> = self.active.lock().await.values().cloned().collect();
@@ -1628,53 +1960,24 @@ impl SessionManager {
                 Ok(Some(meta)) => Some(meta),
                 _ => agent.session_meta().await,
             };
-            let (model, provider) = {
-                (
-                    session.model.lock().await.clone(),
-                    session.provider.lock().await.clone(),
-                )
-            };
-            let created_at = meta.as_ref().map(|m| m.created_at).unwrap_or(0);
-            let last_message_at = meta
-                .as_ref()
-                .and_then(|m| m.last_message_at)
-                .or_else(|| meta.as_ref().map(|m| m.created_at));
-            let title = meta.as_ref().and_then(|m| m.custom_title.clone());
-            let summary = meta.as_ref().and_then(|m| m.summary.clone());
-            let first_message = first_user_message_text(&agent.messages);
-            let last_message = last_message_text(&agent.messages);
-            infos.push(SessionInfo {
-                session_id: id.clone(),
-                state: if is_running {
-                    SessionState::Running
-                } else {
-                    SessionState::Active
-                },
-                model,
-                provider,
-                created_at,
-                last_message_at,
-                title,
-                summary,
-                client_count: session.client_count().await,
-                cwd: meta.as_ref().and_then(|m| m.cwd.clone()),
-                scratch: meta.as_ref().map(|m| m.scratch).unwrap_or(false),
-                workspace_path: crate::workspace::resolve_workspace_path(
-                    meta.as_ref().and_then(|m| m.cwd.as_deref()),
+            if !include_children
+                && meta
+                    .as_ref()
+                    .is_some_and(|m| m.depth > 0 || m.parent_session_id.is_some())
+            {
+                continue;
+            }
+            infos.push(
+                self.active_session_info(
+                    &session,
+                    meta.as_ref(),
+                    &agent,
+                    is_running,
                     &workspace_roots,
-                ),
-                last_turn_failed: meta.as_ref().map(|m| m.last_turn_failed).unwrap_or(false),
-                archived: meta.as_ref().map(|m| m.archived).unwrap_or(false),
-                pinned: meta.as_ref().map(|m| m.pinned).unwrap_or(false),
-                group_id: meta.as_ref().and_then(|m| m.group_id.clone()),
-                change_stats: meta.as_ref().and_then(|m| m.change_stats.clone()),
-                usage: meta.as_ref().and_then(|m| m.usage.as_ref().map(Into::into)),
-                context_tokens: meta.as_ref().and_then(|m| m.context_tokens),
-                pending_permissions: session.pending_permissions.lock().await.len() as u32,
-                pending_questions: session.pending_questions_count().await,
-                first_message,
-                last_message,
-            });
+                    false,
+                )
+                .await,
+            );
         }
         // Idle sessions from disk.
         let mut seen_idle_ids = std::collections::HashSet::new();
@@ -1698,15 +2001,18 @@ impl SessionManager {
                     policy: file_stamp(&path.join("policy.json")).await,
                     jsonl: file_stamp(&path.join("session.jsonl")).await,
                 };
-                if let Some(cached) = self
+                let cached = self
                     .idle_list_cache
                     .lock()
                     .await
                     .get(&id)
                     .filter(|cached| cached.stamp == stamp)
-                    .map(|cached| cached.info.clone())
-                {
-                    if let Some(mut info) = cached {
+                    .map(|cached| (cached.is_child, cached.info.clone()));
+                if let Some((is_child, cached_info)) = cached {
+                    if !include_children && is_child {
+                        continue;
+                    }
+                    if let Some(mut info) = cached_info {
                         info.workspace_path = crate::workspace::resolve_workspace_path(
                             info.cwd.as_deref(),
                             &workspace_roots,
@@ -1715,68 +2021,38 @@ impl SessionManager {
                     }
                     continue;
                 }
-                let info = match mew_session::Meta::read(&self.session_dir, &id).await {
-                    Ok(Some(meta)) if meta.depth == 0 => {
+                let (is_child, info) = match mew_session::Meta::read(&self.session_dir, &id).await {
+                    Ok(Some(meta)) => {
+                        let is_child = meta.depth > 0 || meta.parent_session_id.is_some();
                         // Empty sessions don't need a sidebar entry.
                         let jsonl_path = path.join("session.jsonl");
                         let has_messages = match tokio::fs::metadata(&jsonl_path).await {
                             Ok(m) => m.len() > 0,
                             Err(_) => false,
                         };
-                        if !has_messages {
+                        let info = if !has_messages {
                             None
                         } else {
-                            let policy = match mew_session::read_policy(&self.session_dir, &id)
-                                .await
-                            {
-                                Ok(policy) => policy,
-                                Err(error) => {
-                                    tracing::warn!(session_id = %id, error = %error, "failed to read listed session policy");
-                                    None
-                                }
-                            };
-                            Some(SessionInfo {
-                                session_id: id.clone(),
-                                state: SessionState::Idle,
-                                model: policy
-                                    .as_ref()
-                                    .and_then(|policy| policy.model.clone())
-                                    .or_else(|| meta.model.clone()),
-                                provider: policy.and_then(|policy| policy.provider),
-                                created_at: meta.created_at,
-                                last_message_at: meta.last_message_at.or(Some(meta.created_at)),
-                                title: meta.custom_title.clone(),
-                                summary: meta.summary.clone(),
-                                client_count: 0,
-                                cwd: meta.cwd.clone(),
-                                scratch: meta.scratch,
-                                workspace_path: crate::workspace::resolve_workspace_path(
-                                    meta.cwd.as_deref(),
-                                    &workspace_roots,
-                                ),
-                                last_turn_failed: meta.last_turn_failed,
-                                archived: meta.archived,
-                                pinned: meta.pinned,
-                                group_id: meta.group_id.clone(),
-                                change_stats: meta.change_stats.clone(),
-                                usage: meta.usage.as_ref().map(Into::into),
-                                context_tokens: meta.context_tokens,
-                                pending_permissions: 0,
-                                pending_questions: 0,
-                                first_message: first_user_message_from_disk(&path).await,
-                                last_message: last_message_from_disk(&path).await,
-                            })
-                        }
+                            Some(
+                                self.idle_session_info(&id, &path, meta, &workspace_roots)
+                                    .await,
+                            )
+                        };
+                        (is_child, info)
                     }
-                    _ => None,
+                    _ => (false, None),
                 };
                 self.idle_list_cache.lock().await.insert(
                     id,
                     CachedIdleSession {
                         stamp,
+                        is_child,
                         info: info.clone(),
                     },
                 );
+                if (!include_children && is_child) || info.is_none() {
+                    continue;
+                }
                 if let Some(info) = info {
                     infos.push(info);
                 }

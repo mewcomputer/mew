@@ -45,6 +45,7 @@ enum Reply {
     Sent(oneshot::Sender<Result<()>>),
     Prompt(oneshot::Sender<Result<()>>),
     Todo(oneshot::Sender<Result<Vec<Todo>>>),
+    PluginCommand(oneshot::Sender<Result<String>>),
 }
 
 impl Reply {
@@ -53,6 +54,7 @@ impl Reply {
             Self::Response => false,
             Self::Sent(reply) | Self::Prompt(reply) => reply.is_closed(),
             Self::Todo(reply) => reply.is_closed(),
+            Self::PluginCommand(reply) => reply.is_closed(),
         }
     }
 
@@ -63,6 +65,9 @@ impl Reply {
                 let _ = reply.send(Err(anyhow::anyhow!("{message}")));
             }
             Self::Todo(reply) => {
+                let _ = reply.send(Err(anyhow::anyhow!("{message}")));
+            }
+            Self::PluginCommand(reply) => {
                 let _ = reply.send(Err(anyhow::anyhow!("{message}")));
             }
         }
@@ -201,6 +206,36 @@ impl TuiClient {
             })
             .collect()
     }
+
+    pub async fn execute_plugin_command(
+        &self,
+        session_id: &str,
+        name: &str,
+        args: &str,
+    ) -> Result<String> {
+        let (reply, receive) = oneshot::channel();
+        let message = ClientMessage::ExecutePluginCommand {
+            session_id: session_id.into(),
+            name: name.into(),
+            args: args.into(),
+            request_id: ulid::Ulid::new().to_string(),
+        };
+        tokio::time::timeout(COMMAND_TIMEOUT, async {
+            self.commands
+                .send(Command {
+                    session_owner: None,
+                    message,
+                    reply: Reply::PluginCommand(reply),
+                })
+                .await
+                .context("client driver stopped")?;
+            receive
+                .await
+                .context("daemon disconnected before returning plugin command result")?
+        })
+        .await
+        .context("plugin command timed out")?
+    }
 }
 
 fn project_update(state: &ClientState, events: Vec<ClientEvent>) -> ClientUpdate {
@@ -290,6 +325,7 @@ async fn run_client(
 ) {
     let mut prompts: BTreeMap<(String, String), Reply> = BTreeMap::new();
     let mut todos: BTreeMap<(String, String), Reply> = BTreeMap::new();
+    let mut plugin_commands: BTreeMap<(String, String), Reply> = BTreeMap::new();
     let mut required = BTreeSet::new();
     let mut owner = None;
     let mut reconnect_attempt = 0u32;
@@ -322,7 +358,11 @@ async fn run_client(
                         }
                     }
                     let key = match &command.message {
-                        ClientMessage::SubmitPrompt {session_id,request_id,..} | ClientMessage::UpdateTodo {session_id,request_id,..} => Some((session_id.clone(),request_id.clone())),
+                        ClientMessage::SubmitPrompt {session_id,request_id,..}
+                        | ClientMessage::UpdateTodo {session_id,request_id,..}
+                        | ClientMessage::ExecutePluginCommand {session_id,request_id,..} => {
+                            Some((session_id.clone(),request_id.clone()))
+                        }
                         _ => None,
                     };
                     let result = engine.send(command.message).await;
@@ -332,6 +372,10 @@ async fn run_client(
                         reply @ Reply::Todo(_) => {
                             if result.is_ok() { todos.insert(key.expect("todo key"),reply); }
                             else { reply.fail("daemon disconnected during todo save; result is unconfirmed"); }
+                        }
+                        reply @ Reply::PluginCommand(_) => {
+                            if result.is_ok() { plugin_commands.insert(key.expect("plugin command key"),reply); }
+                            else { reply.fail("daemon disconnected before running plugin command"); }
                         }
                         Reply::Sent(reply) => { let _ = reply.send(result.as_ref().map(|_|()).map_err(|error|anyhow::anyhow!("{error}"))); }
                     }
@@ -354,7 +398,7 @@ async fn run_client(
                                             }
                                         }
                                         if send_failure.is_none() {
-                                            for message in [ClientMessage::ListSessions {},ClientMessage::ListProjects {},ClientMessage::ListModels {}] {
+                                            for message in [ClientMessage::ListSessions {},ClientMessage::ListProjects {},ClientMessage::ListModels {},ClientMessage::ListPluginCommands] {
                                                 if let Err(error)=engine.send(message).await {send_failure=Some(error.to_string());break;}
                                             }
                                         }
@@ -375,6 +419,15 @@ async fn run_client(
                                 }
                                 ClientEvent::TodoUpdateError {session_id,request_id,message} => {
                                     if let Some(reply) = todos.remove(&(session_id.clone(),request_id.clone())) { reply.fail(message); }
+                                }
+                                ClientEvent::PluginCommandResult {session_id,request_id,output,error} => {
+                                    if let Some(Reply::PluginCommand(reply)) = plugin_commands.remove(&(session_id.clone(),request_id.clone())) {
+                                        if let Some(err) = error {
+                                            let _ = reply.send(Err(anyhow::anyhow!("{err}")));
+                                        } else {
+                                            let _ = reply.send(Ok(output.clone().unwrap_or_default()));
+                                        }
+                                    }
                                 }
                                 ClientEvent::RequestResolved {request_id} => { required.remove(request_id); }
                                 _ => {}
@@ -399,6 +452,9 @@ async fn run_client(
         };
         for (_, reply) in std::mem::take(&mut todos) {
             reply.fail("daemon disconnected before confirming todo save");
+        }
+        for (_, reply) in std::mem::take(&mut plugin_commands) {
+            reply.fail("daemon disconnected before returning plugin command result");
         }
         required.clear();
         loop {

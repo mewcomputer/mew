@@ -22,13 +22,13 @@ pub struct SandboxConfig {
 
 /// Build a sandbox profile for an extension.
 ///
-/// Default-deny: the process can read/write its package dir and
+/// Default-deny: the process can read its package dir, read/write its
 /// storage dir, plus any explicitly widened paths. Network is denied
 /// unless `sandbox.net = true`.
 ///
 /// Seatbelt syntax note: the action (allow/deny) must WRAP the predicate.
-/// Correct: `(allow file-read* file-write* (subpath (param "PACKAGE_DIR")))`
-/// Wrong: `(subpath (param "PACKAGE_DIR")) (allow file-read* file-write*)`
+/// Correct: `(allow file-read* file-write* (subpath (param "STORAGE_DIR")))`
+/// Wrong: `(subpath (param "STORAGE_DIR")) (allow file-read* file-write*)`
 pub fn build_sandbox_profile(
     package_dir: &Path,
     storage_dir: &Path,
@@ -36,10 +36,9 @@ pub fn build_sandbox_profile(
 ) -> SandboxConfig {
     let mut rules = Vec::new();
 
-    // Package dir: read/write.
+    // Package dir: read-only (writable state belongs in STORAGE_DIR).
     rules.push(
-        "(allow file-read* file-write* file-read-metadata (subpath (param \"PACKAGE_DIR\")))"
-            .to_string(),
+        "(allow file-read* file-read-metadata (subpath (param \"PACKAGE_DIR\")))".to_string(),
     );
     // Storage dir: read/write.
     rules.push(
@@ -84,6 +83,18 @@ pub fn build_sandbox_profile(
     rules.push("(allow file-read-data file-write-data)".to_string());
     // Allow /dev access (e.g., /dev/null for stdin redirection).
     rules.push(r#"(allow file-read* file-write* (subpath "/dev"))"#.to_string());
+    // Read-only runtime/interpreter locations so Python, Node, and system
+    // binaries can load their stdlib and shared libraries under default-deny.
+    rules.push(
+        "(allow file-read* file-read-metadata (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/private/var/select\") (subpath \"/Applications/Xcode.app/Contents/Developer\"))"
+            .to_string(),
+    );
+    // Metadata-only rules for symlink/realpath resolution (/var -> /private/var,
+    // /tmp -> /private/tmp) without granting reads under user home directories.
+    rules.push(
+        "(allow file-read-metadata (literal \"/\") (literal \"/var\") (literal \"/tmp\") (literal \"/private\") (literal \"/private/var\") (literal \"/private/tmp\") (literal \"/opt\") (literal \"/Users\"))"
+            .to_string(),
+    );
 
     let profile_text = format!("(version 1)\n(deny default)\n{}\n", rules.join("\n"));
 
@@ -99,16 +110,21 @@ pub fn build_sandbox_profile(
         );
     }
 
+    let resolved_pkg =
+        std::fs::canonicalize(package_dir).unwrap_or_else(|_| package_dir.to_path_buf());
+    let resolved_storage =
+        std::fs::canonicalize(storage_dir).unwrap_or_else(|_| storage_dir.to_path_buf());
+
     SandboxConfig {
         profile_text,
         params: vec![
             (
                 "PACKAGE_DIR".to_string(),
-                package_dir.to_string_lossy().into(),
+                resolved_pkg.to_string_lossy().into(),
             ),
             (
                 "STORAGE_DIR".to_string(),
-                storage_dir.to_string_lossy().into(),
+                resolved_storage.to_string_lossy().into(),
             ),
         ],
     }
@@ -240,5 +256,25 @@ mod tests {
         let cfg = build_sandbox_profile(pkg, storage, &sandbox);
         assert!(cfg.profile_text.contains("(allow network*)"));
         assert!(!cfg.profile_text.contains("(deny network*)"));
+    }
+
+    #[test]
+    fn test_sandbox_profile_keeps_home_and_runtime_writes_denied() {
+        let pkg = std::path::Path::new("/tmp/pkg");
+        let storage = std::path::Path::new("/tmp/storage");
+        let cfg = build_sandbox_profile(pkg, storage, &ExtensionSandbox::default());
+
+        assert!(cfg.profile_text.contains(r#"(subpath "/opt/homebrew")"#));
+        assert!(cfg.profile_text.contains(r#"(literal "/Users")"#));
+        assert!(!cfg.profile_text.contains(r#"(subpath "/Users")"#));
+        assert!(!cfg.profile_text.contains(".ssh"));
+        for line in cfg.profile_text.lines() {
+            if line.contains("file-write*") {
+                assert!(
+                    line.contains("STORAGE_DIR") || line.contains(r#"(subpath "/dev")"#),
+                    "unexpected write rule in default profile: {line}"
+                );
+            }
+        }
     }
 }
