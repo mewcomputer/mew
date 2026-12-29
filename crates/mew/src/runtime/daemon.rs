@@ -225,8 +225,14 @@ impl CommandTarget for DaemonTarget {
             display: format!("switched to persona: {name}"),
         })
     }
-    async fn plugin_command(&mut self, _name: &str, _args: &str) -> Result<String, Unsupported> {
-        Err(Unsupported("plugin commands not available in daemon mode"))
+    async fn plugin_command(&mut self, name: &str, args: &str) -> Result<String, Unsupported> {
+        let Some(session_id) = self.client.session_id().await else {
+            return Err(Unsupported("no active daemon session"));
+        };
+        self.client
+            .execute_plugin_command(&session_id, name, args)
+            .await
+            .map_err(|_| Unsupported("plugin command failed or unavailable"))
     }
     async fn cancel_subagent(&mut self, _task_id: &str) -> Result<bool, Unsupported> {
         Err(Unsupported(

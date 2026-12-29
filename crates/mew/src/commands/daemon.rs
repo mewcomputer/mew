@@ -12,6 +12,9 @@ use tracing::info;
 use mew_agent::Agent;
 use mew_message::SessionId;
 
+#[path = "daemon_extensions.rs"]
+mod daemon_extensions;
+use daemon_extensions::{build_daemon_server_with_extensions, shutdown_server_extensions};
 #[cfg(feature = "iroh")]
 fn remote_invite_payload(node_id: &str, token: &str) -> String {
     format!("computer.mew.mew://{node_id}?token={token}")
@@ -71,7 +74,7 @@ pub(crate) async fn build_daemon_server(
         return Ok(None);
     }
 
-    let result = build_daemon_server_with_config(
+    let result = build_daemon_server_with_extensions(
         mcp_tools.clone(),
         cfg,
         cat,
@@ -80,7 +83,8 @@ pub(crate) async fn build_daemon_server(
         model_flag,
         raw,
         mode,
-    );
+    )
+    .await;
     if result.is_err() {
         crate::setup::agent::shutdown_mcp_tools(&mcp_tools).await;
     }
@@ -104,6 +108,7 @@ pub(crate) fn monitor_shutdown() -> Result<(
     Ok((receiver, task))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_daemon_server_with_config(
     mcp_tools: Vec<Arc<dyn mew_tools::Tool>>,
@@ -115,8 +120,41 @@ fn build_daemon_server_with_config(
     raw: bool,
     mode: mew_hooks::PermissionMode,
 ) -> Result<mew_daemon::DaemonServer> {
+    build_daemon_server_with_config_and_extensions(
+        mcp_tools,
+        cfg,
+        cat,
+        fake_provider,
+        provider_flag,
+        model_flag,
+        raw,
+        mode,
+        Arc::new(mew_hooks::NopDispatcher),
+        Vec::new(),
+        Vec::new(),
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_daemon_server_with_config_and_extensions(
+    mcp_tools: Vec<Arc<dyn mew_tools::Tool>>,
+    cfg: mew_config::Config,
+    cat: Option<mew_catalog::Catalog>,
+    fake_provider: bool,
+    provider_flag: &str,
+    model_flag: Option<String>,
+    raw: bool,
+    mode: mew_hooks::PermissionMode,
+    extension_dispatcher: Arc<dyn mew_hooks::Dispatcher>,
+    discovered_extensions: Vec<mew_ext_broker::DiscoveredExtension>,
+    dynamic_tools: Vec<Arc<dyn mew_tools::Tool>>,
+    session_dir: Option<std::path::PathBuf>,
+) -> Result<mew_daemon::DaemonServer> {
     let mcp_tools = Arc::new(mcp_tools);
     let shutdown_tools = mcp_tools.clone();
+    let discovered_extensions = Arc::new(discovered_extensions);
+    let dynamic_tools = Arc::new(dynamic_tools);
     let cfg = Arc::new(cfg);
     let server_router = mew_daemon::router_info_from_config(&cfg);
     // Keep the startup [web_search] settings outside the builder closure,
@@ -229,11 +267,13 @@ fn build_daemon_server_with_config(
             let provider = Arc::new(mew_provider_fake::FakeProvider::new(
                 mew_provider_fake::FakeProvider::text_response("hello from fake provider"),
             ));
+            let mut fake_tools = mcp_tools.as_ref().clone();
+            fake_tools.extend(dynamic_tools.as_ref().iter().cloned());
             let mut agent = Agent::new(
                 provider,
-                Arc::new(mew_hooks::NopDispatcher),
+                extension_dispatcher.clone(),
                 Some(params.writer),
-                mcp_tools.as_ref().clone(),
+                fake_tools,
                 session_id,
             );
             let mut extra_roots = Vec::new();
@@ -278,6 +318,8 @@ fn build_daemon_server_with_config(
                 #[cfg(unix)]
                 Some(&agy_models_builder),
             )?;
+            let mut session_tools = mcp_tools.as_ref().clone();
+            session_tools.extend(dynamic_tools.as_ref().iter().cloned());
             crate::setup::agent::build_session_agent(
                 &session_cfg,
                 cat.as_ref().as_ref(),
@@ -289,10 +331,10 @@ fn build_daemon_server_with_config(
                 Some(params.writer),
                 session_id,
                 Some(cwd),
-                Arc::new(mew_hooks::NopDispatcher),
+                extension_dispatcher.clone(),
                 todos_path,
-                &[],
-                mcp_tools.as_slice(),
+                discovered_extensions.as_slice(),
+                session_tools.as_slice(),
                 &params.web_search,
                 &params.router,
                 params.scratch,
@@ -324,7 +366,10 @@ fn build_daemon_server_with_config(
     // Two listeners can run concurrently via `tokio::try_join!`. The builder
     // closure is wrapped in an Arc (so the daemon API takes Arc<dyn Fn>),
     // letting both servers share the same one.
-    let mut server = mew_daemon::DaemonServer::new(builder);
+    let mut server = match session_dir {
+        Some(dir) => mew_daemon::DaemonServer::with_session_dir(builder, dir),
+        None => mew_daemon::DaemonServer::new(builder),
+    };
     server.shutdown_tools = shutdown_tools;
     // The builder holds a Config snapshot; the live [web_search] settings
     // come from the manager's watch, so seed it from config.toml here.
@@ -667,6 +712,7 @@ pub(crate) async fn run_daemon(
         return Ok(());
     };
     let shutdown_tools = server.shutdown_tools.clone();
+    let shutdown_session_mgr = server.session_manager.clone();
     let result = async {
         let pidfile = pidfile.unwrap_or_else(default_pidfile);
         write_local_status(Path::new(&pidfile), socket.as_deref(), port.as_deref())?;
@@ -676,6 +722,7 @@ pub(crate) async fn run_daemon(
         }
     }
     .await;
+    shutdown_server_extensions(&shutdown_session_mgr).await;
     crate::setup::agent::shutdown_mcp_tools(&shutdown_tools).await;
     signal_task.abort();
     result
@@ -751,6 +798,7 @@ pub(crate) async fn run_daemon_iroh(
         return Ok(());
     };
     let shutdown_tools = server.shutdown_tools.clone();
+    let shutdown_session_mgr = server.session_manager.clone();
     let result = async {
         let allowlist_path = mew_daemon::iroh_transport::default_allowlist_path();
         let secret_key_path = mew_daemon::iroh_transport::default_secret_key_path();
@@ -785,6 +833,7 @@ pub(crate) async fn run_daemon_iroh(
         }
     }
     .await;
+    shutdown_server_extensions(&shutdown_session_mgr).await;
     crate::setup::agent::shutdown_mcp_tools(&shutdown_tools).await;
     signal_task.abort();
     result
@@ -820,6 +869,7 @@ pub(crate) async fn run_daemon_remote(
         return Ok(());
     };
     let shutdown_tools = server.shutdown_tools.clone();
+    let shutdown_session_mgr = server.session_manager.clone();
     let result = async {
     let remote_server = server.clone_for_listener();
     let allowlist_path = mew_daemon::iroh_transport::default_allowlist_path();
@@ -902,6 +952,7 @@ pub(crate) async fn run_daemon_remote(
     remote_task.abort();
     result
     }.await;
+    shutdown_server_extensions(&shutdown_session_mgr).await;
     crate::setup::agent::shutdown_mcp_tools(&shutdown_tools).await;
     signal_task.abort();
     result
@@ -1440,6 +1491,10 @@ mod status_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_extension_tests.rs"]
+mod extension_tests;
 
 #[cfg(test)]
 #[path = "daemon_policy_tests.rs"]

@@ -11,6 +11,7 @@ pub fn ext_cmd(command: crate::cli::ExtCommands) -> anyhow::Result<()> {
         ExtCommands::Enable { name } => enable_extension(&name),
         ExtCommands::Disable { name } => disable_extension(&name),
         ExtCommands::Remove { name } => remove_extension(&name),
+        ExtCommands::Approve { name, yes } => approve_extension(&name, yes),
         ExtCommands::Doctor => doctor(),
         ExtCommands::Install {
             source,
@@ -108,6 +109,55 @@ pub fn list_extensions() -> anyhow::Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// `mew ext approve <name> [--yes]` — approve an extension's requested
+/// capabilities and persist them to `consent.json` for headless daemon runs.
+pub fn approve_extension(name: &str, yes: bool) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let extensions = discover_extensions(&cwd);
+    let ext = extensions
+        .into_iter()
+        .find(|e| e.name == name)
+        .with_context(|| format!("extension '{name}' not found"))?;
+    let requested = ext.manifest.requested_capabilities();
+    let mut caps: Vec<_> = requested.iter().cloned().collect();
+    caps.sort_by_key(|c| c.id());
+
+    println!(
+        "Extension '{}' ({}) requests:",
+        ext.name, ext.manifest.extension.version
+    );
+    for cap in &caps {
+        println!(
+            "  - {:<24} {}",
+            cap.id(),
+            mew_ext_broker::capability_description(cap)
+        );
+    }
+
+    if !yes {
+        use std::io::Write;
+        print!("Approve these capabilities? [y/N]: ");
+        std::io::stdout().flush().ok();
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("read confirmation input")?;
+        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("Approval cancelled.");
+            return Ok(());
+        }
+    }
+
+    let decision = mew_ext_broker::ConsentDecision::ApprovedWithCaps(requested.clone());
+    let granted_ids = decision.to_granted_ids();
+    let requested_ids: Vec<String> = requested.iter().map(|c| c.id().to_string()).collect();
+    let state = mew_ext_broker::ConsentState::load();
+    state.set_consent(&ext.name, granted_ids, requested_ids);
+    state.save().context("save extension consent state")?;
+    println!("Approved extension '{}'.", ext.name);
     Ok(())
 }
 
@@ -720,5 +770,50 @@ version = "0.1.0"
         // Valid names pass.
         assert!(super::validate_extension_name("my-ext").is_ok());
         assert!(super::validate_extension_name("my_ext_123").is_ok());
+    }
+
+    #[test]
+    fn test_ext_approve_persists_consent() {
+        let _guard = CWD_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ext_dir = dir.path().join(".mew/extensions/swarm-test");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::fs::write(
+            ext_dir.join("mew-ext.toml"),
+            r#"
+[extension]
+name = "swarm-test"
+version = "0.1.0"
+description = "test extension"
+
+[extension.capabilities]
+sessions = ["manage"]
+
+[extension.capabilities.events]
+scope = "global"
+content = "meta"
+"#,
+        )
+        .unwrap();
+
+        let prev_cwd = std::env::current_dir().unwrap();
+        let prev_data = std::env::var_os("MEW_DATA_DIR");
+        let data_dir = dir.path().join("data");
+        std::env::set_var("MEW_DATA_DIR", &data_dir);
+        std::env::set_current_dir(dir.path()).unwrap();
+
+        let res = super::approve_extension("swarm-test", true);
+
+        std::env::set_current_dir(prev_cwd).unwrap();
+        match prev_data {
+            Some(v) => std::env::set_var("MEW_DATA_DIR", v),
+            None => std::env::remove_var("MEW_DATA_DIR"),
+        }
+        res.unwrap();
+
+        let consent_path = data_dir.join("extensions/consent.json");
+        let raw = std::fs::read_to_string(&consent_path).expect("consent.json written");
+        assert!(raw.contains("sessions:manage"), "got {raw}");
+        assert!(raw.contains("events:global:meta"), "got {raw}");
     }
 }
