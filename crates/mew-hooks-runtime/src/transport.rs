@@ -61,6 +61,10 @@ pub enum SpawnSpec {
     Command {
         program: String,
         args: Vec<String>,
+        /// Optional working directory for the spawned process (extension package root).
+        cwd: Option<PathBuf>,
+        /// Extra environment variables injected into the spawned process.
+        env: Vec<(String, String)>,
         /// Sandbox profile for `sandbox-exec` (macOS only).
         /// Tuple of (profile_text, params) — kept as plain types so
         /// mew-hooks-runtime doesn't depend on mew-ext-broker.
@@ -93,9 +97,11 @@ impl SpawnSpec {
             Self::Command {
                 program,
                 args,
+                cwd,
+                env,
                 sandbox,
             } => {
-                if let Some((ref profile, ref params)) =
+                let mut cmd = if let Some((ref profile, ref params)) =
                     sandbox.as_ref().filter(|_| cfg!(target_os = "macos"))
                 {
                     let mut cmd = Command::new("sandbox-exec");
@@ -110,7 +116,14 @@ impl SpawnSpec {
                     let mut cmd = Command::new(program);
                     cmd.args(args);
                     cmd
+                };
+                if let Some(dir) = cwd {
+                    cmd.current_dir(dir);
                 }
+                for (k, v) in env {
+                    cmd.env(k, v);
+                }
+                cmd
             }
         };
         for (key, _) in std::env::vars_os() {
@@ -316,14 +329,25 @@ const BACKOFF_SCHEDULE: &[Duration] = &[
 ];
 
 impl PluginSlot {
-    /// Spawn a plugin as a restartable slot.
+    /// Spawn a plugin as a restartable slot, deriving its name from `spec`.
     pub async fn spawn(
         spec: SpawnSpec,
         host: PluginHost,
         timeout: Duration,
     ) -> anyhow::Result<Arc<Self>> {
         let name = spec.derive_name();
+        Self::spawn_named(name, spec, host, timeout).await
+    }
 
+    /// Spawn a plugin as a restartable slot with an explicit logical name
+    /// (used for manifest extensions so `slot.name()` matches `extension.name`
+    /// rather than the interpreter binary like `python3` or `node`).
+    pub async fn spawn_named(
+        name: String,
+        spec: SpawnSpec,
+        host: PluginHost,
+        timeout: Duration,
+    ) -> anyhow::Result<Arc<Self>> {
         info!("starting plugin: {} ({:?})", name, spec);
 
         let (process, handles, stdout) = PluginProcess::spawn(&spec, timeout).await?;
@@ -614,6 +638,7 @@ fn spawn_reader_task(
     let reader_writer = handles.writer.clone();
     let reader_healthy = handles.healthy.clone();
     let reader_host = slot.host.clone();
+    let rpc_semaphore = Arc::new(tokio::sync::Semaphore::new(64));
 
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
@@ -636,6 +661,7 @@ fn spawn_reader_task(
                                 &reader_pending,
                                 &reader_writer,
                                 &reader_host,
+                                &rpc_semaphore,
                             )
                             .await;
                         }

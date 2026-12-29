@@ -2559,10 +2559,15 @@ impl mew_tools::Tool for PluginTool {
 
     async fn execute(
         &self,
-        _ctx: mew_tools::ToolCtx,
+        ctx: mew_tools::ToolCtx,
         input: serde_json::Value,
     ) -> Result<mew_hooks::ToolOutput, mew_tools::ToolError> {
-        let result = (self.reg.execute)(input).await;
+        let meta = mew_hooks::ToolCallMeta {
+            session_id: ctx.session_id.to_string(),
+            cwd: ctx.cwd.to_string_lossy().into_owned(),
+            call_id: ctx.call_id.clone(),
+        };
+        let result = (self.reg.execute)(input, meta).await;
         Ok(mew_hooks::ToolOutput {
             output: result,
             error: String::new(),

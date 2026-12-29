@@ -114,9 +114,9 @@ pub struct ConsentState {
 impl ConsentState {
     /// Load consent state from the default data dir path.
     pub fn load() -> Self {
-        let path = directories::ProjectDirs::from("ai", "mew", "mew")
-            .map(|d| d.data_dir().join("extensions").join("consent.json"))
-            .unwrap_or_else(|| PathBuf::from("consent.json"));
+        let path = mew_config::data_dir()
+            .join("extensions")
+            .join("consent.json");
         Self::with_path(path)
     }
 

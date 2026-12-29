@@ -26,8 +26,8 @@ use tokio::io::AsyncWriteExt;
 use tracing::{debug, error, info, warn};
 
 use mew_hooks::{
-    BoxFuture, ChatParams, Dispatcher, PermissionDecision, PluginHost, SlashCommandDef, ToolCall,
-    ToolOutput, ToolRegistration,
+    BoxFuture, ChatParams, Dispatcher, HostRpcError, PermissionDecision, PluginHost,
+    SlashCommandDef, ToolCall, ToolCallMeta, ToolOutput, ToolRegistration,
 };
 use mew_message::Message;
 
@@ -46,53 +46,146 @@ pub(crate) async fn handle_plugin_message(
     name: &str,
     msg: &Value,
     pending: &crate::transport::PendingMap,
-    writer: &tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    writer: &Arc<tokio::sync::Mutex<Option<tokio::process::ChildStdin>>>,
     host: &PluginHost,
+    rpc_semaphore: &Arc<tokio::sync::Semaphore>,
 ) {
-    // If this is a response to one of our requests.
-    if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
-        if let Some(sender) = pending.lock().await.remove(&id) {
-            let result_str = msg
-                .get("result")
-                .map(|v| {
-                    v.as_str()
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| v.to_string())
-                })
-                .unwrap_or_default();
-            let _ = sender.send(Ok(result_str));
-            return;
-        }
-        // If we have an id but no matching pending request, it's a stale
-        // response or a plugin-initiated request with an id.
-    }
-
-    // If this is a plugin→host request.
-    if let Some(method) = msg.get("method").and_then(|v| v.as_str()) {
-        let id = msg.get("id").and_then(|v| v.as_u64());
-        let result = handle_host_request(name, method, msg.get("params"), host);
-        if let Some(id) = id {
-            // Write response back to the plugin.
-            let response = serde_json::json!({
-                "jsonrpc": "2.0",
-                "result": result,
-                "id": id,
-            });
-            let mut line = serde_json::to_string(&response).unwrap_or_default();
-            line.push('\n');
-            let mut w = writer.lock().await;
-            if let Some(w) = w.as_mut() {
-                if let Err(e) = w.write_all(line.as_bytes()).await {
-                    error!("plugin {} failed to write host response: {}", name, e);
-                }
-                let _ = w.flush().await;
+    // If this is a response to one of our requests (never a plugin→host request
+    // that carries a `method` field and happens to reuse the same numeric ID).
+    if msg.get("method").is_none() {
+        if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+            if let Some(sender) = pending.lock().await.remove(&id) {
+                let result_str = msg
+                    .get("result")
+                    .map(|v| {
+                        v.as_str()
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .unwrap_or_default();
+                let _ = sender.send(Ok(result_str));
+                return;
             }
         }
         return;
     }
 
+    // If this is a plugin→host request.
+    if let Some(method) = msg.get("method").and_then(|v| v.as_str()) {
+        let id = msg.get("id").and_then(|v| v.as_u64());
+        if is_sync_host_method(method) {
+            let result = handle_host_request(name, method, msg.get("params"), host);
+            if let Some(id) = id {
+                let response = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "result": result,
+                    "id": id,
+                });
+                write_json_line(name, writer, &response).await;
+            }
+            return;
+        }
+
+        // Async host RPCs run on a spawned task so the stdout reader loop
+        // stays unblocked and cannot deadlock if the RPC triggers a hook or
+        // event back to the plugin.
+        let Ok(permit) = Arc::clone(rpc_semaphore).try_acquire_owned() else {
+            if let Some(id) = id {
+                let response = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32000,
+                        "message": "too many concurrent host RPCs",
+                    },
+                    "id": id,
+                });
+                write_json_line(name, writer, &response).await;
+            }
+            return;
+        };
+        let rpc = host.rpc.clone();
+        let plugin_name = name.to_string();
+        let method = method.to_string();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let writer = Arc::clone(writer);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let response = match rpc {
+                Some(handler) => match handler(plugin_name.clone(), method.clone(), params).await {
+                    Ok(value) => id.map(|id| {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "result": value,
+                            "id": id,
+                        })
+                    }),
+                    Err(err) => id.map(|id| {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "error": {
+                                "code": err.code,
+                                "message": err.message,
+                            },
+                            "id": id,
+                        })
+                    }),
+                },
+                None => {
+                    warn!(
+                        "plugin {} called unknown host method: {}",
+                        plugin_name, method
+                    );
+                    let err = HostRpcError::method_not_found(&method);
+                    id.map(|id| {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "error": {
+                                "code": err.code,
+                                "message": err.message,
+                            },
+                            "id": id,
+                        })
+                    })
+                }
+            };
+            if let Some(response) = response {
+                write_json_line(&plugin_name, &writer, &response).await;
+            }
+        });
+        return;
+    }
+
     // Neither a response nor a request — log and ignore.
     warn!("plugin {} sent unrecognized message: {}", name, msg);
+}
+
+fn is_sync_host_method(method: &str) -> bool {
+    matches!(
+        method,
+        "host-notify"
+            | "host-config-read"
+            | "host-log"
+            | "host-storage-read"
+            | "host-storage-write"
+            | "host-storage-delete"
+            | "host-set-ui"
+    )
+}
+
+async fn write_json_line(
+    name: &str,
+    writer: &Arc<tokio::sync::Mutex<Option<tokio::process::ChildStdin>>>,
+    payload: &Value,
+) {
+    let mut line = serde_json::to_string(payload).unwrap_or_default();
+    line.push('\n');
+    let mut w = writer.lock().await;
+    if let Some(w) = w.as_mut() {
+        if let Err(e) = w.write_all(line.as_bytes()).await {
+            error!("plugin {} failed to write host response: {}", name, e);
+        }
+        let _ = w.flush().await;
+    }
 }
 
 /// Handle a plugin→host function call.
@@ -845,63 +938,61 @@ impl Dispatcher for SubprocessDispatcher {
                         // Capture the watch receiver — tool closures always
                         // see the current process's handles, even after restart.
                         let handles_receiver = slot.handles();
-                        let execute: Box<dyn Fn(Value) -> BoxFuture<String> + Send + Sync> =
-                            Box::new(move |input: Value| {
-                                let tool_name = tool_name.clone();
-                                let plugin_name = plugin_name.clone();
-                                let receiver = handles_receiver.clone();
-                                Box::pin(async move {
-                                    // borrow() is lock-free, but the Ref
-                                    // can't be held across .await — clone out.
-                                    let handles = receiver.borrow().clone();
-                                    if !handles.healthy.load(Ordering::Acquire) {
-                                        return format!("plugin '{}' is not running", plugin_name);
+                        let execute: Box<
+                            dyn Fn(Value, ToolCallMeta) -> BoxFuture<String> + Send + Sync,
+                        > = Box::new(move |input: Value, meta: ToolCallMeta| {
+                            let tool_name = tool_name.clone();
+                            let plugin_name = plugin_name.clone();
+                            let receiver = handles_receiver.clone();
+                            Box::pin(async move {
+                                // borrow() is lock-free, but the Ref
+                                // can't be held across .await — clone out.
+                                let handles = receiver.borrow().clone();
+                                if !handles.healthy.load(Ordering::Acquire) {
+                                    return format!("plugin '{}' is not running", plugin_name);
+                                }
+                                let id = handles.next_id.fetch_add(1, Ordering::Relaxed);
+                                let (tx, rx) = tokio::sync::oneshot::channel();
+                                {
+                                    let mut p = handles.pending.lock().await;
+                                    p.insert(id, tx);
+                                }
+                                let request = serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "call-tool",
+                                    "params": {
+                                        "name": tool_name,
+                                        "input": input,
+                                        "context": meta,
+                                    },
+                                    "id": id,
+                                });
+                                let mut line = serde_json::to_string(&request).unwrap_or_default();
+                                line.push('\n');
+                                {
+                                    let mut w = handles.writer.lock().await;
+                                    if let Some(w) = w.as_mut() {
+                                        let _ =
+                                            tokio::io::AsyncWriteExt::write_all(w, line.as_bytes())
+                                                .await;
+                                        let _ = tokio::io::AsyncWriteExt::flush(w).await;
                                     }
-                                    let id = handles.next_id.fetch_add(1, Ordering::Relaxed);
-                                    let (tx, rx) = tokio::sync::oneshot::channel();
-                                    {
-                                        let mut p = handles.pending.lock().await;
-                                        p.insert(id, tx);
+                                }
+                                match tokio::time::timeout(handles.timeout, rx).await {
+                                    Ok(Ok(Ok(result))) => {
+                                        serde_json::from_str::<String>(&result).unwrap_or(result)
                                     }
-                                    let request = serde_json::json!({
-                                        "jsonrpc": "2.0",
-                                        "method": "call-tool",
-                                        "params": {
-                                            "name": tool_name,
-                                            "input": input,
-                                        },
-                                        "id": id,
-                                    });
-                                    let mut line =
-                                        serde_json::to_string(&request).unwrap_or_default();
-                                    line.push('\n');
-                                    {
-                                        let mut w = handles.writer.lock().await;
-                                        if let Some(w) = w.as_mut() {
-                                            let _ = tokio::io::AsyncWriteExt::write_all(
-                                                w,
-                                                line.as_bytes(),
-                                            )
-                                            .await;
-                                            let _ = tokio::io::AsyncWriteExt::flush(w).await;
-                                        }
-                                    }
-                                    match tokio::time::timeout(handles.timeout, rx).await {
-                                        Ok(Ok(Ok(result))) => {
-                                            serde_json::from_str::<String>(&result)
-                                                .unwrap_or(result)
-                                        }
-                                        Ok(Ok(Err(e))) => format!(
-                                            "plugin '{}' tool '{}' error: {}",
-                                            plugin_name, tool_name, e
-                                        ),
-                                        _ => format!(
-                                            "plugin '{}' tool '{}' timed out",
-                                            plugin_name, tool_name
-                                        ),
-                                    }
-                                })
-                            });
+                                    Ok(Ok(Err(e))) => format!(
+                                        "plugin '{}' tool '{}' error: {}",
+                                        plugin_name, tool_name, e
+                                    ),
+                                    _ => format!(
+                                        "plugin '{}' tool '{}' timed out",
+                                        plugin_name, tool_name
+                                    ),
+                                }
+                            })
+                        });
                         all.push(ToolRegistration {
                             name,
                             description,
@@ -968,5 +1059,185 @@ impl Dispatcher for SubprocessDispatcher {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    fn base_host(rpc: Option<mew_hooks::AsyncHostRpcFn>) -> PluginHost {
+        PluginHost {
+            notify: Arc::new(|_| {}),
+            config_read: Arc::new(|_| None),
+            log: Arc::new(|_| {}),
+            storage_read: Arc::new(|_| None),
+            storage_write: Arc::new(|_, _| {}),
+            storage_delete: Arc::new(|_| {}),
+            set_ui: Arc::new(|_, _| {}),
+            rpc,
+        }
+    }
+
+    #[tokio::test]
+    async fn async_host_rpc_does_not_deadlock_reader_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"#!/usr/bin/env python3
+import json, sys, threading
+
+write_lock = threading.Lock()
+def send(obj):
+    with write_lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "ping":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": "pong"})
+    elif msg.get("method") == "on-system-prompt":
+        send({"jsonrpc": "2.0", "id": 99, "method": "test/reenter", "params": {"ok": True}})
+        # Wait for host response to id=99 while still answering ping requests.
+    elif msg.get("id") == 99:
+        send({"jsonrpc": "2.0", "id": 1, "result": msg["result"]["reply"]})
+    elif msg.get("method") == "shutdown":
+        break
+"#;
+        let path = write_script(dir.path(), "reenter.py", script);
+        let slot_holder: Arc<tokio::sync::RwLock<Option<Arc<PluginSlot>>>> =
+            Arc::new(tokio::sync::RwLock::new(None));
+        let slot_for_rpc = Arc::clone(&slot_holder);
+        let rpc: mew_hooks::AsyncHostRpcFn = Arc::new(move |_plugin, method, _params| {
+            let slot_for_rpc = Arc::clone(&slot_for_rpc);
+            Box::pin(async move {
+                assert_eq!(method, "test/reenter");
+                let slot = slot_for_rpc.read().await.clone().unwrap();
+                let pong = slot
+                    .call("ping", &serde_json::json!({}))
+                    .await
+                    .map_err(|e| HostRpcError::internal(e.to_string()))?;
+                Ok(serde_json::json!({ "reply": pong }))
+            })
+        });
+
+        let slot = PluginSlot::spawn_named(
+            "reenter".into(),
+            crate::transport::SpawnSpec::Path(path),
+            base_host(Some(rpc)),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        *slot_holder.write().await = Some(Arc::clone(&slot));
+
+        let res = slot
+            .call("on-system-prompt", &serde_json::json!({ "system": "hi" }))
+            .await
+            .unwrap();
+        assert_eq!(res, "pong");
+        slot.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_forwards_tool_call_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "on-register-tools":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": [{"name": "echo_meta", "description": "echo", "input_schema": {"type": "object"}}]})
+    elif m == "call-tool":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": json.dumps(msg["params"].get("context"))})
+    elif m == "shutdown":
+        break
+"#;
+        let path = write_script(dir.path(), "meta-tool.py", script);
+        let dispatcher = SubprocessDispatcher::from_dirs(
+            vec![path.parent().unwrap().to_path_buf()],
+            base_host(None),
+        )
+        .await
+        .unwrap();
+        let mut regs = dispatcher.on_register_tools().await;
+        assert_eq!(regs.len(), 1);
+        let reg = regs.pop().unwrap();
+        let meta = ToolCallMeta {
+            session_id: "sess_abc".into(),
+            cwd: "/tmp/work".into(),
+            call_id: "call_42".into(),
+        };
+        let out = (reg.execute)(serde_json::json!({}), meta).await;
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["session_id"], "sess_abc");
+        assert_eq!(parsed["cwd"], "/tmp/work");
+        assert_eq!(parsed["call_id"], "call_42");
+        dispatcher.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plugin_rpc_request_id_does_not_collide_with_pending_host_call() {
+        let dir = tempfile::tempdir().unwrap();
+        // When the host sends a request with id=N, the plugin intentionally sends
+        // back a plugin->host RPC reusing the exact same numeric id=N before
+        // answering the host's request.
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "on-system-prompt":
+        req_id = msg["id"]
+        send({"jsonrpc": "2.0", "id": req_id, "method": "custom/ping", "params": {"echo": 1}})
+        rpc_reply = json.loads(sys.stdin.readline())
+        ok = rpc_reply.get("id") == req_id and rpc_reply.get("result", {}).get("ok") is True
+        send({"jsonrpc": "2.0", "id": req_id, "result": "ok" if ok else f"bad:{rpc_reply}"})
+    elif msg.get("method") == "shutdown":
+        break
+"#;
+        let path = write_script(dir.path(), "collide.py", script);
+        let rpc: mew_hooks::AsyncHostRpcFn = Arc::new(|_plugin, method, _params| {
+            Box::pin(async move {
+                if method == "custom/ping" {
+                    Ok(serde_json::json!({ "ok": true }))
+                } else {
+                    Err(HostRpcError::method_not_found(&method))
+                }
+            })
+        });
+        let slot = PluginSlot::spawn_named(
+            "collide".into(),
+            crate::transport::SpawnSpec::Path(path),
+            base_host(Some(rpc)),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let res = slot
+            .call("on-system-prompt", &serde_json::json!({ "system": "hi" }))
+            .await
+            .unwrap();
+        assert_eq!(res, "ok");
+        slot.shutdown().await;
     }
 }

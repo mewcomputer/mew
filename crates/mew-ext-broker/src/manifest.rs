@@ -99,8 +99,16 @@ pub struct ExtensionSandbox {
     pub fs_write: Vec<String>,
 }
 
+/// A sandboxed HTML UI panel provided by an extension package.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PanelManifest {
+    pub id: String,
+    pub title: String,
+    pub entry: PathBuf,
+}
+
 /// `[provides]` — paths relative to package root for the five discovery
-/// loaders (skills, commands, personas, subagents, MCP). All optional.
+/// loaders (skills, commands, personas, subagents, MCP) plus optional UI panels.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ExtensionProvides {
     #[serde(default)]
@@ -113,6 +121,8 @@ pub struct ExtensionProvides {
     pub subagents: Option<PathBuf>,
     #[serde(default)]
     pub mcp: Option<PathBuf>,
+    #[serde(default)]
+    pub panels: Vec<PanelManifest>,
 }
 
 // ── Manifest → CapabilitySet conversion ───────────────────────────
@@ -203,6 +213,8 @@ impl ExtensionManifest {
         if has_non_granted {
             caps.grant(Capability::Ui);
             caps.grant(Capability::Register);
+        } else if !self.provides.panels.is_empty() {
+            caps.grant(Capability::Ui);
         }
 
         caps
@@ -313,6 +325,39 @@ fn validate_manifest(manifest: &ExtensionManifest) -> anyhow::Result<()> {
     let denied = validate_fs_paths(&manifest.sandbox);
     if !denied.is_empty() {
         anyhow::bail!("denied sensitive paths in sandbox config: {:?}", denied);
+    }
+    // Validate declared UI panels.
+    let mut seen_panel_ids = std::collections::HashSet::new();
+    for panel in &manifest.provides.panels {
+        if panel.id.is_empty()
+            || panel.id.contains('/')
+            || panel.id.contains('\\')
+            || panel.id.contains("..")
+        {
+            anyhow::bail!(
+                "invalid panel id '{}': must be a non-empty single path component",
+                panel.id
+            );
+        }
+        if !seen_panel_ids.insert(&panel.id) {
+            anyhow::bail!("duplicate panel id '{}'", panel.id);
+        }
+        if panel.title.trim().is_empty() {
+            anyhow::bail!("panel '{}' title is empty", panel.id);
+        }
+        if panel.entry.as_os_str().is_empty()
+            || panel.entry.is_absolute()
+            || panel
+                .entry
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            anyhow::bail!(
+                "invalid panel '{}' entry '{}': must be a relative path inside the extension root",
+                panel.id,
+                panel.entry.display()
+            );
+        }
     }
     Ok(())
 }
@@ -532,5 +577,73 @@ fs_read = ["~/.ssh/id_rsa"]
             err.contains("denied sensitive paths"),
             "error should mention denied paths: {err}"
         );
+    }
+
+    #[test]
+    fn test_manifest_panels_valid_and_grants_ui() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_path = dir.path().join("mew-ext.toml");
+        std::fs::write(
+            &manifest_path,
+            r#"
+[extension]
+name = "swarm"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "overview"
+title = "Swarm"
+entry = "ui/index.html"
+"#,
+        )
+        .unwrap();
+
+        let manifest = parse_manifest(&manifest_path).unwrap();
+        assert_eq!(manifest.provides.panels.len(), 1);
+        assert_eq!(manifest.provides.panels[0].id, "overview");
+        assert!(manifest.requested_capabilities().satisfies(&Capability::Ui));
+    }
+
+    #[test]
+    fn test_manifest_panels_rejects_traversal_and_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let traversal = dir.path().join("traversal.toml");
+        std::fs::write(
+            &traversal,
+            r#"
+[extension]
+name = "evil"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "overview"
+title = "Evil"
+entry = "../secret.html"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&traversal).is_err());
+
+        let duplicate = dir.path().join("dup.toml");
+        std::fs::write(
+            &duplicate,
+            r#"
+[extension]
+name = "dup"
+version = "0.1.0"
+
+[[provides.panels]]
+id = "overview"
+title = "One"
+entry = "ui/a.html"
+
+[[provides.panels]]
+id = "overview"
+title = "Two"
+entry = "ui/b.html"
+"#,
+        )
+        .unwrap();
+        assert!(parse_manifest(&duplicate).is_err());
     }
 }

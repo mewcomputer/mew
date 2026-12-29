@@ -501,6 +501,62 @@ impl PluginHookConfig {
     }
 }
 
+/// Metadata about the session/tool call passed to a dynamic plugin tool.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolCallMeta {
+    pub session_id: String,
+    pub cwd: String,
+    pub call_id: String,
+}
+
+/// Structured JSON-RPC error returned by async host RPC handlers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostRpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl HostRpcError {
+    pub fn invalid_params(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32602,
+            message: msg.into(),
+        }
+    }
+
+    pub fn method_not_found(method: &str) -> Self {
+        Self {
+            code: -32601,
+            message: format!("method not found: {method}"),
+        }
+    }
+
+    pub fn permission_denied(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32001,
+            message: msg.into(),
+        }
+    }
+
+    pub fn not_found(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32004,
+            message: msg.into(),
+        }
+    }
+
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32603,
+            message: msg.into(),
+        }
+    }
+}
+
+/// Async plugin→host RPC callback: `(plugin_name, method, params) -> Result<Value, HostRpcError>`.
+pub type AsyncHostRpcFn =
+    Arc<dyn Fn(String, String, Value) -> BoxFuture<Result<Value, HostRpcError>> + Send + Sync>;
+
 /// A dynamically registered tool from a plugin.
 pub struct ToolRegistration {
     pub name: String,
@@ -510,7 +566,7 @@ pub struct ToolRegistration {
     /// Called when the model invokes this tool. Returns the tool's output text.
     /// Async so both in-process plugins (wrap in async block) and subprocess
     /// plugins (JSON-RPC call) can implement it.
-    pub execute: Box<dyn Fn(Value) -> BoxFuture<String> + Send + Sync>,
+    pub execute: Box<dyn Fn(Value, ToolCallMeta) -> BoxFuture<String> + Send + Sync>,
 }
 
 /// A dynamically registered slash command from a plugin (m10).
@@ -519,6 +575,14 @@ pub struct SlashCommandDef {
     pub name: String,
     pub description: String,
     pub handler_id: String,
+}
+
+/// Metadata for a sandboxed HTML UI panel provided by an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPanelDef {
+    pub extension: String,
+    pub panel_id: String,
+    pub title: String,
 }
 
 /// Host handle plugins receive during init. Provides session-context access.
@@ -541,6 +605,8 @@ pub struct PluginHost {
     /// Keys are plugin-namespaced: the format is `"plugin-name/key"`.
     /// The TUI reads `app.plugin_ui` during render.
     pub set_ui: SetUiFn,
+    /// Optional async plugin→host RPC handler for daemon/session operations.
+    pub rpc: Option<AsyncHostRpcFn>,
 }
 
 #[async_trait]
@@ -563,6 +629,39 @@ pub trait Dispatcher: Send + Sync {
     /// when the user invokes a plugin-registered slash command. Returns the
     /// result text to display, or None to fall through to the model.
     async fn execute_slash_command(&self, command: &str, args: &str) -> Option<String>;
+
+    /// Execute a previously registered slash command with optional session/cwd
+    /// context. Defaults to calling `execute_slash_command` without context.
+    async fn execute_slash_command_with_context(
+        &self,
+        command: &str,
+        args: &str,
+        _session_id: Option<&str>,
+        _cwd: Option<&str>,
+    ) -> Option<String> {
+        self.execute_slash_command(command, args).await
+    }
+
+    /// Return sandboxed HTML UI panels declared by loaded extensions.
+    async fn list_panels(&self) -> Vec<PluginPanelDef> {
+        Vec::new()
+    }
+
+    /// Read the HTML entry file for an extension's UI panel.
+    async fn read_panel_html(&self, _extension: &str, _panel_id: &str) -> Result<String, String> {
+        Err("panels not supported".into())
+    }
+
+    /// Forward an action payload from a panel iframe to its owning extension.
+    async fn execute_panel_action(
+        &self,
+        _extension: &str,
+        _panel_id: &str,
+        _session_id: Option<&str>,
+        _payload: Value,
+    ) -> Result<Value, String> {
+        Err("panels not supported".into())
+    }
 
     /// Forward a provider stream event to plugins. Replaces the old
     /// `on_event(&dyn Any)` (broken for subprocess dispatch). Plugins can
